@@ -305,6 +305,7 @@ pub const Window = extern struct {
         tab_view: *adw.TabView,
         toolbar: *adw.ToolbarView,
         toast_overlay: *adw.ToastOverlay,
+        window_title: *adw.WindowTitle,
 
         pub var offset: c_int = 0;
     };
@@ -368,6 +369,27 @@ pub const Window = extern struct {
         // Set our window icon. We can't set this in the blueprint file
         // because its dependent on the build config.
         self.as(gtk.Window).setIconName(build_config.bundle_id);
+
+        // FIXME: Remove this once the minimum supported GTK version is 4.24.
+        // On older GTK, changing a label's text clears its layout. An AT-SPI
+        // extents query can crash before the next layout, so rebuild it here.
+        // https://gitlab.gnome.org/GNOME/gtk/-/merge_requests/10303
+        if (gtk_version.runtimeUntil(4, 24, 0)) {
+            _ = gobject.Object.signals.notify.connect(
+                priv.window_title,
+                *Self,
+                propWindowTitleText,
+                self,
+                .{ .detail = "title" },
+            );
+            _ = gobject.Object.signals.notify.connect(
+                priv.window_title,
+                *Self,
+                propWindowTitleText,
+                self,
+                .{ .detail = "subtitle" },
+            );
+        }
 
         // Initialize our actions
         self.initActionMap();
@@ -1558,6 +1580,22 @@ pub const Window = extern struct {
         while (it.next()) |entry| entry.view.updateOcclusion();
     }
 
+    fn propWindowTitleText(
+        title: *adw.WindowTitle,
+        _: *gobject.ParamSpec,
+        _: *Self,
+    ) callconv(.c) void {
+        const box = title.as(gtk.Widget).getFirstChild() orelse return;
+        if (!gobject.ext.isA(box, gtk.Box)) return;
+
+        var next = box.getFirstChild();
+        while (next) |child| : (next = child.getNextSibling()) {
+            if (gobject.ext.cast(gtk.Label, child)) |label| {
+                _ = label.getLayout();
+            }
+        }
+    }
+
     fn btnNewTab(_: *adw.SplitButton, self: *Self) callconv(.c) void {
         self.performBindingAction(.new_tab);
     }
@@ -2382,6 +2420,7 @@ pub const Window = extern struct {
             class.bindTemplateChildPrivate("tab_view", .{});
             class.bindTemplateChildPrivate("toolbar", .{});
             class.bindTemplateChildPrivate("toast_overlay", .{});
+            class.bindTemplateChildPrivate("window_title", .{});
 
             // Template Callbacks
             class.bindTemplateCallback("realize", &windowRealize);
