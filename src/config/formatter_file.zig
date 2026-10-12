@@ -1,7 +1,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Config = @import("Config.zig");
-const Key = @import("key.zig").Key;
+const Key = Config.Key;
 const help_strings = @import("help_strings");
 const formatter = @import("formatter.zig");
 
@@ -16,7 +16,10 @@ pub const FileFormatter = struct {
     alloc: Allocator,
     config: *const Config,
 
-    /// Include comments for documentation of each key
+    /// Requested options.
+    include: std.EnumSet(Key) = .full,
+
+    /// Include comments for documentation of each key.
     docs: bool = false,
 
     /// Only include changed values from the default.
@@ -29,24 +32,29 @@ pub const FileFormatter = struct {
     ) std.Io.Writer.Error!void {
         @setEvalBranchQuota(10_000);
 
+        // Fast path in case no options are included.
+        if (self.include.count() == 0) return;
+
         // If we're change-tracking then we need the default config to
         // compare against.
         var default: ?Config = if (self.changed)
             Config.default(self.alloc) catch return error.WriteFailed
         else
             null;
-        defer if (default) |*v| v.deinit();
+        defer if (default) |*d| d.deinit();
 
-        inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |field, field_type| {
+        const info = @typeInfo(Config).@"struct";
+        inline for (info.field_names, info.field_types) |field, field_type| {
             if (field[0] == '_') continue;
 
-            const value = @field(self.config, field);
-            const do_format = if (default) |*d| format: {
+            const do_format = format: {
                 const key = @field(Key, field);
-                break :format d.changed(self.config, key);
-            } else true;
+                const show = self.include.contains(key);
+                break :format show and if (default) |*d| d.changed(self.config, key) else true;
+            };
 
             if (do_format) {
+                const value = @field(self.config, field);
                 const do_docs = self.docs and @hasDecl(help_strings.Config, field);
                 if (do_docs) {
                     const help = @field(help_strings.Config, field);
@@ -107,4 +115,51 @@ test "format default config changed" {
     try fmt.format(&buf.writer);
 
     //std.log.warn("{s}", .{buf.written()});
+}
+
+test "format only included options" {
+    const alloc = std.testing.allocator;
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+    cfg.@"font-size" = 42;
+
+    const fmt: FileFormatter = .{
+        .alloc = alloc,
+        .config = &cfg,
+        .include = .initMany(&.{ .@"font-size", .@"cursor-style" }),
+        .changed = false,
+    };
+    try std.testing.expectFmt(
+        "font-size = 42\ncursor-style = block\n",
+        "{f}",
+        .{fmt},
+    );
+}
+
+test "format only changed included options" {
+    const alloc = std.testing.allocator;
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+    cfg.@"font-size" = 42;
+
+    const fmt: FileFormatter = .{
+        .alloc = alloc,
+        .config = &cfg,
+        .include = .initMany(&.{ .@"font-size", .@"cursor-style" }),
+        .changed = true,
+    };
+    try std.testing.expectFmt("font-size = 42\n", "{f}", .{fmt});
+}
+
+test "format no included options" {
+    const alloc = std.testing.allocator;
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+
+    const fmt: FileFormatter = .{
+        .alloc = alloc,
+        .config = &cfg,
+        .include = .empty,
+    };
+    try std.testing.expectFmt("", "{f}", .{fmt});
 }
