@@ -1308,8 +1308,9 @@ pub const Resize = struct {
         extent: Extent,
 
         pub const Extent = enum {
-            /// Only the row of `start`.
-            row,
+            /// The row of `start` and the rows below it that its line
+            /// wraps onto.
+            line,
 
             /// The row of `start` and every row below it.
             to_bottom,
@@ -1558,6 +1559,11 @@ fn resizeCols(
         var blanking = false;
 
         while (it.next()) |row| {
+            // A wrap flag can be left over from older output, so a line
+            // also ends at a row without a prompt mark.
+            if (blanking and opts.blank.?.extent == .line and
+                row.rowAndCell().row.semantic_prompt == .none) blanking = false;
+
             if (blank_start) |p| {
                 if (p.node == row.node and p.y == row.y) {
                     blanking = true;
@@ -1568,7 +1574,7 @@ fn resizeCols(
             if (blanking) {
                 try reflow_cursor.reflowBlankRow(self, row);
                 switch (opts.blank.?.extent) {
-                    .row => blanking = false,
+                    .line => blanking = row.rowAndCell().row.wrap,
                     .to_bottom => {},
                 }
             } else try reflow_cursor.reflowRow(

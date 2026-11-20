@@ -18893,11 +18893,28 @@ test "Terminal: resize prompt redraw clears prompts that reflow splits or joins"
         "\x1b]133;A;redraw=last;cl=line\x07" ++ "first" ++ "\r\n" ++
         "\x1b]133;P;k=s\x07" ++ "abcdefghij";
 
-    // The same, but the input wrapped, so the cursor's row continues a
-    // row that bash won't redraw.
+    // The same, but the input wrapped. Readline redraws the line the
+    // cursor is on from that line's first row.
     const bash_wrapped = "out\r\n" ++
         "\x1b]133;A;redraw=last;cl=line\x07" ++ "first" ++ "\r\n" ++
         "\x1b]133;P;k=s\x07" ++ "abcdefghijklmno";
+
+    // Output that wrapped and ended in a carriage return, so the prompt
+    // starts on a row that continues the output's row.
+    const bash_after_cr = "0123456789abcdef\r\x1b[K" ++
+        "\x1b]133;A;redraw=last;cl=line\x07" ++ "$ ls";
+
+    // The prompt is printed over an old line that had wrapped, so its row
+    // still says that it continues onto the output below.
+    const bash_over_output = "0123456789abcdef\x1b[H" ++
+        "\x1b]133;A;redraw=last;cl=line\x07" ++ "$ ls";
+
+    // A command that filled its row, sent with the cursor moved back to
+    // its start. Readline wrote " \r" to wrap, so the next prompt starts
+    // on a row marked as continuing the command.
+    const bash_after_full_row = "\x1b]133;A;redraw=last;cl=line\x07" ++ "$ " ++
+        "\x1b]133;B\x07" ++ ": xxxxxxxx \r\x1b[A\x1b[C\x1b[C\r\n\r" ++
+        "\x1b]133;A;redraw=last;cl=line\x07" ++ "$ ";
 
     // After the resize, only the text the shell won't redraw is left. The
     // cleared prompt keeps the rows it had at the old width, because the
@@ -18916,12 +18933,23 @@ test "Terminal: resize prompt redraw clears prompts that reflow splits or joins"
         .{ .input = one_line, .cols = 30, .new_cols = 8, .text = "out", .x = 7, .y = 1 },
         .{ .input = one_line, .cols = 30, .new_cols = 40, .text = "out", .x = 20, .y = 1 },
         .{ .input = bash, .cols = 12, .new_cols = 6, .text = "out\nfirst", .x = 5, .y = 2 },
-        .{ .input = bash_wrapped, .cols = 12, .new_cols = 20, .text = "out\nfirst\nabcdefghijkl", .x = 3, .y = 3 },
+        // One column narrower is enough to split the row above the cursor.
+        .{ .input = bash_wrapped, .cols = 12, .new_cols = 11, .text = "out\nfirst", .x = 3, .y = 3 },
+        .{ .input = bash_wrapped, .cols = 12, .new_cols = 20, .text = "out\nfirst", .x = 3, .y = 3 },
+        .{ .input = bash_wrapped, .cols = 12, .new_cols = 6, .text = "out\nfirst", .x = 3, .y = 3 },
 
-        // The wrapped line above the cursor now takes one more row. Reflow
-        // keeps the same number of rows below the cursor, so the top row
-        // moves into scrollback.
-        .{ .input = bash_wrapped, .cols = 12, .new_cols = 6, .text = "out\nfirst\nabcdef\nghijkl", .x = 3, .y = 3 },
+        // The line takes three rows. If widening joined the two above the
+        // cursor, bash would move up two rows and redraw over "first".
+        .{ .input = bash_wrapped, .cols = 6, .new_cols = 20, .text = "out\nfirst", .x = 3, .y = 4 },
+
+        // The output above the prompt isn't part of the line bash redraws.
+        .{ .input = bash_after_cr, .cols = 12, .new_cols = 20, .text = "0123456789ab", .x = 4, .y = 1 },
+
+        // Nor is the output below it.
+        .{ .input = bash_over_output, .cols = 12, .new_cols = 20, .text = "\ncdef", .x = 4, .y = 0 },
+
+        // Nor is the previous command.
+        .{ .input = bash_after_full_row, .cols = 12, .new_cols = 20, .text = "$ : xxxxxxxx", .x = 2, .y = 1 },
     };
 
     for (cases) |case| {

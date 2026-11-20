@@ -2131,8 +2131,10 @@ pub inline fn resize(
     // it to keep the prompt's row count (see PageList.Resize.blank).
     // Tracking can fail, so do it before changing any state.
     const prompt_pin: ?*Pin = prompt: {
-        const start = self.promptRedrawStart(opts.prompt_redraw) orelse
-            break :prompt null;
+        const start = self.promptRedrawStart(
+            opts.prompt_redraw,
+            opts.reflow and opts.cols != self.pages.cols,
+        ) orelse break :prompt null;
         try tw.check(.prompt_pin);
         break :prompt try self.pages.trackPin(start);
     };
@@ -2209,7 +2211,7 @@ pub inline fn resize(
             .start = p,
             .extent = switch (opts.prompt_redraw) {
                 .false => unreachable,
-                .last => .row,
+                .last => .line,
                 .true => .to_bottom,
             },
         } else null,
@@ -2341,9 +2343,11 @@ pub inline fn resize(
 }
 
 /// Returns the first row of the prompt that the shell will redraw after
-/// a resize, or null if the cursor isn't at a prompt. With `.last`, this
-/// is the cursor's row, since the shell only redraws that line. With
-/// `.true`, this is the first row of the whole prompt, so for this
+/// a resize, or null if the cursor isn't at a prompt. With `.last`, the
+/// shell only redraws the line the cursor is on. If the resize reflows,
+/// this is the first row of that line, which a long command wraps onto
+/// several rows. Otherwise it is the cursor's row. With `.true`, this is
+/// the first row of the whole prompt, so for this
 /// two-line prompt it returns the row of "~/src", not the cursor's row:
 ///
 /// ```
@@ -2353,6 +2357,7 @@ pub inline fn resize(
 fn promptRedrawStart(
     self: *const Screen,
     redraw: osc.semantic_prompt.Redraw,
+    reflows: bool,
 ) ?Pin {
     // We check cursor.semantic_content rather than page_row.semantic_prompt
     // because some shells (e.g., Nu) mark input areas with OSC 133 B but don't
@@ -2366,7 +2371,18 @@ fn promptRedrawStart(
     return switch (redraw) {
         .false => null,
 
-        .last => self.cursor.page_pin.left(self.cursor.x),
+        .last => start: {
+            var pin = self.cursor.page_pin.left(self.cursor.x);
+            while (reflows and pin.rowAndCell().row.wrap_continuation) {
+                // The row above can be output that wrapped onto the
+                // prompt's row, such as a progress line ending in a
+                // carriage return. The shell won't redraw that.
+                const up = pin.up(1) orelse break;
+                if (up.rowAndCell().row.semantic_prompt == .none) break;
+                pin = up;
+            }
+            break :start pin;
+        },
         .true => start: {
             var it = self.cursor.page_pin.promptIterator(.left_up, null);
             break :start it.next() orelse {
@@ -2942,6 +2958,11 @@ pub fn cursorSetSemanticContent(self: *Screen, t: union(enum) {
         },
 
         .prompt => |kind| {
+            // A prompt at the left edge never continues the row above.
+            if (kind != .right and cursor.x == 0 and cursor.page_row.wrap_continuation) {
+                cursor.page_row.wrap_continuation = false;
+                if (cursor.page_pin.up(1)) |up| up.rowAndCell().row.wrap = false;
+            }
             self.semantic_prompt.seen = true;
             cursor.semantic_content = .prompt;
             cursor.semantic_content_clear_eol = false;
