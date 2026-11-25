@@ -10090,6 +10090,7 @@ test "PageList preserved page keeps compressed storage" {
     const resident = node.page();
     resident.dirty = true;
     resident.getRowAndCell(3, 2).cell.* = .init('X');
+    resident.getRow(2).markWritten(4);
 
     // Resident nodes can be borrowed without allocating an unnecessary copy.
     {
@@ -21047,6 +21048,7 @@ test "PageList resize reflow moves a joined row that outgrew its source page" {
             .content_tag = .codepoint,
             .content = .{ .codepoint = .{ .data = 'A' } },
         };
+        rac.row.markWritten(n % page.size.cols + 1);
         page.setHyperlink(rac.row, rac.cell, id) catch {
             page.hyperlink_set.release(page.memory, id);
             rac.cell.* = .{};
@@ -21071,6 +21073,7 @@ test "PageList resize reflow moves a joined row that outgrew its source page" {
                     .content_tag = .codepoint,
                     .content = .{ .codepoint = .{ .data = 'a' } },
                 };
+                rac.row.markWritten(x + 1);
                 try page.setGraphemes(rac.row, rac.cell, cp);
                 x += 1;
             }
@@ -21096,6 +21099,7 @@ test "PageList resize reflow moves a joined row that outgrew its source page" {
             .content_tag = .codepoint,
             .content = .{ .codepoint = .{ .data = 'b' } },
         };
+        rac.row.markWritten(x + 1);
         const id = try page.insertHyperlink(.{
             .id = .{ .implicit = n },
             .uri = "u",
@@ -21171,6 +21175,7 @@ test "PageList resize reflow grapheme cell whose hyperlink is out of space" {
             .content_tag = .codepoint,
             .content = .{ .codepoint = .{ .data = 'A' } },
         };
+        rac.row.markWritten(n % 2 + 1);
         page.setHyperlink(rac.row, rac.cell, id) catch {
             page.hyperlink_set.release(page.memory, id);
             rac.cell.* = .{};
@@ -21189,6 +21194,7 @@ test "PageList resize reflow grapheme cell whose hyperlink is out of space" {
             .content_tag = .codepoint,
             .content = .{ .codepoint = .{ .data = 'a' } },
         };
+        rac.row.markWritten(1);
         try page.appendGrapheme(rac.row, rac.cell, 0x0301);
         const id = try page.insertHyperlink(.{
             .id = .{ .implicit = n },
@@ -21269,6 +21275,7 @@ test "PageList resize reflow moves a row that packs worse on its own" {
             .content_tag = .codepoint,
             .content = .{ .codepoint = .{ .data = 'A' } },
         };
+        rac.row.markWritten(n % 20 + 1);
         page.setHyperlink(rac.row, rac.cell, id) catch {
             page.hyperlink_set.release(page.memory, id);
             rac.cell.* = .{};
@@ -21305,6 +21312,7 @@ test "PageList resize reflow moves a row that packs worse on its own" {
                 .content_tag = .codepoint,
                 .content = .{ .codepoint = .{ .data = 'a' } },
             };
+            rac.row.markWritten(1);
             try page.setGraphemes(rac.row, rac.cell, cps[0 .. 12 * 4]);
         }
         for (lens, 0..) |len, x| {
@@ -21313,6 +21321,7 @@ test "PageList resize reflow moves a row that packs worse on its own" {
                 .content_tag = .codepoint,
                 .content = .{ .codepoint = .{ .data = 'a' } },
             };
+            rac.row.markWritten(x + 1);
             try page.setGraphemes(rac.row, rac.cell, cps[0 .. len * 4]);
         }
         try testing.expectEqual(4096, page.capacity.grapheme_bytes);
@@ -21324,6 +21333,7 @@ test "PageList resize reflow moves a row that packs worse on its own" {
             .content_tag = .codepoint,
             .content = .{ .codepoint = .{ .data = 'b' } },
         };
+        rac.row.markWritten(lens.len + 1);
         const id = try page.insertHyperlink(.{
             .id = .{ .implicit = n },
             .uri = "u",
@@ -23393,6 +23403,7 @@ test "PageList increaseCapacity when graphemes pack worse in row order" {
             .content_tag = .codepoint,
             .content = .{ .codepoint = .{ .data = 'a' } },
         };
+        rac.row.markWritten(x + 1);
         try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
     }
 
@@ -23442,6 +23453,7 @@ test "PageList resize (no reflow) more cols when graphemes pack worse in row ord
                 .content_tag = .codepoint,
                 .content = .{ .codepoint = .{ .data = 'a' } },
             };
+            rac.row.markWritten(x + 1);
             try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
         }
     }
@@ -23498,6 +23510,7 @@ test "PageList resize (no reflow) more cols when a later row fails to clone" {
                 .content_tag = .codepoint,
                 .content = .{ .codepoint = .{ .data = 'a' } },
             };
+            rac.row.markWritten(x + 1);
             try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
         }
         const rac = page.getRowAndCell(0, 0);
@@ -23505,6 +23518,7 @@ test "PageList resize (no reflow) more cols when a later row fails to clone" {
             .content_tag = .codepoint,
             .content = .{ .codepoint = .{ .data = 'a' } },
         };
+        rac.row.markWritten(1);
         try page.setGraphemes(rac.row, rac.cell, cps[0..48]);
     }
 
