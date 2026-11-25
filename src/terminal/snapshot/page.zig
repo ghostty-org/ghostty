@@ -1539,6 +1539,7 @@ test "round trip keeps every grapheme of a full page" {
         for (0..last + 1) |i| {
             const rac = page.getRowAndCell(i % 64, i / 64);
             rac.cell.* = .init('a');
+            rac.row.markWritten(i % 64 + 1);
             try page.setGraphemes(
                 rac.row,
                 rac.cell,
@@ -2191,6 +2192,7 @@ test "decode ignores a hyperlink URI larger than the string capacity" {
     });
     const grid_cell = grid_page.getRowAndCell(0, 0);
     grid_cell.cell.* = .init('A');
+    grid_cell.row.markWritten(1);
     try grid_page.setHyperlink(
         grid_cell.row,
         grid_cell.cell,

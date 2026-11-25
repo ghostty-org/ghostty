@@ -4378,6 +4378,7 @@ test "Page cloneRowFrom frees the link strings when the hyperlink set is full" {
         const id = try page.insertHyperlink(.{ .id = .{ .implicit = @intCast(x) }, .uri = uri });
         const rac = page.getRowAndCell(x, 0);
         rac.cell.* = .init('x');
+        rac.row.markWritten(x + 1);
         try page.setHyperlink(rac.row, rac.cell, id);
     }
     const link_bytes = page.string_alloc.usedBytes(page.memory) / page.size.cols;
@@ -4423,6 +4424,7 @@ test "Page clonePartialRowFromLossy drops only what doesn't fit" {
     for (0..page.size.cols) |x| {
         const rac = page.getRowAndCell(x, 0);
         rac.cell.* = .init(@intCast('A' + x));
+        rac.row.markWritten(x + 1);
         rac.cell.style_id = try page.styles.add(page.memory, .{
             .fg_color = .palette(@intCast(x)),
         });
@@ -4833,6 +4835,7 @@ test "Page moveCells text-only" {
     }
 
     const src = page.getRow(0);
+    src.markWritten(page.capacity.cols);
     const dst = page.getRow(1);
     page.moveCells(src, 0, dst, 0, page.capacity.cols);
 
