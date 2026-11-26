@@ -11,6 +11,7 @@ const EntryFormatter = @import("../config/formatter.zig").EntryFormatter;
 const deepEqual = @import("../datastruct/comparison.zig").deepEqual;
 const key = @import("key.zig");
 const key_mods = @import("key_mods.zig");
+const RGB = @import("../terminal/color.zig").RGB;
 const KeyEvent = key.KeyEvent;
 
 /// The trigger that needs to be performed to execute the action.
@@ -629,6 +630,18 @@ pub const Action = union(enum) {
     /// Only implement on Linux.
     set_window_title: []const u8,
 
+    /// Set the color indicator of the current tab, the same one you can
+    /// pick from the tab's context menu. `none` clears it.
+    ///
+    /// The color can be a hex value (`#rrggbb`, `#rgb`) or an X11 color
+    /// name. X11 names are X11's colors (`blue` is `#0000ff`), not the
+    /// system colors of the context menu.
+    ///
+    /// For example, `colorize_tab:#3b82f6` or `colorize_tab:none`.
+    ///
+    /// Only implemented on macOS.
+    colorize_tab: TabColor,
+
     /// Create a new split in the specified direction.
     ///
     /// Valid arguments:
@@ -1237,6 +1250,34 @@ pub const Action = union(enum) {
         dark,
     };
 
+    pub const TabColor = struct {
+        /// The color, or null to clear the tab color.
+        rgb: ?RGB,
+
+        pub fn parse(param: []const u8) !TabColor {
+            if (std.mem.eql(u8, param, "none")) return .{ .rgb = null };
+            return .{ .rgb = RGB.parse(param) catch return Error.InvalidFormat };
+        }
+
+        /// For config values that hold an action, such as `command-palette-entry`.
+        pub fn parseCLI(input: ?[]const u8) !TabColor {
+            return TabColor.parse(input orelse return error.ValueRequired) catch error.InvalidValue;
+        }
+
+        pub fn clone(
+            self: TabColor,
+            alloc: Allocator,
+        ) Allocator.Error!TabColor {
+            _ = alloc;
+            return self;
+        }
+
+        pub fn format(self: TabColor, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            const rgb = self.rgb orelse return writer.writeAll("none");
+            try writer.print("#{x:0>2}{x:0>2}{x:0>2}", .{ rgb.r, rgb.g, rgb.b });
+        }
+    };
+
     fn parseEnum(comptime T: type, value: []const u8) !T {
         return std.meta.stringToEnum(T, value) orelse return Error.InvalidFormat;
     }
@@ -1426,6 +1467,7 @@ pub const Action = union(enum) {
             .set_surface_title,
             .set_tab_title,
             .set_window_title,
+            .colorize_tab,
             .clear_screen,
             .select_all,
             .scroll_to_top,
@@ -3425,6 +3467,25 @@ test "parse: action with enum" {
     }
 }
 
+test "parse: colorize_tab" {
+    const testing = std.testing;
+
+    {
+        const binding = try parseSingle("a=colorize_tab:#3b82f6");
+        try testing.expect(binding.action.colorize_tab.rgb.?.eql(.{ .r = 0x3b, .g = 0x82, .b = 0xf6 }));
+    }
+    {
+        const binding = try parseSingle("a=colorize_tab:red");
+        try testing.expect(binding.action.colorize_tab.rgb.?.eql(.{ .r = 0xff, .g = 0, .b = 0 }));
+    }
+    {
+        const binding = try parseSingle("a=colorize_tab:none");
+        try testing.expect(binding.action.colorize_tab.rgb == null);
+    }
+    try testing.expectError(Error.InvalidFormat, parseSingle("a=colorize_tab:notacolor"));
+    try testing.expectError(Error.InvalidFormat, parseSingle("a=colorize_tab"));
+}
+
 test "parse: action with enum with default" {
     const testing = std.testing;
 
@@ -4689,6 +4750,19 @@ test "action: format set title" {
     defer buf.deinit();
     try a.format(&buf.writer);
     try testing.expectEqualStrings("set_tab_title:foo bar", buf.written());
+}
+
+test "action: format colorize_tab" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    for ([_][]const u8{ "colorize_tab:#3b82f6", "colorize_tab:none" }) |input| {
+        const a = try Action.parse(input);
+        var buf: std.Io.Writer.Allocating = .init(alloc);
+        defer buf.deinit();
+        try a.format(&buf.writer);
+        try testing.expectEqualStrings(input, buf.written());
+    }
 }
 
 test "set: appendChain with no parent returns error" {

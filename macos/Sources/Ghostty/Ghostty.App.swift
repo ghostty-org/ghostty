@@ -645,6 +645,9 @@ extension Ghostty {
             case GHOSTTY_ACTION_SET_TAB_TITLE:
                 return setTabTitle(app, target: target, v: action.action.set_tab_title)
 
+            case GHOSTTY_ACTION_COLORIZE_TAB:
+                return colorizeTab(app, target: target, v: action.action.colorize_tab)
+
             case GHOSTTY_ACTION_PROMPT_TITLE:
                 return promptTitle(app, target: target, v: action.action.prompt_title)
 
@@ -1843,6 +1846,29 @@ extension Ghostty {
                       let controller = window.windowController as? BaseTerminalController
                 else { return false }
                 controller.titleOverride = titleOverride
+                return true
+
+            default:
+                assertionFailure()
+                return false
+            }
+        }
+
+        private static func colorizeTab(
+            _ app: ghostty_app_t,
+            target: ghostty_target_s,
+            v: ghostty_action_colorize_tab_s
+        ) -> Bool {
+            switch target.tag {
+            case GHOSTTY_TARGET_APP:
+                Ghostty.logger.warning("colorize tab does nothing with an app target")
+                return false
+
+            case GHOSTTY_TARGET_SURFACE:
+                guard let surface = target.target.surface else { return false }
+                guard let surfaceView = self.surfaceView(from: surface) else { return false }
+                guard let window = surfaceView.window as? TerminalWindow else { return false }
+                window.tabColor = v.set ? .custom(red: v.r, green: v.g, blue: v.b) : .none
                 return true
 
             default:
