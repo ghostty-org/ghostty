@@ -44,8 +44,9 @@
 //!     expanded to RGBA): PNG decoding and rendering text images are
 //!     the embedder's job, since they need its image and font support.
 //!   * Drag data requested after the drag started is buffered in memory
-//!     for the embedder to take, up to `max_buffered_bytes` unread,
-//!     where kitty spools it to a temporary file.
+//!     for the embedder to take, up to `max_buffered_bytes` unread
+//!     across all of the drag's MIME types, where kitty spools it to a
+//!     temporary file.
 
 const dnd_command = @import("dnd_command.zig");
 const dnd_response = @import("dnd_response.zig");

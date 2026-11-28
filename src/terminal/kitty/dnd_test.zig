@@ -1156,6 +1156,36 @@ test "dnd drag: data before the drag started" {
     );
 }
 
+test "dnd drag: buffered data is limited across all items" {
+    var h: Harness = .init();
+    defer h.deinit();
+
+    try h.setupOffer("text/plain text/html");
+    try h.startDrag();
+
+    // Unread data counts for every item, requested or not.
+    try h.expectEvents("t=e:y=0", "ZGF0YQ==", &.{.drag_data});
+    try h.expectEvents("t=e:y=1", "ZGF0YQ==", &.{.drag_data});
+    try testing.expectEqual(8, h.drag().buffered_bytes);
+
+    // Taking data releases it, and so does requesting an item again,
+    // which discards what it held.
+    _ = try h.drag().takeData(0);
+    try testing.expectEqual(4, h.drag().buffered_bytes);
+    try h.drag().requestData(h.writer(), 1);
+    h.clear();
+    try testing.expectEqual(0, h.drag().buffered_bytes);
+
+    // Data past the limit cancels the drag, even though no single item
+    // holds anywhere near that much.
+    h.drag().buffered_bytes = dnd.max_buffered_bytes - 3;
+    try h.expectEvents("t=e:y=0", "ZGF0YQ==", &.{.drag_cancel});
+    try h.expectOutput(
+        "\x1b]72;t=E:m=0;EFBIG:too much drag source item data\x1b\\",
+    );
+    try testing.expectEqual(dnd.Phase.none, h.drag().phase);
+}
+
 test "dnd drag: client cancels" {
     var h: Harness = .init();
     defer h.deinit();

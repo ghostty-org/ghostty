@@ -23,8 +23,9 @@ const Errno = response.Errno;
 pub const max_present_bytes = 64 * 1024 * 1024;
 
 /// The maximum decoded bytes of drag data held for the embedder after
-/// the drag started, i.e. received from the client and not yet taken.
-/// Kitty spools this to a temporary file instead; we buffer it.
+/// the drag started, i.e. received from the client and not yet taken,
+/// across all of the drag's MIME types. Kitty spools this to a
+/// temporary file instead; we buffer it.
 pub const max_buffered_bytes = 64 * 1024 * 1024;
 
 /// The number of drag image slots. Matches kitty, which uses image
@@ -184,6 +185,10 @@ pub const DragSource = struct {
     pre_sent_bytes: usize = 0,
     image_bytes: usize = 0,
 
+    /// Decoded bytes received for all items after the drag started and
+    /// not yet taken, bounded by `max_buffered_bytes`.
+    buffered_bytes: usize = 0,
+
     const Item = struct {
         /// The MIME type, a slice of `mime_list`.
         mime: []const u8,
@@ -309,6 +314,14 @@ pub const DragSource = struct {
         self.phase = .none;
         self.pre_sent_bytes = 0;
         self.image_bytes = 0;
+        self.buffered_bytes = 0;
+    }
+
+    /// Forget an item's reply, releasing its unread bytes from
+    /// `buffered_bytes`.
+    fn resetReply(self: *DragSource, item: *Item) void {
+        self.buffered_bytes -= item.data.items.len - item.read;
+        item.resetReply();
     }
 
     fn freeImages(self: *DragSource, alloc: Allocator) void {
@@ -677,6 +690,7 @@ pub const DragSource = struct {
             item.data.clearAndFree(alloc);
             item.resetReply();
         }
+        self.buffered_bytes = 0;
         self.freeImages(alloc);
         self.phase = .started;
         try response.encodeError(writer, .drag, .{}, self.client_id, .OK, "", .st);
@@ -751,7 +765,7 @@ pub const DragSource = struct {
         if (index >= self.items.len) return error.NotFound;
         const item = &self.items[index];
         if (item.requested) return;
-        item.resetReply();
+        self.resetReply(item);
         item.requested = true;
 
         var header_buf: [64]u8 = undefined;
@@ -782,6 +796,7 @@ pub const DragSource = struct {
         }
 
         const bytes = item.data.items[item.read..];
+        self.buffered_bytes -= bytes.len;
         item.read = item.data.items.len;
         const status: Data.Status = if (item.failed) |e|
             .{ .failed = e }
@@ -837,6 +852,7 @@ pub const DragSource = struct {
 
         // An empty final chunk ends the data, which kitty's clients may
         // leave unpadded.
+        const before = item.data.items.len;
         if (!meta.more and payload.len == 0) {
             if (!try finishInto(alloc, &item.decoder, &item.data)) return try self.abort(
                 alloc,
@@ -845,11 +861,12 @@ pub const DragSource = struct {
                 "failed to base64 decode drag source item data",
                 terminator,
             );
+            self.buffered_bytes += item.data.items.len - before;
             item.complete = true;
             return .data;
         }
 
-        if (item.data.items.len - item.read + payload.len / 4 * 3 > max_buffered_bytes) return try self.abort(
+        if (self.buffered_bytes + item.decoder.maxLen(payload) > max_buffered_bytes) return try self.abort(
             alloc,
             writer,
             .EFBIG,
@@ -863,6 +880,7 @@ pub const DragSource = struct {
             "failed to base64 decode drag source item data",
             terminator,
         );
+        self.buffered_bytes += item.data.items.len - before;
         return .data;
     }
 
