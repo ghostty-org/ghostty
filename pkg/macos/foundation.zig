@@ -31,6 +31,7 @@ pub const URL = url.URL;
 pub const URLPathStyle = url.URLPathStyle;
 pub const CFRelease = typepkg.CFRelease;
 pub const CFRetain = typepkg.CFRetain;
+pub const CFGetRetainCount = typepkg.CFGetRetainCount;
 
 test {
     @import("std").testing.refAllDecls(@This());
