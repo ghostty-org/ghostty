@@ -576,7 +576,10 @@ pub const Message = union(enum) {
     },
 
     const NewWindow = struct {
-        /// The parent surface
+        /// The parent surface. It must be alive when the message is
+        /// handled, so only set it when calling `newWindow` directly. A
+        /// message in the mailbox can outlive its surface, and the
+        /// surface's address can be reused by a new one.
         parent: ?*Surface = null,
     };
 
