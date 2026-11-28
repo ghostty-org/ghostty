@@ -4961,10 +4961,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
     // from the surface.
     if (action.scoped(.app)) |app_action| {
         switch (app_action) {
-            .new_window => try self.app.newWindow(
-                self.rt_app,
-                .{ .parent = self },
-            ),
+            .new_window => try self.app.newWindow(self.rt_app, self),
 
             // Undo and redo both support both surface and app targeting.
             // If we are triggering on a surface then we perform the

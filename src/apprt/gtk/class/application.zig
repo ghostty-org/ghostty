@@ -580,7 +580,7 @@ pub const Application = extern struct {
             _ = glib.MainContext.iteration(ctx, 1);
 
             // Tick the core Ghostty terminal app
-            try priv.core_app.tick(priv.rt_app);
+            try priv.core_app.tick();
 
             // Check if we must quit based on the current state.
             const must_quit = q: {
@@ -1553,7 +1553,7 @@ pub const Application = extern struct {
 
         // We're the app mailbox's only consumer, so pushing to it could
         // block forever.
-        self.core().newWindow(self.rt(), .{}) catch |err| {
+        self.core().newWindow(self.rt(), null) catch |err| {
             log.warn("error opening new window on activate err={}", .{err});
         };
     }
