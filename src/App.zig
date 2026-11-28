@@ -597,7 +597,12 @@ pub const Mailbox = struct {
 /// Messages for the surface being torn down are kept too. Its apprt
 /// removes it from `surfaces` before tearing it down, so by the time
 /// they're handled `surfaceMessage` can't find it and frees them.
-pub const TeardownDrain = QueueDrain(Mailbox.Queue, *App, deferMessage);
+pub const TeardownDrain = QueueDrain(
+    Mailbox.Queue,
+    *App,
+    deferMessage,
+    "app-drain",
+);
 
 /// Return a `TeardownDrain` for the app's mailbox. It isn't started.
 pub fn teardownDrain(self: *App) TeardownDrain {
