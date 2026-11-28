@@ -2014,18 +2014,16 @@ pub const Application = extern struct {
             return;
         }
 
-        // Convert the u64 to a core surface by using it as a surface ID.
         // A value of zero means that there was no target surface for the
         // notification so we don't focus any surface.
         const surface_id = parameter.getUint64();
         if (surface_id == 0) return;
-        const surface = self.core().findSurfaceByID(surface_id) orelse return;
 
         _ = self.core().mailbox.push(
             global.io(),
             .{
                 .surface_message = .{
-                    .surface = surface,
+                    .surface_id = surface_id,
                     .message = .present_surface,
                 },
             },
