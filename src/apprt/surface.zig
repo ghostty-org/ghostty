@@ -208,10 +208,10 @@ pub const Mailbox = struct {
     ) App.Mailbox.Queue.Size {
         // Surface message sending is actually implemented on the app
         // thread, so we have to rewrap the message with our surface
-        // pointer and send it to the app thread.
+        // ID and send it to the app thread.
         return self.app.push(.{
             .surface_message = .{
-                .surface = self.surface,
+                .surface_id = self.surface.id,
                 .message = msg,
             },
         }, timeout);

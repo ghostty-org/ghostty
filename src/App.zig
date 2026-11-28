@@ -296,7 +296,7 @@ fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
                 },
             ),
             .new_window => |msg| try self.newWindow(rt_app, msg),
-            .surface_message => |msg| try self.surfaceMessage(msg.surface, msg.message),
+            .surface_message => |msg| try self.surfaceMessage(msg.surface_id, msg.message),
 
             // If we're quitting, then we set the quit flag and stop
             // draining the mailbox immediately. This lets us defer
@@ -529,18 +529,14 @@ pub fn performAllAction(
     }
 }
 
-/// Handle a window message
-fn surfaceMessage(self: *App, surface: *Surface, msg: apprt.surface.Message) !void {
-    // We want to ensure our window is still active. Window messages
-    // are quite rare and we normally don't have many windows so we do
-    // a simple linear search here.
-    if (self.hasSurface(surface)) {
-        try surface.handleMessage(msg);
+/// Handle a surface message
+fn surfaceMessage(self: *App, surface_id: u64, msg: apprt.surface.Message) !void {
+    // The surface may have closed before we handled the message.
+    const surface = self.findSurfaceByID(surface_id) orelse {
+        msg.deinit();
         return;
-    }
-
-    // Window was not found, it probably quit before we handled the message.
-    msg.deinit();
+    };
+    try surface.handleMessage(msg);
 }
 
 fn hasSurface(self: *const App, surface: *const Surface) bool {
@@ -572,14 +568,18 @@ pub const Message = union(enum) {
     /// Quit
     quit: void,
 
-    /// A message for a specific surface.
+    /// A message for a specific surface. The surface may be freed, and its
+    /// address reused, before the message is handled.
     surface_message: struct {
-        surface: *Surface,
+        surface_id: u64,
         message: apprt.surface.Message,
     },
 
     const NewWindow = struct {
-        /// The parent surface
+        /// The parent surface. It must be alive when the message is
+        /// handled, so only set it when calling `newWindow` directly. A
+        /// message in the mailbox can outlive its surface, and the
+        /// surface's address can be reused by a new one.
         parent: ?*Surface = null,
     };
 
