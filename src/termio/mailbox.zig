@@ -92,7 +92,7 @@ pub const Mailbox = union(enum) {
                 // here.
                 if (mutex) |m| m.unlock(global.io());
                 defer if (mutex) |m| m.lockUncancelable(global.io());
-                if (mb.queue.push(global.io(), msg, .{ .forever = {} }) == 0) msg.deinit();
+                _ = mb.queue.push(global.io(), msg, .{ .forever = {} });
             },
         }
     }
