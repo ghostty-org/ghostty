@@ -143,7 +143,6 @@ pub fn deinit(self: *App) void {
     // Clean up all our surfaces
     for (self.surfaces.items) |surface| surface.deinit();
     self.surfaces.deinit(self.alloc);
-    self.deferred.deinit(self.alloc);
 
     // Clean up our font group cache
     // We should have zero items in the grid set at this point because
@@ -152,12 +151,11 @@ pub fn deinit(self: *App) void {
     assert(self.font_grid_set.count() == 0);
     self.font_grid_set.deinit();
 
-    // Free what's left in the mailbox. All surfaces are gone, so nothing
-    // else can be pushed.
-    while (self.mailbox.pop(global.io())) |message| switch (message) {
-        .surface_message => |msg| msg.message.deinit(),
-        else => {},
-    };
+    // Free what's left in the mailbox and what surface teardowns set
+    // aside. All surfaces are gone, so nothing else can be pushed.
+    for (self.deferred.items) |*message| message.deinit();
+    self.deferred.deinit(self.alloc);
+    while (self.mailbox.pop(global.io())) |message| message.deinit();
 
     // Clean up our render device. This must happen after all surfaces
     // are gone since their renderers borrow it.
@@ -597,6 +595,15 @@ pub const Message = union(enum) {
         message: apprt.surface.Message,
     },
 
+    /// Free resources owned by a message that will not be handled.
+    /// The message is invalid after this call.
+    pub fn deinit(self: *const Message) void {
+        switch (self.*) {
+            .surface_message => |msg| msg.message.deinit(),
+            .open_config, .new_window, .quit => {},
+        }
+    }
+
     const NewWindow = struct {
         /// The parent surface. It must be alive when the message is
         /// handled, so only set it when calling `newWindow` directly. A
@@ -664,6 +671,7 @@ pub fn teardownDrain(self: *App) TeardownDrain {
 fn deferMessage(self: *App, message: Message) void {
     self.deferred.append(self.alloc, message) catch |err| {
         log.warn("dropping app message during surface teardown err={}", .{err});
+        message.deinit();
     };
 }
 
@@ -706,14 +714,24 @@ test "TeardownDrain keeps every message in order" {
     app.alloc = testing.allocator;
     app.mailbox = .{};
     app.deferred = .empty;
-    defer app.deferred.deinit(app.alloc);
+    defer {
+        for (app.deferred.items) |*message| message.deinit();
+        app.deferred.deinit(app.alloc);
+    }
+
+    // Too long for the small variant, so these pwd changes are allocated,
+    // and testing.allocator reports them if they leak.
+    const pwd: [apprt.surface.Message.WriteReq.Small.Max + 1]u8 = @splat('/');
 
     // Fill the mailbox with messages for two surfaces and the app.
     for (0..capacity) |i| {
         const message: Message = switch (i % 3) {
             0 => .{ .surface_message = .{ .surface_id = 1, .message = .ring_bell } },
             1 => .{ .new_window = .{} },
-            else => .{ .surface_message = .{ .surface_id = 2, .message = .present_surface } },
+            else => .{ .surface_message = .{
+                .surface_id = 2,
+                .message = .{ .pwd_change = try .init(testing.allocator, @as([]const u8, &pwd)) },
+            } },
         };
         try testing.expect(app.mailbox.push(io, message, .instant) > 0);
     }
@@ -743,7 +761,7 @@ test "TeardownDrain keeps every message in order" {
     for (kept[0..capacity], 0..) |message, i| switch (i % 3) {
         0 => try testing.expect(message.surface_message.surface_id == 1),
         1 => try testing.expect(message == .new_window),
-        else => try testing.expect(message.surface_message.message == .present_surface),
+        else => try testing.expect(message.surface_message.message == .pwd_change),
     };
     try testing.expect(kept[capacity].surface_message.surface_id == 1);
     try testing.expect(kept[capacity + 1] == .quit);
