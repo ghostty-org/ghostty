@@ -1730,7 +1730,7 @@ pub const CAPI = struct {
     /// Tick the event loop. This should be called whenever the "wakeup"
     /// callback is invoked for the runtime.
     export fn ghostty_app_tick(v: *App) void {
-        v.core_app.tick(v) catch |err| {
+        v.core_app.tick() catch |err| {
             log.err("error app tick err={}", .{err});
         };
     }
