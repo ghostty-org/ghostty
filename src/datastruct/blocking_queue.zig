@@ -243,16 +243,14 @@ pub fn BlockingQueue(
 
                 queue: *Self,
                 context: Context,
-                io: std.Io = undefined,
                 stop: std.atomic.Value(bool) = .init(false),
                 thread: ?std.Thread = null,
 
                 /// Start draining. This must not be moved until `finish`
                 /// returns.
                 pub fn start(self: *Drain, io: std.Io) void {
-                    self.io = io;
                     self.thread = thread: {
-                        const thread = std.Thread.spawn(.{}, run, .{self}) catch |err| {
+                        const thread = std.Thread.spawn(.{}, run, .{ self, io }) catch |err| {
                             log.warn("drain thread spawn failed, may stall err={}", .{err});
                             break :thread null;
                         };
@@ -271,15 +269,15 @@ pub fn BlockingQueue(
                     self.thread = null;
                 }
 
-                fn run(self: *Drain) void {
+                fn run(self: *Drain, io: std.Io) void {
                     while (true) {
                         // Read the flag before draining so that the last
                         // pass comes after every push made before `finish`
                         // was called.
                         const stopping = self.stop.load(.acquire);
-                        while (self.queue.pop(self.io)) |value| handle(self.context, value);
+                        while (self.queue.pop(io)) |value| handle(self.context, value);
                         if (stopping) return;
-                        std.Io.sleep(self.io, .fromMilliseconds(1), .awake) catch {};
+                        std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
                     }
                 }
             };
