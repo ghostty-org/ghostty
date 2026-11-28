@@ -13,7 +13,6 @@ const input = @import("input.zig");
 const configpkg = @import("config.zig");
 const Config = configpkg.Config;
 const BlockingQueue = @import("datastruct/main.zig").BlockingQueue;
-const QueueDrain = @import("datastruct/main.zig").QueueDrain;
 const renderer = @import("renderer.zig");
 const font = @import("font/main.zig");
 const global = @import("global.zig");
@@ -597,8 +596,7 @@ pub const Mailbox = struct {
 /// Messages for the surface being torn down are kept too. Its apprt
 /// removes it from `surfaces` before tearing it down, so by the time
 /// they're handled `surfaceMessage` can't find it and frees them.
-pub const TeardownDrain = QueueDrain(
-    Mailbox.Queue,
+pub const TeardownDrain = Mailbox.Queue.DrainThread(
     *App,
     deferMessage,
     "app-drain",
