@@ -17,16 +17,31 @@ const Operation = command.Operation;
 const Operations = command.Operations;
 const Errno = response.Errno;
 
-/// The maximum base64 payload bytes accepted for each of a drag's
-/// pre-sent data and its images. Matches kitty's PRESENT_DATA_CAP,
-/// which the spec requires to be at least 64MB.
+/// The default for `Limits.present_bytes`. Matches kitty's
+/// PRESENT_DATA_CAP, which the spec requires to be at least 64MB.
 pub const max_present_bytes = 64 * 1024 * 1024;
 
-/// The maximum decoded bytes of drag data held for the embedder after
-/// the drag started, i.e. received from the client and not yet taken,
-/// across all of the drag's MIME types. Kitty spools this to a
+/// The default for `Limits.buffered_bytes`. Kitty spools this data to a
 /// temporary file instead; we buffer it.
 pub const max_buffered_bytes = 64 * 1024 * 1024;
+
+/// Limits on the memory a client can make a drag hold. Exceeding one
+/// cancels the drag with EFBIG; the protocol has no way to make the
+/// client wait instead.
+pub const Limits = struct {
+    /// The maximum base64 payload bytes accepted for each of a drag's
+    /// pre-sent data and its images. The decoded images may total
+    /// twice this once RGB is expanded to RGBA. Lowering it below 64MB
+    /// departs from the spec's minimum.
+    present_bytes: usize = max_present_bytes,
+
+    /// The maximum decoded bytes of drag data held for the embedder
+    /// after the drag started, i.e. received from the client and not
+    /// yet taken, across all of the drag's MIME types. An embedder that
+    /// takes data as soon as it arrives needs only enough for what the
+    /// client sends before the embedder gets to it.
+    buffered_bytes: usize = max_buffered_bytes,
+};
 
 /// The number of drag image slots. Matches kitty, which uses image
 /// numbers 1 through 14 (`x=-1` to `x=-14`).
@@ -186,8 +201,11 @@ pub const DragSource = struct {
     image_bytes: usize = 0,
 
     /// Decoded bytes received for all items after the drag started and
-    /// not yet taken, bounded by `max_buffered_bytes`.
+    /// not yet taken, bounded by `limits.buffered_bytes`.
     buffered_bytes: usize = 0,
+
+    /// The embedder's limits, set for each command by `handleCommand`.
+    limits: Limits = .{},
 
     const Item = struct {
         /// The MIME type, a slice of `mime_list`.
@@ -465,7 +483,7 @@ pub const DragSource = struct {
                 "drag source not being currently built, cannot add pre-sent data",
             terminator,
         );
-        if (payload.len + self.pre_sent_bytes > max_present_bytes) return try self.abort(
+        if (payload.len + self.pre_sent_bytes > self.limits.present_bytes) return try self.abort(
             alloc,
             writer,
             .EFBIG,
@@ -510,7 +528,7 @@ pub const DragSource = struct {
             "too many drag thumbnails",
             terminator,
         );
-        if (self.image_bytes + payload.len > max_present_bytes) return try self.abort(
+        if (self.image_bytes + payload.len > self.limits.present_bytes) return try self.abort(
             alloc,
             writer,
             .EFBIG,
@@ -628,7 +646,7 @@ pub const DragSource = struct {
             }
 
             total += slot.data.items.len;
-            if (total > 2 * max_present_bytes) return try self.abort(
+            if (total > 2 * self.limits.present_bytes) return try self.abort(
                 alloc,
                 writer,
                 .EFBIG,
@@ -866,7 +884,7 @@ pub const DragSource = struct {
             return .data;
         }
 
-        if (self.buffered_bytes + item.decoder.maxLen(payload) > max_buffered_bytes) return try self.abort(
+        if (self.buffered_bytes + item.decoder.maxLen(payload) > self.limits.buffered_bytes) return try self.abort(
             alloc,
             writer,
             .EFBIG,

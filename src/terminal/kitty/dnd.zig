@@ -44,7 +44,7 @@
 //!     expanded to RGBA): PNG decoding and rendering text images are
 //!     the embedder's job, since they need its image and font support.
 //!   * Drag data requested after the drag started is buffered in memory
-//!     for the embedder to take, up to `max_buffered_bytes` unread
+//!     for the embedder to take, up to `Limits.buffered_bytes` unread
 //!     across all of the drag's MIME types, where kitty spools it to a
 //!     temporary file.
 
@@ -93,6 +93,7 @@ pub const ImageFormat = dnd_drag.ImageFormat;
 pub const Image = dnd_drag.Image;
 pub const Report = dnd_drag.Report;
 pub const Data = dnd_drag.Data;
+pub const Limits = dnd_drag.Limits;
 pub const max_present_bytes = dnd_drag.max_present_bytes;
 pub const max_buffered_bytes = dnd_drag.max_buffered_bytes;
 

@@ -1728,6 +1728,7 @@ pub const Handler = struct {
                 .drop = self.effects.drop != null,
                 .drag = self.effects.drag != null,
             },
+            self.terminal.kitty_dnd_limits,
             v,
         );
 

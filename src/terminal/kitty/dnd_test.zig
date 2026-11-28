@@ -17,6 +17,7 @@ const dnd = @import("dnd.zig");
 const Harness = struct {
     state: ?*dnd.State = null,
     sides: dnd.Sides = .{},
+    limits: dnd.Limits = .{},
     output: std.Io.Writer.Allocating,
 
     fn init() Harness {
@@ -45,7 +46,7 @@ const Harness = struct {
     /// Feed one client command, as it would arrive from the OSC parser,
     /// returning the events the stream handler would pass to its effect.
     fn command(self: *Harness, metadata: []const u8, payload: ?[]const u8) !dnd.Events {
-        return try dnd.handleCommand(&self.state, testing.allocator, &self.output.writer, self.sides, .{
+        return try dnd.handleCommand(&self.state, testing.allocator, &self.output.writer, self.sides, self.limits, .{
             .metadata = metadata,
             .payload = payload,
             .terminator = .st,
@@ -625,7 +626,7 @@ test "dnd: bel terminator echoed in responses" {
     var h: Harness = .init();
     defer h.deinit();
 
-    _ = try dnd.handleCommand(&h.state, testing.allocator, h.writer(), h.sides, .{
+    _ = try dnd.handleCommand(&h.state, testing.allocator, h.writer(), h.sides, h.limits, .{
         .metadata = "t=q",
         .payload = null,
         .terminator = .bel,
@@ -634,7 +635,7 @@ test "dnd: bel terminator echoed in responses" {
 
     // Including replies served after the command was processed.
     try h.setupDrop(&.{"text/plain"});
-    _ = try dnd.handleCommand(&h.state, testing.allocator, h.writer(), h.sides, .{
+    _ = try dnd.handleCommand(&h.state, testing.allocator, h.writer(), h.sides, h.limits, .{
         .metadata = "t=r:x=1",
         .payload = null,
         .terminator = .bel,
@@ -875,6 +876,25 @@ test "dnd drag: pre-sent data" {
     try testing.expectEqualStrings("plain text data", h.drag().preSent(0).?);
     try testing.expectEqualStrings("<h1>html</h1>", h.drag().preSent(1).?);
     try testing.expect(h.drag().preSent(2) == null);
+}
+
+test "dnd drag: embedder limits pre-sent data and images" {
+    var h: Harness = .init();
+    defer h.deinit();
+    h.limits.present_bytes = 8;
+
+    try h.setupOffer("text/plain");
+    _ = try h.command("t=p:x=0", "ZGF0YQ==");
+    try h.expectOutput("");
+    _ = try h.command("t=p:x=0", "ZGF0YQ==");
+    try h.expectOutput("\x1b]72;t=E:m=0;EFBIG:too much pre-sent data\x1b\\");
+    try testing.expectEqual(dnd.Phase.none, h.drag().phase);
+
+    try h.setupOffer("text/plain");
+    _ = try h.command("t=p:x=-1:y=32:X=1:Y=1", "/wAA/w==");
+    try h.expectOutput("");
+    _ = try h.command("t=p:x=-2:y=32:X=1:Y=1", "/wAA/w==");
+    try h.expectOutput("\x1b]72;t=E:m=0;EFBIG:drag thumbnails too large\x1b\\");
 }
 
 test "dnd drag: pre-sent data errors" {
@@ -1177,9 +1197,10 @@ test "dnd drag: buffered data is limited across all items" {
     try testing.expectEqual(0, h.drag().buffered_bytes);
 
     // Data past the limit cancels the drag, even though no single item
-    // holds anywhere near that much.
-    h.drag().buffered_bytes = dnd.max_buffered_bytes - 3;
-    try h.expectEvents("t=e:y=0", "ZGF0YQ==", &.{.drag_cancel});
+    // holds that much.
+    h.limits.buffered_bytes = 6;
+    try h.expectEvents("t=e:y=0", "ZGF0YQ==", &.{.drag_data});
+    try h.expectEvents("t=e:y=1", "ZGF0YQ==", &.{.drag_cancel});
     try h.expectOutput(
         "\x1b]72;t=E:m=0;EFBIG:too much drag source item data\x1b\\",
     );

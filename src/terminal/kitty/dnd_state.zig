@@ -163,6 +163,7 @@ pub fn handleCommand(
     alloc: Allocator,
     writer: *std.Io.Writer,
     sides: Sides,
+    limits: dnd_drag.Limits,
     v: osc.Command.KittyDndProtocol,
 ) (Allocator.Error || std.Io.Writer.Error)!Events {
     var events: Events = .{};
@@ -201,6 +202,7 @@ pub fn handleCommand(
         slot.* = state;
         break :state state;
     } else &scratch;
+    state.drag.limits = limits;
 
     // Chunk reassembly lives in the state, so before activation each
     // command stands alone. The only legitimately chunked commands
