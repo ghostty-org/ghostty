@@ -197,8 +197,9 @@ pub fn BlockingQueue(
             }
 
             pub fn deinit(self: *DrainIterator, io: std.Io) void {
-                // If we have consumers waiting on a full queue, notify.
-                if (self.queue.not_full_waiters > 0) self.queue.cond_not_full.signal(io);
+                // Draining can free every slot, so wake every producer
+                // waiting on a full queue.
+                if (self.queue.not_full_waiters > 0) self.queue.cond_not_full.broadcast(io);
 
                 // Unlock
                 self.queue.mutex.unlock(io);
@@ -301,4 +302,47 @@ test "forever push succeeds with competing producers" {
     for (threads) |t| t.join();
     try testing.expectEqual(0, failed.load(.monotonic));
     try testing.expect(q.pop(io) == null);
+}
+
+test "drain wakes every producer waiting on a full queue" {
+    if (builtin.single_threaded) return error.SkipZigTest;
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const Q = BlockingQueue(u64, 2);
+    const q = try Q.create(alloc);
+    defer q.destroy(alloc);
+
+    // Fill the queue and block two producers on it.
+    for (0..2) |i| try testing.expect(q.push(io, i, .instant) > 0);
+    const S = struct {
+        fn produce(queue: *Q) void {
+            _ = queue.push(testing.io, 2, .forever);
+        }
+
+        fn waiters(queue: *Q) usize {
+            queue.mutex.lockUncancelable(testing.io);
+            defer queue.mutex.unlock(testing.io);
+            return queue.not_full_waiters;
+        }
+
+        fn len(queue: *Q) Q.Size {
+            queue.mutex.lockUncancelable(testing.io);
+            defer queue.mutex.unlock(testing.io);
+            return queue.len;
+        }
+    };
+    var threads: [2]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, S.produce, .{q});
+    while (S.waiters(q) < 2) std.Thread.yield() catch {};
+
+    // Drain both slots. Both producers should get in without any pop.
+    var it = q.drain(io);
+    while (it.next()) |_| {}
+    it.deinit(io);
+
+    // A producer left asleep would never push, so this hangs on failure.
+    while (S.len(q) < 2) std.Thread.yield() catch {};
+    for (threads) |t| t.join();
 }
