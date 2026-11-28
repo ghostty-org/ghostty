@@ -72,6 +72,8 @@
                 <outlet property="menuUndo" destination="r83-CV-syt" id="bU9-0b-xgQ"/>
                 <outlet property="menuUseAsDefault" destination="TrB-O8-g8H" id="af4-Jh-2HU"/>
                 <outlet property="menuZoomSplit" destination="oPd-mn-IEH" id="wTu-jK-egI"/>
+                <outlet property="simpleEditMenu" destination="g73-jb-SlJ" id="bRU-oX-Vyw"/>
+                <outlet property="surfaceViewEditMenu" destination="ZUG-Nx-Wkj" id="4M0-WJ-Td7"/>
             </connections>
         </customObject>
         <customObject id="YLy-65-1bz" customClass="NSFontManager"/>
@@ -308,6 +310,187 @@
                                 </menu>
                             </menuItem>
                             <menuItem isSeparatorItem="YES" id="Xbz-ms-irt"/>
+                        </items>
+                    </menu>
+                </menuItem>
+                <menuItem title="Edit" hidden="YES" id="g73-jb-SlJ" userLabel="SimpleEdit">
+                    <modifierMask key="keyEquivalentModifierMask"/>
+                    <menu key="submenu" title="Edit" id="48O-LH-hXP">
+                        <items>
+                            <menuItem title="Undo" keyEquivalent="z" id="aza-Yo-uSA">
+                                <connections>
+                                    <action selector="undo:" target="-1" id="eg9-tR-YOW"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Redo" keyEquivalent="Z" id="NSB-ei-Pdr">
+                                <connections>
+                                    <action selector="redo:" target="-1" id="0rp-Mt-V0G"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem isSeparatorItem="YES" id="Cog-zq-Msw"/>
+                            <menuItem title="Cut" keyEquivalent="x" id="CN8-Ee-K9K">
+                                <connections>
+                                    <action selector="cut:" target="-1" id="0SI-OH-V8J"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Copy" keyEquivalent="c" id="roj-hd-6BU">
+                                <connections>
+                                    <action selector="copy:" target="-1" id="9JM-j1-FMP"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Paste" keyEquivalent="v" id="8fc-74-Wsq">
+                                <connections>
+                                    <action selector="paste:" target="-1" id="OmJ-m8-QYY"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Paste and Match Style" keyEquivalent="V" id="Hrv-X2-jRp">
+                                <modifierMask key="keyEquivalentModifierMask" option="YES" command="YES"/>
+                                <connections>
+                                    <action selector="pasteAsPlainText:" target="-1" id="wI3-No-8gZ"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Delete" id="eFa-vO-I0o">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="delete:" target="-1" id="CAn-ic-xxH"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Select All" keyEquivalent="a" id="DmU-NU-ebp">
+                                <connections>
+                                    <action selector="selectAll:" target="-1" id="lfL-vA-GOm"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem isSeparatorItem="YES" id="mLE-Ag-V1Y"/>
+                            <menuItem title="Spelling and Grammar" id="DxL-Kw-7Lz">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <menu key="submenu" title="Spelling" id="Eqw-uE-zSo">
+                                    <items>
+                                        <menuItem title="Show Spelling and Grammar" keyEquivalent=":" id="nN2-XT-iZU">
+                                            <connections>
+                                                <action selector="showGuessPanel:" target="-1" id="zSt-FN-mnB"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Check Document Now" keyEquivalent=";" id="Prj-GO-XoH">
+                                            <connections>
+                                                <action selector="checkSpelling:" target="-1" id="0ic-FG-Kvr"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem isSeparatorItem="YES" id="hqI-Kx-wP3"/>
+                                        <menuItem title="Check Spelling While Typing" id="ZpL-jM-ybU">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="toggleContinuousSpellChecking:" target="-1" id="95A-4g-n2A"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Check Grammar With Spelling" id="iLY-KK-In3">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="toggleGrammarChecking:" target="-1" id="7as-El-k6W"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Correct Spelling Automatically" id="vKo-ZS-fMk">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="toggleAutomaticSpellingCorrection:" target="-1" id="YdY-1M-Nkb"/>
+                                            </connections>
+                                        </menuItem>
+                                    </items>
+                                </menu>
+                            </menuItem>
+                            <menuItem title="Substitutions" id="LaB-hw-3La">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <menu key="submenu" title="Substitutions" id="v68-AV-USm">
+                                    <items>
+                                        <menuItem title="Show Substitutions" id="SR3-oR-xul">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="orderFrontSubstitutionsPanel:" target="-1" id="l4e-c1-QHM"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem isSeparatorItem="YES" id="4lj-8n-MdL"/>
+                                        <menuItem title="Smart Copy/Paste" id="ZhX-mW-8dH">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="toggleSmartInsertDelete:" target="-1" id="MvN-tr-k79"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Smart Quotes" id="PjP-NU-Aof">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="toggleAutomaticQuoteSubstitution:" target="-1" id="kri-yL-mKr"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Smart Dashes" id="nMp-UW-gNm">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="toggleAutomaticDashSubstitution:" target="-1" id="fuG-ok-k5S"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Smart Links" id="j6R-JH-ApK">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="toggleAutomaticLinkDetection:" target="-1" id="6YF-Jq-MHm"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Data Detectors" id="7mY-se-5v2">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="toggleAutomaticDataDetection:" target="-1" id="ebo-bo-Q7x"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Text Replacement" id="ibt-wv-4wD">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="toggleAutomaticTextReplacement:" target="-1" id="GdA-u7-bi6"/>
+                                            </connections>
+                                        </menuItem>
+                                    </items>
+                                </menu>
+                            </menuItem>
+                            <menuItem title="Transformations" id="mzu-uG-dsF">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <menu key="submenu" title="Transformations" id="HmJ-uE-8Us">
+                                    <items>
+                                        <menuItem title="Make Upper Case" id="gXO-gD-pFU">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="uppercaseWord:" target="-1" id="MWi-v5-VrV"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Make Lower Case" id="FKv-Cm-KRD">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="lowercaseWord:" target="-1" id="XmD-Ws-gmX"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Capitalize" id="N7z-V1-n3y">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="capitalizeWord:" target="-1" id="cRz-ea-wfS"/>
+                                            </connections>
+                                        </menuItem>
+                                    </items>
+                                </menu>
+                            </menuItem>
+                            <menuItem title="Speech" id="3kH-Xa-pM4">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <menu key="submenu" title="Speech" id="yDE-PB-1PF">
+                                    <items>
+                                        <menuItem title="Start Speaking" id="zQf-Ae-6Ty">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="startSpeaking:" target="-1" id="xeq-pp-U0G"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Stop Speaking" id="ZSx-2B-VsX">
+                                            <modifierMask key="keyEquivalentModifierMask"/>
+                                            <connections>
+                                                <action selector="stopSpeaking:" target="-1" id="3zo-w2-lRx"/>
+                                            </connections>
+                                        </menuItem>
+                                    </items>
+                                </menu>
+                            </menuItem>
                         </items>
                     </menu>
                 </menuItem>
