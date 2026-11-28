@@ -251,7 +251,12 @@ pub fn BlockingQueue(
                 pub fn start(self: *Drain, io: std.Io) void {
                     self.thread = thread: {
                         const thread = std.Thread.spawn(.{}, run, .{ self, io }) catch |err| {
-                            log.warn("drain thread spawn failed, may stall err={}", .{err});
+                            // Drain one pass inline to make room for a
+                            // queue's worth of pushes. A producer that
+                            // pushes more than that before exiting can
+                            // still stall the join.
+                            log.err("drain thread spawn failed, draining once inline err={}", .{err});
+                            while (self.queue.pop(io)) |value| handle(self.context, value);
                             break :thread null;
                         };
                         thread.setName(io, name) catch {};
