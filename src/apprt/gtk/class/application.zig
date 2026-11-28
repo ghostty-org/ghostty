@@ -1545,17 +1545,17 @@ pub const Application = extern struct {
     fn activate(self: *Self) callconv(.c) void {
         log.debug("activate", .{});
 
-        // Queue a new window
-        const priv = self.private();
-        _ = priv.core_app.mailbox.push(global.io(), .{
-            .new_window = .{},
-        }, .{ .forever = {} });
-
         // Call the parent activate method.
         gio.Application.virtual_methods.activate.call(
             Class.parent,
             self.as(Parent),
         );
+
+        // We're the app mailbox's only consumer, so pushing to it could
+        // block forever.
+        self.core().newWindow(self.rt(), .{}) catch |err| {
+            log.warn("error opening new window on activate err={}", .{err});
+        };
     }
 
     fn dispose(self: *Self) callconv(.c) void {
@@ -1971,8 +1971,8 @@ pub const Application = extern struct {
         parameter_: ?*glib.Variant,
         self: *Self,
     ) callconv(.c) void {
-        const target: CoreApp.Message.OpenConfig = target: {
-            const target_map: std.StaticStringMap(CoreApp.Message.OpenConfig) = .initComptime(&.{
+        const target: apprt.action.OpenConfig = target: {
+            const target_map: std.StaticStringMap(apprt.action.OpenConfig) = .initComptime(&.{
                 .{ "os-open", .os_open },
                 .{ "new-window", .new_window },
             });
@@ -2003,7 +2003,9 @@ pub const Application = extern struct {
             };
         };
 
-        _ = self.core().mailbox.push(global.io(), .{ .open_config = target }, .forever);
+        _ = self.performAction(.app, .open_config, target) catch |err| {
+            log.warn("error opening config err={}", .{err});
+        };
     }
 
     fn actionPresentSurface(
@@ -2025,17 +2027,10 @@ pub const Application = extern struct {
         // notification so we don't focus any surface.
         const surface_id = parameter.getUint64();
         if (surface_id == 0) return;
-
-        _ = self.core().mailbox.push(
-            global.io(),
-            .{
-                .surface_message = .{
-                    .surface_id = surface_id,
-                    .message = .present_surface,
-                },
-            },
-            .forever,
-        );
+        const surface = self.core().findSurfaceByID(surface_id) orelse return;
+        surface.handleMessage(.present_surface) catch |err| {
+            log.warn("error presenting surface err={}", .{err});
+        };
     }
 
     pub fn actionRingBell(
