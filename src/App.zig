@@ -145,6 +145,13 @@ pub fn deinit(self: *App) void {
     assert(self.font_grid_set.count() == 0);
     self.font_grid_set.deinit();
 
+    // Free what's left in the mailbox. All surfaces are gone, so nothing
+    // else can be pushed.
+    while (self.mailbox.pop(global.io())) |message| switch (message) {
+        .surface_message => |msg| msg.message.deinit(),
+        else => {},
+    };
+
     // Clean up our render device. This must happen after all surfaces
     // are gone since their renderers borrow it.
     if (self.device) |dev| dev.deinit(self.alloc);
@@ -535,10 +542,11 @@ fn surfaceMessage(self: *App, surface: *Surface, msg: apprt.surface.Message) !vo
     // a simple linear search here.
     if (self.hasSurface(surface)) {
         try surface.handleMessage(msg);
+        return;
     }
 
     // Window was not found, it probably quit before we handled the message.
-    // Not a problem.
+    msg.deinit();
 }
 
 fn hasSurface(self: *const App, surface: *const Surface) bool {
