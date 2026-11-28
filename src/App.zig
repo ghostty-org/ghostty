@@ -284,12 +284,14 @@ pub fn needsConfirmQuit(self: *const App) bool {
 
 /// Drain the mailbox.
 fn drainMailbox(self: *App) !void {
-    while (self.deferred.items.len > 0) {
-        const message = self.deferred.orderedRemove(0);
-        try self.processMessage(message);
-    }
-
-    while (self.mailbox.pop(global.io())) |message| {
+    // Deferred messages are older than anything still in the mailbox, and
+    // handling a message can tear down a surface and defer more, so check
+    // them first on every pass to keep the messages in order.
+    while (true) {
+        const message = if (self.deferred.items.len > 0)
+            self.deferred.orderedRemove(0)
+        else
+            self.mailbox.pop(global.io()) orelse return;
         try self.processMessage(message);
     }
 }
@@ -590,8 +592,10 @@ pub const Mailbox = struct {
 /// thread simply joined them nothing would ever make room and the join
 /// would never return (#14245). While this runs, another thread takes
 /// messages off the mailbox and sets them aside in `deferred`, and the
-/// app thread handles them on its next tick. Every one of them was pushed
-/// with a wakeup, so that tick is already on its way.
+/// app thread handles them ahead of the rest of the mailbox. If the
+/// teardown happened inside a tick, that's later in the same tick;
+/// otherwise every one of them was pushed with a wakeup, so the next
+/// tick is already on its way.
 ///
 /// Messages for the surface being torn down are kept too. Its apprt
 /// removes it from `surfaces` before tearing it down, so by the time
