@@ -102,6 +102,10 @@ glyph_glossary: glyph.Glossary = .empty,
 /// nothing for it. Non-null means a client currently accepts drops.
 kitty_dnd: ?*kitty.dnd.State = null,
 
+/// Limits on the memory a kitty drag and drop client can make a drag
+/// hold. They take effect from the next OSC 72 command.
+kitty_dnd_limits: kitty.dnd.Limits = .{},
+
 /// These are just a packed set of flags we may set on the terminal.
 flags: packed struct {
     // This supports a Kitty extension where programs using semantic
