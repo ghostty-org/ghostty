@@ -104,14 +104,18 @@ pub const SemanticPrompt = struct {
     /// This starts as false and becomes true the first time the cursor
     /// enters prompt or input content. That happens through
     /// `cursorSetSemanticContent`, or through `cursorCopy` when the copied
-    /// cursor is already in prompt or input content. Resetting the screen
-    /// sets it back to false.
+    /// cursor is already in prompt or input content. Once true, it stays
+    /// true for the life of the screen, even across a reset.
     ///
     /// Rows are only marked as prompts while the cursor is in prompt or
     /// input content. So when this is false, no row on the screen is a
     /// prompt, and code that searches for prompt rows can skip the search.
     /// For example, `Terminal.eraseDisplay` uses this to avoid scanning
     /// the screen for a prompt on every full-screen erase.
+    ///
+    /// This also tells callers whether prompts were ever detected on this
+    /// screen. A reset or erase removes prompt rows but not the program
+    /// that emitted them, so neither clears this.
     ///
     /// Code that marks rows as prompts in some new way must also set this
     /// to true. Otherwise, code that relies on this flag, such as
@@ -437,6 +441,7 @@ pub fn memoryUsage(self: *const Screen) MemoryUsage {
 /// - Deletes all Kitty graphics
 /// - Resets Kitty Keyboard settings
 /// - Disables protection mode
+/// - Resets semantic prompt click settings but keeps `semantic_prompt.seen`
 ///
 pub fn reset(self: *Screen) void {
     // Reset our pages
@@ -484,7 +489,10 @@ pub fn reset(self: *Screen) void {
     self.charset = .{};
     self.kitty_keyboard = .{};
     self.protected_mode = .off;
-    self.semantic_prompt = .disabled;
+    self.semantic_prompt = .{
+        .seen = self.semantic_prompt.seen,
+        .click = SemanticPrompt.disabled.click,
+    };
     self.clearSelection();
 }
 

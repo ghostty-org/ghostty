@@ -2625,11 +2625,23 @@ keybind: Keybinds = .{},
 
 /// Confirms that a surface should be closed before closing it.
 ///
-/// This defaults to `true`. If set to `false`, surfaces will close without
-/// any confirmation. This can also be set to `always`, which will always
-/// confirm closing a surface, even if shell integration says a process isn't
-/// running.
-@"confirm-close-surface": ConfirmCloseSurface = .true,
+/// Ghostty skips the confirmation when it detects that the shell is at a
+/// prompt. Detecting a prompt requires shell integration or another program
+/// that emits semantic prompt sequences (OSC 133).
+///
+/// Valid values:
+///
+/// * unset (default) - Confirm unless the shell is at a prompt, but only if
+///   Ghostty can detect prompts in this surface. If it can't, close without
+///   confirmation.
+///
+/// * `true` - Confirm unless the shell is at a prompt. If Ghostty can't
+///   detect prompts, always confirm.
+///
+/// * `false` - Never confirm.
+///
+/// * `always` - Always confirm, even at a prompt.
+@"confirm-close-surface": ?ConfirmCloseSurface = null,
 
 /// Whether or not to quit after the last surface is closed.
 ///
