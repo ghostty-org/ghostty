@@ -461,6 +461,12 @@ pub const Shaper = struct {
                 // glyph positions, so the current cluster does not always move
                 // left-to-right through the terminal row.
                 const cluster = state.codepoints.items[index].cluster;
+                if (cluster == font.shape.context_cluster) {
+                    // Positions are absolute, so the first cell starts after it.
+                    run_offset.x += advance.width;
+                    cell_offset.x = run_offset.x;
+                    continue;
+                }
                 const source_codepoint = state.codepoints.items[index].codepoint;
                 const is_combining_mark = source_codepoint != 0 and
                     unicode.table.get(@intCast(source_codepoint)).width_zero_in_grapheme;
@@ -3003,63 +3009,83 @@ test "shape hebrew RTL" {
     try testing.expectEqual(@as(usize, 1), count);
 }
 
-test "shape arabic keeps joining across non-font style changes" {
+test "shape arabic keeps joining across style changes" {
     const testing = std.testing;
     const alloc = testing.allocator;
 
     var testdata = try testShaperWithFont(alloc, .arabic);
     defer testdata.deinit();
 
-    var plain: [5]u32 = undefined;
-    var plain_len: usize = 0;
-
-    // The unstyled word comes first; its glyphs are the reference.
-    const cases = [_]struct { sgr: []const u8, joins: bool }{
-        .{ .sgr = "\x1b[0m", .joins = true },
-        .{ .sgr = "\x1b[7m", .joins = true }, // inverse
-        .{ .sgr = "\x1b[31m", .joins = true }, // foreground
-        .{ .sgr = "\x1b[44m", .joins = true }, // background
-        .{ .sgr = "\x1b[2m", .joins = true }, // faint
-        .{ .sgr = "\x1b[4m", .joins = true }, // underline
-        .{ .sgr = "\x1b[1m", .joins = false }, // bold needs another face
-        .{ .sgr = "\x1b[8m", .joins = false }, // renderer skips invisible cells
+    // Each group renders the same letters, so every entry must produce the
+    // glyphs of its first, unstyled entry.
+    const groups = [_][]const []const u8{
+        &.{
+            "عليكم",
+            "عل\x1b[7mي\x1b[0mكم", // inverse
+            "عل\x1b[31mي\x1b[0mكم", // foreground
+            "عل\x1b[44mي\x1b[0mكم", // background
+            "عل\x1b[2mي\x1b[0mكم", // faint
+            "عل\x1b[4mي\x1b[0mكم", // underline
+            "عل\x1b[1mي\x1b[0mكم", // bold
+            "عل\x1b[3mي\x1b[0mكم", // italic
+            "عل\x1b[1;3mي\x1b[0mكم", // bold italic
+            "\x1b[1mعل\x1b[0mيكم", // bold prefix
+        },
+        // Letters that don't join must not be forced to.
+        &.{ "رب", "ر\x1b[1mب\x1b[0m" },
+        &.{ "اب", "ا\x1b[1mب\x1b[0m" },
+        // ZWNJ blocks joining.
+        &.{ "ب\u{200C}ب", "ب\u{200C}\x1b[1mب\x1b[0m" },
+        // Tatweel joins on both sides.
+        &.{ "بـب", "ب\x1b[1mـ\x1b[0mب" },
+        // Combining marks are transparent to joining.
+        &.{ "بَب", "بَ\x1b[1mب\x1b[0m" },
+        &.{ "ببَ", "ب\x1b[1mبَ\x1b[0m" },
+        &.{ "ببَب", "ب\x1b[1mبَ\x1b[0mب" },
+        // Hebrew has no joining.
+        &.{ "שלום", "של\x1b[1mום\x1b[0m" },
     };
-    for (cases, 0..) |case, i| {
-        var t = try terminal.Terminal.init(testing.io, alloc, .{ .cols = 5, .rows = 3 });
-        defer t.deinit(alloc);
+    const zwnj_group = 3;
+    for (groups, 0..) |group, gi| {
+        var plain: [16]font.shape.Cell = undefined;
+        var plain_len: usize = 0;
+        for (group, 0..) |str, i| {
+            errdefer std.debug.print("group {d} entry {d}\n", .{ gi, i });
+            var t = try terminal.Terminal.init(testing.io, alloc, .{ .cols = 5, .rows = 3 });
+            defer t.deinit(alloc);
+            t.modes.set(.grapheme_cluster, true);
 
-        var s = t.vtStream();
-        defer s.deinit();
-        s.nextSlice("عل");
-        s.nextSlice(case.sgr);
-        s.nextSlice("ي\x1b[0mكم");
+            var s = t.vtStream();
+            defer s.deinit();
+            s.nextSlice(str);
 
-        var state: terminal.RenderState = .empty;
-        defer state.deinit(alloc);
-        try state.update(alloc, &t);
+            var state: terminal.RenderState = .empty;
+            defer state.deinit(alloc);
+            try state.update(alloc, &t);
 
-        var it = testdata.shaper.runIterator(.{
-            .grid = testdata.grid,
-            .cells = state.row_data.get(0).cells.slice(),
-        });
-        var runs: usize = 0;
-        while (try it.next(alloc)) |run| {
-            runs += 1;
-            const cells = try testdata.shaper.shape(run);
-            if (!case.joins) continue;
-            if (i == 0) {
-                plain_len = cells.len;
-                for (cells, 0..) |c, n| plain[n] = c.glyph_index;
-            } else {
-                try testing.expectEqual(plain_len, cells.len);
-                for (cells, 0..) |c, n| try testing.expectEqual(plain[n], c.glyph_index);
+            var it = testdata.shaper.runIterator(.{
+                .grid = testdata.grid,
+                .cells = state.row_data.get(0).cells.slice(),
+            });
+            var n: usize = 0;
+            while (try it.next(alloc)) |run| {
+                glyphs: for (try testdata.shaper.shape(run)) |c| {
+                    defer n += 1;
+                    if (i == 0) {
+                        plain[n] = c;
+                        plain[n].x += run.offset;
+                    } else {
+                        try testing.expect(n < plain_len);
+                        try testing.expectEqual(plain[n].glyph_index, c.glyph_index);
+                        // ZWNJ's blank glyph lands on either side of a split.
+                        if (gi == zwnj_group) continue :glyphs;
+                        try testing.expectEqual(plain[n].x, run.offset + c.x);
+                        try testing.expectEqual(plain[n].x_offset, c.x_offset);
+                    }
+                }
             }
+            if (i == 0) plain_len = n else try testing.expectEqual(plain_len, n);
         }
-        errdefer std.debug.print("case {d} runs={d}\n", .{ i, runs });
-        if (case.joins)
-            try testing.expectEqual(1, runs)
-        else
-            try testing.expect(runs > 1);
     }
 }
 

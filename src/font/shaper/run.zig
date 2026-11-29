@@ -292,7 +292,19 @@ pub const RunIterator = struct {
             self.hooks.prepare();
             defer self.hooks.finalize();
 
+            // A run split inside a joined word (bold, italic, font change)
+            // still needs its neighbors' joining context. Prefer tatweel:
+            // CoreText drops the context if the font has no ZWJ glyph.
+            const context = rtl and current_font.special() == null;
+            const joiner: u32 = if (context and
+                self.opts.grid.hasCodepoint(current_font, tatweel, null)) tatweel else zwj;
+
             var hasher = Hasher.init(0);
+            if (context and logical_start > bidi_run.logical_start and
+                joins(cells, graphemes, logical_start - 1))
+            {
+                try self.addCodepoint(&hasher, joiner, context_cluster);
+            }
             for (logical_start..logical_end) |logical_j| {
                 const visual_idx = itijah.visualIndexForLogical(bidi_run, @intCast(logical_j));
                 const cell: *const terminal.page.Cell = &cells[logical_j];
@@ -346,6 +358,12 @@ pub const RunIterator = struct {
                         try self.addCodepoint(&hasher, cp, cluster);
                     }
                 }
+            }
+
+            if (context and logical_end < bidi_run.logicalEnd() and
+                joins(cells, graphemes, logical_end - 1))
+            {
+                try self.addCodepoint(&hasher, joiner, context_cluster);
             }
 
             // Add our length to the hash as an additional mechanism to avoid collisions.
@@ -639,6 +657,35 @@ fn needsBidi(cells: []const terminal.page.Cell) bool {
 fn bidiCodepoint(cell: terminal.page.Cell) u21 {
     const cp = cell.codepoint();
     return @intCast(if (cp == 0) ' ' else cp);
+}
+
+const tatweel = 0x0640;
+const zwj = 0x200D;
+
+/// Cluster of codepoints that only provide shaping context. Shapers must
+/// not output glyphs for it.
+pub const context_cluster = std.math.maxInt(u32);
+
+/// True if the letter in logical cell i joins to the one in the next cell.
+fn joins(
+    cells: []const terminal.page.Cell,
+    graphemes: []const []const u21,
+    i: usize,
+) bool {
+    // Anything after the base decides only if it isn't transparent (ZWNJ, ZWJ).
+    var left = uucode.get(.joining_type, bidiCodepoint(cells[i]));
+    if (cells[i].hasGrapheme()) for (graphemes[i]) |cp| {
+        const t = uucode.get(.joining_type, cp);
+        if (t != .transparent) left = t;
+    };
+    const right = uucode.get(.joining_type, bidiCodepoint(cells[i + 1]));
+    return switch (left) {
+        .dual_joining, .left_joining, .join_causing => switch (right) {
+            .dual_joining, .right_joining, .join_causing => true,
+            else => false,
+        },
+        else => false,
+    };
 }
 
 fn fontStyleForStyle(style: terminal.Style) font.Style {
