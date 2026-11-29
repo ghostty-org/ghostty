@@ -249,6 +249,10 @@ pub const Window = extern struct {
         /// behaves slightly differently under certain scenarios.
         quick_terminal: bool = false,
 
+        /// Whether or not this window has had its opacity overridden to be
+        /// fully opaque. Set by the `toggle_background_opacity` action.
+        background_opaque: bool = false,
+
         /// Timeout source to react to this window becoming (in)active.
         handle_active_state_source: ?c_uint = null,
 
@@ -715,10 +719,11 @@ pub const Window = extern struct {
         // Remainder uses the config
         const config = if (priv.config) |v| v.get() else return;
 
-        // Only add a solid background if we're opaque.
+        // Only add a solid background if we're opaque, either through the
+        // window override action, or by the configured background opacity.
         self.toggleCssClass(
             "background",
-            config.@"background-opacity" >= 1,
+            priv.background_opaque or config.@"background-opacity" >= 1,
         );
 
         // Move the tab bar to the proper location.
@@ -994,6 +999,14 @@ pub const Window = extern struct {
         if (requested == 0) return 0;
         const px = @as(f32, @floatFromInt(requested)) * scale;
         return @intFromFloat(@round((px - @as(f32, @floatFromInt(current))) / factor));
+    }
+
+    /// Window-level handler for the `toggle_background_opacity` action;
+    /// toggles the window background opacity between transparent and opaque.
+    pub fn toggleBackgroundOpacity(self: *Self) void {
+        const priv = self.private();
+        priv.background_opaque = !priv.background_opaque;
+        self.syncAppearance();
     }
 
     /// Toggle the window decorations for this window.
