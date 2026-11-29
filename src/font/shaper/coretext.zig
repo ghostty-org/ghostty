@@ -3003,6 +3003,66 @@ test "shape hebrew RTL" {
     try testing.expectEqual(@as(usize, 1), count);
 }
 
+test "shape arabic keeps joining across non-font style changes" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var testdata = try testShaperWithFont(alloc, .arabic);
+    defer testdata.deinit();
+
+    var plain: [5]u32 = undefined;
+    var plain_len: usize = 0;
+
+    // The unstyled word comes first; its glyphs are the reference.
+    const cases = [_]struct { sgr: []const u8, joins: bool }{
+        .{ .sgr = "\x1b[0m", .joins = true },
+        .{ .sgr = "\x1b[7m", .joins = true }, // inverse
+        .{ .sgr = "\x1b[31m", .joins = true }, // foreground
+        .{ .sgr = "\x1b[44m", .joins = true }, // background
+        .{ .sgr = "\x1b[2m", .joins = true }, // faint
+        .{ .sgr = "\x1b[4m", .joins = true }, // underline
+        .{ .sgr = "\x1b[1m", .joins = false }, // bold needs another face
+        .{ .sgr = "\x1b[8m", .joins = false }, // renderer skips invisible cells
+    };
+    for (cases, 0..) |case, i| {
+        var t = try terminal.Terminal.init(testing.io, alloc, .{ .cols = 5, .rows = 3 });
+        defer t.deinit(alloc);
+
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice("عل");
+        s.nextSlice(case.sgr);
+        s.nextSlice("ي\x1b[0mكم");
+
+        var state: terminal.RenderState = .empty;
+        defer state.deinit(alloc);
+        try state.update(alloc, &t);
+
+        var it = testdata.shaper.runIterator(.{
+            .grid = testdata.grid,
+            .cells = state.row_data.get(0).cells.slice(),
+        });
+        var runs: usize = 0;
+        while (try it.next(alloc)) |run| {
+            runs += 1;
+            const cells = try testdata.shaper.shape(run);
+            if (!case.joins) continue;
+            if (i == 0) {
+                plain_len = cells.len;
+                for (cells, 0..) |c, n| plain[n] = c.glyph_index;
+            } else {
+                try testing.expectEqual(plain_len, cells.len);
+                for (cells, 0..) |c, n| try testing.expectEqual(plain[n], c.glyph_index);
+            }
+        }
+        errdefer std.debug.print("case {d} runs={d}\n", .{ i, runs });
+        if (case.joins)
+            try testing.expectEqual(1, runs)
+        else
+            try testing.expect(runs > 1);
+    }
+}
+
 test "shape arabic with tashkeel at EOL" {
     const testing = std.testing;
     const alloc = testing.allocator;

@@ -209,8 +209,8 @@ pub const RunIterator = struct {
 
                     // The style is different. We allow differing background
                     // styles but any other change results in a new run.
-                    const c1 = comparableStyle(style);
-                    const c2 = comparableStyle(if (cell.hasStyling()) styles[logical_j] else .{});
+                    const c1 = comparableStyle(style, rtl);
+                    const c2 = comparableStyle(if (cell.hasStyling()) styles[logical_j] else .{}, rtl);
                     if (!c1.eql(c2)) break;
                 }
 
@@ -682,7 +682,16 @@ fn findVisualRun(visual_runs: []const VisualRun, visual_index: usize) ?VisualRun
 
 /// Returns a style that when compared must be identical for a run to
 /// continue.
-fn comparableStyle(style: terminal.Style) terminal.Style {
+fn comparableStyle(style: terminal.Style, rtl: bool) terminal.Style {
+    // Splitting an RTL run breaks Arabic-script joining, so only split when
+    // the font changes or the renderer skips the cell's glyphs (invisible).
+    // Everything else is drawn per cell.
+    if (rtl) return .{ .flags = .{
+        .bold = style.flags.bold,
+        .italic = style.flags.italic,
+        .invisible = style.flags.invisible,
+    } };
+
     var s = style;
 
     // We allow background colors to differ because we'll just paint the
