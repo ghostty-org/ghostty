@@ -280,21 +280,21 @@ pub const Shaper = struct {
             return;
         };
 
-        // Send the items. If the send succeeds then we wake up the
-        // thread to process the items. If the queue is full, release them
-        // here so the render thread never waits for room.
-        if (self.cf_release_thread.mailbox.push(global.io(), .{ .release = .{
+        // Send the items to the release thread. If the queue is full,
+        // release them here so the render thread never waits for room.
+        // Wake the thread either way, so a full queue still gets drained
+        // even if an earlier wakeup was lost.
+        const sent = self.cf_release_thread.mailbox.push(global.io(), .{ .release = .{
             .refs = items,
             .alloc = self.alloc,
-        } }, .{ .instant = {} }) != 0) {
-            self.cf_release_thread.wakeup.notify() catch |err| {
-                log.warn(
-                    "error notifying cf release thread to wake up, may stall err={}",
-                    .{err},
-                );
-            };
-            return;
-        }
+        } }, .{ .instant = {} }) != 0;
+        self.cf_release_thread.wakeup.notify() catch |err| {
+            log.warn(
+                "error notifying cf release thread to wake up, may stall err={}",
+                .{err},
+            );
+        };
+        if (sent) return;
 
         for (items) |ref| macos.foundation.CFRelease(ref);
         self.alloc.free(items);
