@@ -190,6 +190,13 @@ class AppDelegate: NSObject,
     @MainActor private lazy var menuShortcutManager = Ghostty.MenuShortcutManager()
     @MainActor private var menuIncludesPerformable: Bool?
 
+    @MainActor private lazy var focusDependentMenuShortcuts: [(action: String, menuItem: NSMenuItem?)] = [
+        ("undo", self.menuUndo),
+        ("redo", self.menuRedo),
+        ("copy_to_clipboard", self.menuCopy),
+        ("paste_from_clipboard", self.menuPaste)
+    ]
+
     override init() {
 #if DEBUG
         ghostty = Ghostty.App(configPath: ProcessInfo.processInfo.environment["GHOSTTY_CONFIG_PATH"])
@@ -1237,8 +1244,6 @@ extension AppDelegate {
     @MainActor private func syncMenuShortcuts(_ config: Ghostty.Config) {
         guard ghostty.readiness == .ready else { return }
 
-        let includePerformable = !(NSApp.keyWindow?.firstResponder is Ghostty.SurfaceView)
-        menuIncludesPerformable = includePerformable
         menuShortcutManager.reset()
 
         syncMenuShortcut(config, action: "check_for_updates", menuItem: self.menuCheckForUpdates)
@@ -1257,10 +1262,8 @@ extension AppDelegate {
         syncMenuShortcut(config, action: "new_split:down", menuItem: self.menuSplitDown)
         syncMenuShortcut(config, action: "new_split:up", menuItem: self.menuSplitUp)
 
-        syncMenuShortcut(config, action: "undo", menuItem: self.menuUndo, includePerformable: includePerformable)
-        syncMenuShortcut(config, action: "redo", menuItem: self.menuRedo, includePerformable: includePerformable)
-        syncMenuShortcut(config, action: "copy_to_clipboard", menuItem: self.menuCopy, includePerformable: includePerformable)
-        syncMenuShortcut(config, action: "paste_from_clipboard", menuItem: self.menuPaste, includePerformable: includePerformable)
+        // Sync the focus-dependent shortcuts (undo, redo, copy, paste)
+        syncFocusDependentMenuShortcuts(config)
         syncMenuShortcut(config, action: "paste_from_selection", menuItem: self.menuPasteSelection)
         syncMenuShortcut(config, action: "select_all", menuItem: self.menuSelectAll)
         syncMenuShortcut(config, action: "start_search", menuItem: self.menuFind)
@@ -1307,10 +1310,24 @@ extension AppDelegate {
         reloadDockMenu()
     }
 
+    /// Syncs the 4 Edit shortcuts (undo, redo, copy_to_clipboard, paste_from_clipboard)
+    /// whose shortcut resolution depends on current focus state.
+    @MainActor private func syncFocusDependentMenuShortcuts(_ config: Ghostty.Config) {
+        let includePerformable = !(NSApp.keyWindow?.firstResponder is Ghostty.SurfaceView)
+        menuIncludesPerformable = includePerformable
+
+        // Reset only the focus-dependent menu items from the cache before syncing
+        menuShortcutManager.reset(focusDependentMenuShortcuts.map(\.menuItem))
+
+        for (action, menuItem) in focusDependentMenuShortcuts {
+            syncMenuShortcut(config, action: action, menuItem: menuItem, includePerformable: includePerformable)
+        }
+    }
+
     @MainActor func syncMenuShortcutsForFocus() {
         let includePerformable = !(NSApp.keyWindow?.firstResponder is Ghostty.SurfaceView)
         guard menuIncludesPerformable != includePerformable else { return }
-        syncMenuShortcuts(ghostty.config)
+        syncFocusDependentMenuShortcuts(ghostty.config)
     }
 
     @MainActor private func syncMenuShortcut(

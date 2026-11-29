@@ -11,7 +11,7 @@ struct MenuShortcutManagerTests {
         let paste = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "")
 
         for includePerformable in [false, true, false] {
-            manager.reset()
+            manager.reset([copy, paste])
             manager.syncMenuShortcut(
                 config, action: "copy_to_clipboard", menuItem: copy, includePerformable: includePerformable)
             manager.syncMenuShortcut(
@@ -28,7 +28,7 @@ struct MenuShortcutManagerTests {
         let redo = NSMenuItem(title: "Redo", action: nil, keyEquivalent: "")
 
         for includePerformable in [false, true, false] {
-            manager.reset()
+            manager.reset([undo, redo])
             manager.syncMenuShortcut(
                 config, action: "undo", menuItem: undo, includePerformable: includePerformable)
             manager.syncMenuShortcut(

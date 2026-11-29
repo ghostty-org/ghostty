@@ -14,9 +14,19 @@ extension Ghostty {
         /// If multiple items map to the same shortcut, the most recent one wins.
         private var menuItemsByShortcut: [MenuShortcutKey: Weak<NSMenuItem>] = [:]
 
-        /// Reset our shortcut index since we're about to rebuild all menu bindings.
-        func reset() {
-            menuItemsByShortcut.removeAll(keepingCapacity: true)
+        /// Reset shortcut index entries. If 'menuItems' is nil, all entries are removed;
+        /// otherwise only the entries for specified menu items are removed.
+        func reset(_ menuItems: [NSMenuItem?]? = nil) {
+            guard let menuItems else {
+                menuItemsByShortcut.removeAll(keepingCapacity: true)
+                return
+            }
+
+            let itemsToRemove = Set(menuItems.compactMap { $0 })
+            menuItemsByShortcut = menuItemsByShortcut.filter { _, weakItem in
+                guard let item = weakItem.value else { return false }
+                return !itemsToRemove.contains(item)
+            }
         }
 
         /// Syncs a single menu shortcut for the given action. The action string is the same
