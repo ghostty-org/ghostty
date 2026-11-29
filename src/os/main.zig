@@ -72,5 +72,6 @@ test {
     } else if (comptime builtin.target.os.tag.isDarwin()) {
         _ = mach;
         _ = macos;
+        _ = CFReleaseThread;
     }
 }

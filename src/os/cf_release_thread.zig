@@ -50,12 +50,6 @@ stop_c: xev.Completion = .{},
 /// this is a blocking queue so if it is full you will get errors (or block).
 mailbox: *Mailbox,
 
-flags: packed struct {
-    /// This is set to true only when an abnormal exit is detected. It
-    /// tells our mailbox system to drain and ignore all messages.
-    drain: bool = false,
-} = .{},
-
 /// Initialize the thread. This does not START the thread. This only sets
 /// up all the internal state necessary prior to starting the thread. It
 /// is up to the caller to start the thread with the threadMain entrypoint.
@@ -94,7 +88,11 @@ pub fn deinit(self: *Thread) void {
     self.wakeup.deinit();
     self.loop.deinit();
 
-    // Nothing can possibly access the mailbox anymore, destroy it.
+    // Nothing can possibly access the mailbox anymore. Release anything
+    // sent after the thread's last drain, then destroy it.
+    self.drainMailbox() catch |err| {
+        log.warn("error draining cf release mailbox err={}", .{err});
+    };
     self.mailbox.destroy(self.alloc);
 }
 
@@ -106,12 +104,11 @@ pub fn threadMain(self: *Thread) void {
     };
 
     // If our loop is not stopped, then we need to keep running so that
-    // messages are drained and we can wait for the surface to send a stop
+    // messages are drained and we can wait for the shaper to send a stop
     // message.
     if (!self.loop.stopped()) {
         log.warn("abrupt cf release thread exit detected, starting xev to drain mailbox", .{});
         defer log.debug("cf release thread fully exiting after abnormal failure", .{});
-        self.flags.drain = true;
         self.loop.run(.until_done) catch |err| {
             log.err("failed to start xev loop for draining err={}", .{err});
         };
@@ -139,14 +136,10 @@ fn threadMain_(self: *Thread) !void {
     try self.loop.run(.until_done);
 }
 
-/// Drain the mailbox, handling all the messages in our terminal implementation.
+/// Drain the mailbox, releasing everything we're sent. This also runs
+/// after an abrupt exit, since releasing is always safe and the objects
+/// would otherwise leak.
 fn drainMailbox(self: *Thread) !void {
-    // If we're draining, we just drain the mailbox and return.
-    if (self.flags.drain) {
-        while (self.mailbox.pop(global.io())) |_| {}
-        return;
-    }
-
     while (self.mailbox.pop(global.io())) |message| {
         // log.debug("mailbox message={}", .{message});
         switch (message) {
@@ -189,4 +182,35 @@ fn stopCallback(
     _ = r catch unreachable;
     self_.?.loop.stop();
     return .disarm;
+}
+
+test "deinit releases what's still in the mailbox" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // A mutable string is never a tagged pointer, so its retain count is
+    // real. The batch gets an extra retain, which deinit should release.
+    const str = try macos.foundation.MutableString.create(0);
+    defer str.release();
+    macos.foundation.CFRetain(str);
+
+    {
+        var thread: Thread = try .init(alloc);
+        errdefer thread.deinit();
+
+        // A batch sent after the thread's last drain. testing.allocator
+        // reports the slice if deinit doesn't free it.
+        const refs = try alloc.alloc(*anyopaque, 1);
+        errdefer alloc.free(refs);
+        refs[0] = str;
+        try testing.expect(thread.mailbox.push(
+            testing.io,
+            .{ .release = .{ .refs = refs, .alloc = alloc } },
+            .instant,
+        ) > 0);
+
+        thread.deinit();
+    }
+
+    try testing.expectEqual(1, macos.foundation.CFGetRetainCount(str));
 }
