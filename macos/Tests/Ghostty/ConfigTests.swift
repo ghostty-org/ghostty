@@ -131,6 +131,36 @@ struct ConfigTests {
         #expect(config.macosIcon == .official)
     }
 
+    @Test func macosIconCustomWithPath() throws {
+        let config = try TemporaryConfig("macos-icon = custom=/tmp/ghostty-test/Icon.icns")
+        #expect(config.macosIcon == .custom)
+        #expect(config.macosCustomIcon == "/tmp/ghostty-test/Icon.icns")
+    }
+
+    @Test func macosIconCustomMigratesLegacyPath() throws {
+        let config = try TemporaryConfig("""
+        macos-icon = custom
+        macos-custom-icon = /tmp/ghostty-test/Legacy.icns
+        """)
+        #expect(config.macosIcon == .custom)
+        #expect(config.macosCustomIcon == "/tmp/ghostty-test/Legacy.icns")
+    }
+
+    @Test func macosIconCustomMigratesLegacyPathInEitherOrder() throws {
+        let config = try TemporaryConfig("""
+        macos-custom-icon = /tmp/ghostty-test/Legacy.icns
+        macos-icon = custom
+        """)
+        #expect(config.macosIcon == .custom)
+        #expect(config.macosCustomIcon == "/tmp/ghostty-test/Legacy.icns")
+    }
+
+    @Test func macosIconCustomWithoutPathUsesDefaultPath() throws {
+        let config = try TemporaryConfig("macos-icon = custom")
+        #expect(config.macosIcon == .custom)
+        #expect(config.macosCustomIcon == NSString("~/.config/ghostty/Ghostty.icns").expandingTildeInPath)
+    }
+
     @Test func macosIconFrameDefaultsToAluminum() throws {
         let config = try TemporaryConfig("")
         #expect(config.macosIconFrame == .aluminum)
