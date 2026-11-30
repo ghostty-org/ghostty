@@ -105,9 +105,13 @@ pub const compatibility = std.StaticStringMap(
     // See: https://github.com/ghostty-org/ghostty/pull/12604
     .{ "copy-on-select", compatCopyOnSelect },
 
-    // Ghostty 1.5 deprecated `macos-custom-icon` in favor of the
-    // `custom=<path>` value of `macos-icon` itself.
+    // Ghostty 1.5 deprecated `macos-custom-icon` and the `macos-icon-*`
+    // style options in favor of `custom=<path>` and `custom-style=<style>`
+    // values of `macos-icon` itself.
     .{ "macos-custom-icon", compatMacOSIconLegacy },
+    .{ "macos-icon-frame", compatMacOSIconLegacy },
+    .{ "macos-icon-ghost-color", compatMacOSIconLegacy },
+    .{ "macos-icon-screen-color", compatMacOSIconLegacy },
 });
 
 /// Set Ghostty's graphical user interface language to a language other than the
@@ -3640,11 +3644,30 @@ keybind: Keybinds = .{},
 ///    path, e.g. `custom=~/Pictures/MyIcon.icns`. The path must be absolute
 ///    or start with `~/`. Supported formats include PNG, JPEG, and ICNS.
 ///    A bare `custom` with no path uses `~/.config/ghostty/Ghostty.icns`.
-///  * `custom-style` - Use the official Ghostty icon but with custom
-///    styles applied to various layers. The custom styles must be
-///    specified using the additional `macos-icon`-prefixed configurations.
-///    The `macos-icon-ghost-color` and `macos-icon-screen-color`
-///    configurations are required for this style.
+///  * `custom-style=<style>` - Use the official Ghostty icon but with
+///    custom styles applied to various layers. The style is a
+///    comma-separated list of `key:value` pairs, e.g.
+///    `custom-style=frame:plastic,ghost-color:#ffffff,screen-color:"#1e1e2e,#89b4fa"`.
+///    The available keys are:
+///
+///    - `frame` - The material to use for the frame of the icon. One
+///      of `aluminum` (brushed aluminum, the default), `beige` (classic
+///      90's computer beige), `plastic` (glossy, dark plastic), or
+///      `chrome` (shiny chrome).
+///
+///    - `ghost-color` - The color of the ghost, specified as either
+///      hex (`#RRGGBB` or `RRGGBB`) or a named X11 color. Required.
+///
+///    - `screen-color` - The color of the screen. Required. The screen
+///      is a linear gradient so you can specify multiple colors that
+///      make up the gradient. Up to 64 comma-separated colors may be
+///      specified as either hex (`#RRGGBB` or `RRGGBB`) or as named X11
+///      colors. The first color is the bottom of the gradient and the
+///      last color is the top of the gradient. Multiple colors must be
+///      wrapped in double quotes, e.g. `screen-color:"#1e1e2e,#89b4fa"`.
+///
+///    If `ghost-color` or `screen-color` is missing, the official icon
+///    is used instead.
 ///
 /// WARNING: The `custom-style` option is _experimental_. We may change
 /// the format of the custom styles in the future. We're still finalizing
@@ -3658,40 +3681,10 @@ keybind: Keybinds = .{},
 ///     effort.
 ///   * The `macos-custom-icon` option has been deprecated in 1.5.0, please
 ///     use `custom=<path>`.
+///   * The `macos-icon-frame`, `macos-icon-ghost-color` and
+///     `macos-icon-screen-color` options have been deprecated in 1.5.0,
+///     please use `custom-style=<style>`.
 @"macos-icon": MacAppIcon = .official,
-
-/// The material to use for the frame of the macOS app icon.
-///
-/// Valid values:
-///
-///  * `aluminum` - A brushed aluminum frame. This is the default.
-///  * `beige` - A classic 90's computer beige frame.
-///  * `plastic` - A glossy, dark plastic frame.
-///  * `chrome` - A shiny chrome frame.
-///
-/// Note: This configuration is required when `macos-icon` is set to
-/// `custom-style`.
-@"macos-icon-frame": MacAppIconFrame = .aluminum,
-
-/// The color of the ghost in the macOS app icon.
-///
-/// Note: This configuration is required when `macos-icon` is set to
-/// `custom-style`.
-///
-/// Specified as either hex (`#RRGGBB` or `RRGGBB`) or a named X11 color.
-@"macos-icon-ghost-color": ?Color = null,
-
-/// The color of the screen in the macOS app icon.
-///
-/// The screen is a linear gradient so you can specify multiple colors
-/// that make up the gradient. Up to 64 comma-separated colors may be
-/// specified as either hex (`#RRGGBB` or `RRGGBB`) or as named X11
-/// colors. The first color is the bottom of the gradient and the last
-/// color is the top of the gradient.
-///
-/// Note: This configuration is required when `macos-icon` is set to
-/// `custom-style`.
-@"macos-icon-screen-color": ?ColorList = null,
 
 /// Whether macOS Shortcuts are allowed to control Ghostty.
 ///
@@ -4065,9 +4058,10 @@ _replay_steps: std.ArrayList(Replay.Step) = .empty,
 /// Set to true if Ghostty was executed as xdg-terminal-exec on Linux.
 @"_xdg-terminal-exec": bool = false,
 
-/// The removed `macos-custom-icon` configuration in the order it was
-/// given. It is recorded unparsed by its compatibility handler and
-/// parsed in finalize. It is not preserved by clone.
+/// The removed `macos-custom-icon` and `macos-icon-*` style configurations
+/// in the order they were given. These are recorded unparsed by their
+/// compatibility handler and parsed in finalize. They are not preserved
+/// by clone.
 _macos_icon_legacy: std.ArrayList(MacAppIcon.Legacy.Entry) = .empty,
 
 pub fn deinit(self: *Config) void {
@@ -4838,16 +4832,39 @@ pub fn finalize(self: *Config) !void {
         }
     }
 
-    // A custom macOS icon with no path uses the path from the legacy
-    // `macos-custom-icon` if it was set, otherwise the default location.
-    // We resolve this here rather than at parse time so that the order
-    // of `macos-icon` and `macos-custom-icon` doesn't matter.
+    // Anything a custom macOS icon doesn't specify inline comes from the
+    // legacy `macos-custom-icon` and `macos-icon-*` configurations if
+    // they were set, otherwise the defaults. We resolve this here rather
+    // than at parse time so that the order of `macos-icon` and the legacy
+    // configurations doesn't matter.
     {
         const legacy = try self.parseMacOSIconLegacy();
         switch (self.@"macos-icon") {
             .custom => |*path| if (path.* == null) {
                 path.* = legacy.@"macos-custom-icon" orelse
                     MacAppIcon.default_custom_path;
+            },
+            .@"custom-style" => |*style| {
+                style.frame = style.frame orelse
+                    legacy.@"macos-icon-frame" orelse
+                    .aluminum;
+                if (style.@"ghost-color" == null) {
+                    style.@"ghost-color" = legacy.@"macos-icon-ghost-color";
+                }
+                if (style.@"screen-color" == null) {
+                    style.@"screen-color" = legacy.@"macos-icon-screen-color";
+                }
+
+                // Without both colors the icon can't be rendered and the
+                // official icon is shown instead, so tell the user why.
+                if (style.@"ghost-color" == null or
+                    style.@"screen-color" == null)
+                {
+                    try self._diagnostics.append(alloc, .{
+                        .key = "macos-icon",
+                        .message = "custom-style requires ghost-color and screen-color, using the official icon",
+                    });
+                }
             },
             else => {},
         }
@@ -5216,9 +5233,9 @@ fn compatMacOSIconLegacy(
     key: []const u8,
     value: ?[]const u8,
 ) bool {
-    // The removed configuration only applied when `macos-icon` was
-    // `custom`. We record it as given and let finalize parse it so its
-    // order relative to `macos-icon` doesn't matter.
+    // The removed configurations only applied when `macos-icon` was
+    // `custom` or `custom-style`. We record them as given and let finalize
+    // parse them so their order relative to `macos-icon` doesn't matter.
     const entry: MacAppIcon.Legacy.Entry = .{
         .key = std.meta.stringToEnum(MacAppIcon.Legacy.Field, key).?,
         .value = if (value) |v| alloc.dupe(u8, v) catch return false else null,
@@ -5227,9 +5244,9 @@ fn compatMacOSIconLegacy(
     return true;
 }
 
-/// Parse the recorded `macos-custom-icon` configuration the way it was
-/// parsed before it was removed. Invalid values are reported as
-/// diagnostics along with how to migrate.
+/// Parse the recorded `macos-custom-icon` and `macos-icon-*` configurations
+/// the way they were parsed before they were removed. Invalid values are
+/// reported as diagnostics along with how to migrate.
 fn parseMacOSIconLegacy(self: *Config) Allocator.Error!MacAppIcon.Legacy {
     const alloc = self._arena.?.allocator();
     var result: MacAppIcon.Legacy = .{};
@@ -5237,6 +5254,10 @@ fn parseMacOSIconLegacy(self: *Config) Allocator.Error!MacAppIcon.Legacy {
         const key = @tagName(entry.key);
         const migration = switch (entry.key) {
             .@"macos-custom-icon" => "use `macos-icon = custom=<path>` instead",
+            .@"macos-icon-frame",
+            .@"macos-icon-ghost-color",
+            .@"macos-icon-screen-color",
+            => "use `macos-icon = custom-style=<style>` instead",
         };
 
         cli.args.parseIntoField(
@@ -9457,14 +9478,79 @@ pub const MacAppIcon = union(enum) {
     /// `macos-custom-icon` path if set, otherwise `default_custom_path`.
     custom: ?[:0]const u8,
 
-    @"custom-style",
+    /// The official icon with custom styles applied. Like the path of
+    /// `custom`, fields are only null while loading. Config.finalize
+    /// fills them in from the legacy `macos-icon-*` configurations if
+    /// set. The frame has a default but the colors don't, so they may
+    /// remain null in which case the icon can't be rendered.
+    @"custom-style": Style,
 
     pub const Tag = std.meta.Tag(MacAppIcon);
 
-    /// The removed configuration that `custom` used to read, with the
-    /// type it used to have. See Config._macos_icon_legacy.
+    /// The style of a `custom-style` icon.
+    pub const Style = struct {
+        frame: ?MacAppIconFrame = null,
+        @"ghost-color": ?Color = null,
+        @"screen-color": ?ColorList = null,
+
+        /// ghostty_config_macos_icon_style_s
+        pub const C = extern struct {
+            /// The name of the frame or null if it isn't set.
+            frame: ?[*:0]const u8 = null,
+
+            /// The ghost color, only valid if has_ghost_color is true.
+            has_ghost_color: bool = false,
+            ghost_color: Color.C = .{ .r = 0, .g = 0, .b = 0 },
+
+            /// The screen colors, len is zero if they aren't set.
+            /// This has the same layout as ghostty_config_color_list_s.
+            screen_color: extern struct {
+                colors: ?[*]const Color.C = null,
+                len: usize = 0,
+            } = .{},
+        };
+
+        pub fn cval(self: Style) Style.C {
+            var result: Style.C = .{};
+            if (self.frame) |v| result.frame = @tagName(v);
+            if (self.@"ghost-color") |v| {
+                result.has_ghost_color = true;
+                result.ghost_color = v.cval();
+            }
+            if (self.@"screen-color") |v| result.screen_color = .{
+                .colors = v.colors_c.items.ptr,
+                .len = v.colors_c.items.len,
+            };
+            return result;
+        }
+
+        pub fn clone(self: Style, alloc: Allocator) Allocator.Error!Style {
+            return .{
+                .frame = self.frame,
+                .@"ghost-color" = self.@"ghost-color",
+                .@"screen-color" = if (self.@"screen-color") |v|
+                    try v.clone(alloc)
+                else
+                    null,
+            };
+        }
+
+        /// Returns true if nothing is set, i.e. a bare `custom-style`.
+        fn empty(self: Style) bool {
+            return self.frame == null and
+                self.@"ghost-color" == null and
+                self.@"screen-color" == null;
+        }
+    };
+
+    /// The removed configurations that `custom` and `custom-style` used
+    /// to read, with the types they used to have. See
+    /// Config._macos_icon_legacy.
     pub const Legacy = struct {
         @"macos-custom-icon": ?[:0]const u8 = null,
+        @"macos-icon-frame": ?MacAppIconFrame = null,
+        @"macos-icon-ghost-color": ?Color = null,
+        @"macos-icon-screen-color": ?ColorList = null,
 
         pub const Field = std.meta.FieldEnum(Legacy);
 
@@ -9485,12 +9571,16 @@ pub const MacAppIcon = union(enum) {
 
         /// The path for `custom`, or null if there is no path.
         path: ?[*:0]const u8 = null,
+
+        /// The style for `custom-style`, unset for every other tag.
+        style: Style.C = .{},
     };
 
     pub fn cval(self: MacAppIcon) C {
         var result: C = .{ .tag = @tagName(self) };
         switch (self) {
             .custom => |path| result.path = if (path) |v| v.ptr else null,
+            .@"custom-style" => |style| result.style = style.cval(),
             else => {},
         }
         return result;
@@ -9507,10 +9597,22 @@ pub const MacAppIcon = union(enum) {
             cli.args.whitespace,
         );
 
-        // `custom=<path>`. Only `custom` takes a value.
+        // `custom=<path>` and `custom-style=<style>`. Only these take
+        // a value.
         if (std.mem.indexOfScalar(u8, input, '=')) |idx| {
             const name = std.mem.trim(u8, input[0..idx], cli.args.whitespace);
             const value = std.mem.trim(u8, input[idx + 1 ..], cli.args.whitespace);
+
+            if (std.mem.eql(u8, name, "custom-style")) {
+                if (value.len == 0) return error.ValueRequired;
+                self.* = .{ .@"custom-style" = try cli.args.parseAutoStruct(
+                    Style,
+                    alloc,
+                    value,
+                    null,
+                ) };
+                return;
+            }
 
             if (!std.mem.eql(u8, name, "custom")) return error.InvalidValue;
 
@@ -9531,6 +9633,7 @@ pub const MacAppIcon = union(enum) {
             return error.InvalidValue;
         self.* = switch (tag) {
             .custom => .{ .custom = null },
+            .@"custom-style" => .{ .@"custom-style" = .{} },
             inline else => |t| @unionInit(MacAppIcon, @tagName(t), {}),
         };
     }
@@ -9539,6 +9642,9 @@ pub const MacAppIcon = union(enum) {
         return switch (self) {
             .custom => |path| .{
                 .custom = if (path) |v| try alloc.dupeSentinel(u8, v, 0) else null,
+            },
+            .@"custom-style" => |style| .{
+                .@"custom-style" = try style.clone(alloc),
             },
             else => self,
         };
@@ -9554,6 +9660,41 @@ pub const MacAppIcon = union(enum) {
                     .{path},
                 ) catch return error.OutOfMemory;
                 try formatter.formatEntry([]const u8, str);
+                return;
+            },
+            .@"custom-style" => |style| if (!style.empty()) {
+                // Our buffer is sized to contain all possible maximum
+                // values (the screen color can have up to 64 colors).
+                var buf: [1024]u8 = undefined;
+                var writer: std.Io.Writer = .fixed(&buf);
+                var color_buf: [16]u8 = undefined;
+                var sep: []const u8 = "custom-style=";
+                if (style.frame) |v| {
+                    writer.print("{s}frame:{s}", .{
+                        sep,
+                        @tagName(v),
+                    }) catch return error.OutOfMemory;
+                    sep = ",";
+                }
+                if (style.@"ghost-color") |v| {
+                    writer.print("{s}ghost-color:{s}", .{
+                        sep,
+                        try v.formatBuf(&color_buf),
+                    }) catch return error.OutOfMemory;
+                    sep = ",";
+                }
+                if (style.@"screen-color") |list| {
+                    writer.print("{s}screen-color:\"", .{sep}) catch
+                        return error.OutOfMemory;
+                    for (list.colors.items, 0..) |color, i| {
+                        if (i != 0) writer.writeByte(',') catch
+                            return error.OutOfMemory;
+                        writer.writeAll(try color.formatBuf(&color_buf)) catch
+                            return error.OutOfMemory;
+                    }
+                    writer.writeByte('"') catch return error.OutOfMemory;
+                }
+                try formatter.formatEntry([]const u8, writer.buffered());
                 return;
             },
             else => {},
@@ -9573,8 +9714,37 @@ pub const MacAppIcon = union(enum) {
         try v.parseCLI(alloc, "official");
         try testing.expectEqual(.official, v);
 
+        // Bare custom-style has no style
         try v.parseCLI(alloc, "custom-style");
-        try testing.expectEqual(.@"custom-style", v);
+        try testing.expect(v == .@"custom-style");
+        try testing.expect(v.@"custom-style".empty());
+
+        try v.parseCLI(
+            alloc,
+            "custom-style=frame:plastic,ghost-color:#ffffff,screen-color:\"#1e1e2e, #89b4fa\"",
+        );
+        try testing.expectEqual(.plastic, v.@"custom-style".frame.?);
+        try testing.expectEqual(
+            Color{ .r = 0xff, .g = 0xff, .b = 0xff },
+            v.@"custom-style".@"ghost-color".?,
+        );
+        {
+            const colors = v.@"custom-style".@"screen-color".?.colors.items;
+            try testing.expectEqual(2, colors.len);
+            try testing.expectEqual(Color{ .r = 0x1e, .g = 0x1e, .b = 0x2e }, colors[0]);
+            try testing.expectEqual(Color{ .r = 0x89, .g = 0xb4, .b = 0xfa }, colors[1]);
+        }
+
+        // Partial styles, a single screen color needs no quotes
+        try v.parseCLI(alloc, " custom-style = screen-color:#000000 ");
+        try testing.expect(v.@"custom-style".frame == null);
+        try testing.expect(v.@"custom-style".@"ghost-color" == null);
+        try testing.expectEqual(1, v.@"custom-style".@"screen-color".?.colors.items.len);
+
+        try testing.expectError(error.ValueRequired, v.parseCLI(alloc, "custom-style="));
+        try testing.expectError(error.InvalidValue, v.parseCLI(alloc, "custom-style=nope:1"));
+        try testing.expectError(error.InvalidValue, v.parseCLI(alloc, "custom-style=frame:wood"));
+        try testing.expectError(error.InvalidValue, v.parseCLI(alloc, "custom-style=plastic"));
 
         // Bare custom has no path
         try v.parseCLI(alloc, "custom");
@@ -9615,6 +9785,34 @@ pub const MacAppIcon = union(enum) {
             const c_val = (MacAppIcon{ .custom = "/tmp/a" }).cval();
             try testing.expectEqualStrings("custom", std.mem.span(c_val.tag));
             try testing.expectEqualStrings("/tmp/a", std.mem.span(c_val.path.?));
+            try testing.expect(c_val.style.frame == null);
+        }
+        {
+            const c_val = (MacAppIcon{ .@"custom-style" = .{} }).cval();
+            try testing.expectEqualStrings("custom-style", std.mem.span(c_val.tag));
+            try testing.expect(c_val.path == null);
+            try testing.expect(c_val.style.frame == null);
+            try testing.expect(!c_val.style.has_ghost_color);
+            try testing.expectEqual(0, c_val.style.screen_color.len);
+        }
+        {
+            var arena = ArenaAllocator.init(testing.allocator);
+            defer arena.deinit();
+
+            var v: MacAppIcon = undefined;
+            try v.parseCLI(
+                arena.allocator(),
+                "custom-style=frame:chrome,ghost-color:#010203,screen-color:\"#040506,#070809\"",
+            );
+            const c_val = v.cval();
+            try testing.expectEqualStrings("chrome", std.mem.span(c_val.style.frame.?));
+            try testing.expect(c_val.style.has_ghost_color);
+            try testing.expectEqual(Color.C{ .r = 1, .g = 2, .b = 3 }, c_val.style.ghost_color);
+            try testing.expectEqual(2, c_val.style.screen_color.len);
+            try testing.expectEqual(
+                Color.C{ .r = 7, .g = 8, .b = 9 },
+                c_val.style.screen_color.colors.?[1],
+            );
         }
     }
 
@@ -9636,10 +9834,24 @@ pub const MacAppIcon = union(enum) {
         v = .retro;
         try v.formatEntry(formatterpkg.entryFormatter("a", &buf.writer));
         try testing.expectEqualSlices(u8, "a = retro\n", buf.written());
+
+        buf.clearRetainingCapacity();
+        v = .{ .@"custom-style" = .{} };
+        try v.formatEntry(formatterpkg.entryFormatter("a", &buf.writer));
+        try testing.expectEqualSlices(u8, "a = custom-style\n", buf.written());
+
+        // The formatted value must parse back to the same thing.
+        var arena = ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const input = "custom-style=frame:beige,ghost-color:#ffffff,screen-color:\"#1e1e2e,#89b4fa\"";
+        try v.parseCLI(arena.allocator(), input);
+        buf.clearRetainingCapacity();
+        try v.formatEntry(formatterpkg.entryFormatter("a", &buf.writer));
+        try testing.expectEqualSlices(u8, "a = " ++ input ++ "\n", buf.written());
     }
 };
 
-/// See macos-icon-frame
+/// See macos-icon
 pub const MacAppIconFrame = enum {
     aluminum,
     beige,
@@ -11839,6 +12051,193 @@ test "compatibility: macos-custom-icon migrates into macos-icon" {
             cfg.@"macos-icon".custom.?,
         );
     }
+}
+
+/// Expect exactly the given diagnostics, in order, as pairs of the key
+/// and a prefix of the message.
+fn testExpectDiagnostics(
+    cfg: *const Config,
+    expected: []const struct { []const u8, []const u8 },
+) !void {
+    const testing = std.testing;
+    const items = cfg._diagnostics.items();
+    try testing.expectEqual(expected.len, items.len);
+    for (expected, items) |e, diag| {
+        try testing.expectEqualStrings(e[0], diag.key);
+        if (!std.mem.startsWith(u8, diag.message, e[1])) {
+            try testing.expectEqualStrings(e[1], diag.message);
+        }
+    }
+}
+
+test "compatibility: macos-icon-* styles migrate into macos-icon" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Old style, in either order
+    inline for (.{
+        &.{
+            "--macos-icon=custom-style",
+            "--macos-icon-frame=chrome",
+            "--macos-icon-ghost-color=#010203",
+            "--macos-icon-screen-color=#040506,#070809",
+        },
+        &.{
+            "--macos-icon-frame=chrome",
+            "--macos-icon-ghost-color=#010203",
+            "--macos-icon-screen-color=#040506,#070809",
+            "--macos-icon=custom-style",
+        },
+    }) |args| {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = args };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+
+        const style = cfg.@"macos-icon".@"custom-style";
+        try testing.expectEqual(.chrome, style.frame.?);
+        try testing.expectEqual(Color{ .r = 1, .g = 2, .b = 3 }, style.@"ghost-color".?);
+        try testing.expectEqual(2, style.@"screen-color".?.colors.items.len);
+    }
+
+    // The new syntax wins over the old values, but the old values still
+    // fill in anything that isn't given inline.
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-icon-frame=chrome",
+            "--macos-icon-ghost-color=#010203",
+            "--macos-icon=custom-style=frame:beige,screen-color:#040506",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+
+        const style = cfg.@"macos-icon".@"custom-style";
+        try testing.expectEqual(.beige, style.frame.?);
+        try testing.expectEqual(Color{ .r = 1, .g = 2, .b = 3 }, style.@"ghost-color".?);
+        try testing.expectEqual(1, style.@"screen-color".?.colors.items.len);
+    }
+
+    // The old values are ignored if the icon isn't custom-style
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-icon-frame=chrome",
+            "--macos-icon=blueprint",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expectEqual(.blueprint, cfg.@"macos-icon");
+    }
+
+    // Invalid old values are reported as invalid values
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-icon-frame=wood",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testExpectDiagnostics(&cfg, &.{.{
+            "macos-icon-frame",
+            "invalid value \"wood\" (deprecated, use `macos-icon = custom-style=<style>` instead)",
+        }});
+    }
+
+    // Every invalid value is reported and the last valid value wins.
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-icon=custom-style=ghost-color:#010203,screen-color:#040506",
+            "--macos-icon-frame=wood",
+            "--macos-icon-frame",
+            "--macos-icon-frame=chrome",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testExpectDiagnostics(&cfg, &.{
+            .{ "macos-icon-frame", "invalid value \"wood\"" },
+            .{ "macos-icon-frame", "value required (deprecated" },
+        });
+        try testing.expectEqual(.chrome, cfg.@"macos-icon".@"custom-style".frame.?);
+    }
+
+    // Old colors satisfy a bare custom-style
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-icon=custom-style=frame:beige",
+            "--macos-icon-ghost-color=#010203",
+            "--macos-icon-screen-color=#040506",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+    }
+}
+
+test "macos-icon: custom-style without colors is reported" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    inline for (.{
+        &.{"--macos-icon=custom-style"},
+        &.{"--macos-icon=custom-style=frame:chrome"},
+        &.{"--macos-icon=custom-style=ghost-color:#010203"},
+    }) |args| {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = args };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testExpectDiagnostics(&cfg, &.{.{ "macos-icon", "custom-style requires" }});
+    }
+
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-icon=custom-style",
+            "--macos-icon-screen-color=#040506",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testExpectDiagnostics(&cfg, &.{.{ "macos-icon", "custom-style requires" }});
+    }
+}
+
+test "macos-icon: custom-style defaults and clone" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+    var it: TestIterator = .{ .data = &.{
+        "--macos-icon=custom-style=ghost-color:#010203,screen-color:\"#040506,#070809\"",
+    } };
+    try cfg.loadIter(alloc, &it);
+    try cfg.finalize();
+    try testing.expect(cfg._diagnostics.empty());
+
+    // The frame defaults to aluminum
+    try testing.expectEqual(.aluminum, cfg.@"macos-icon".@"custom-style".frame.?);
+
+    var cloned = try cfg.clone(alloc);
+    defer cloned.deinit();
+    try testing.expect(!cfg.changed(&cloned, .@"macos-icon"));
+    try testing.expectEqual(
+        2,
+        cloned.@"macos-icon".@"custom-style".@"screen-color".?.colors.items.len,
+    );
 }
 
 test "macos-icon: custom without a path uses the default path" {

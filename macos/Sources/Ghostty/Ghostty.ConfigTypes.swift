@@ -39,7 +39,7 @@ extension Ghostty {
         }
     }
 
-    /// macos-icon-frame
+    /// The `frame` of `macos-icon = custom-style=<style>`
     enum MacOSIconFrame: String, Codable {
         case aluminum
         case beige
