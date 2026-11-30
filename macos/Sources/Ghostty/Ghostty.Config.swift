@@ -402,26 +402,26 @@ extension Ghostty {
             return v
         }
 
-        var macosIcon: MacOSIcon {
-            let defaultValue = MacOSIcon.official
-            guard let config = self.config else { return defaultValue }
-            var v: UnsafePointer<Int8>?
+        /// The raw `macos-icon` value. This carries the icon kind along with
+        /// the path of `custom=<path>`.
+        private var macosIconValue: ghostty_config_macos_icon_s? {
+            guard let config = self.config else { return nil }
+            var v = ghostty_config_macos_icon_s()
             let key = "macos-icon"
-            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return defaultValue }
-            guard let ptr = v else { return defaultValue }
-            let str = String(cString: ptr)
-            return MacOSIcon(rawValue: str) ?? defaultValue
+            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return nil }
+            return v
         }
 
-        var macosCustomIcon: String {
-            let defaultValue = NSString("~/.config/ghostty/Ghostty.icns").expandingTildeInPath
-            guard let config = self.config else { return defaultValue }
-            var v: UnsafePointer<Int8>?
-            let key = "macos-custom-icon"
-            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return defaultValue }
-            guard let ptr = v else { return defaultValue }
-            guard let path = NSString(utf8String: ptr) else { return defaultValue }
-            return path.expandingTildeInPath
+        var macosIcon: MacOSIcon {
+            let defaultValue = MacOSIcon.official
+            guard let tag = macosIconValue?.tag else { return defaultValue }
+            return MacOSIcon(rawValue: String(cString: tag)) ?? defaultValue
+        }
+
+        /// The path of the icon file for `macos-icon = custom=<path>`.
+        var macosCustomIcon: String? {
+            guard let path = macosIconValue?.path else { return nil }
+            return NSString(string: String(cString: path)).expandingTildeInPath
         }
 
         var macosIconFrame: MacOSIconFrame {
