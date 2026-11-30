@@ -22,7 +22,7 @@ struct CyclingIconView: View {
         .contextMenu {
             if let currentIcon = viewModel.currentIcon {
                 Button("Copy Icon Config") {
-                    NSPasteboard.general.setString("macos-icon = \(currentIcon.rawValue)", forType: .string)
+                    NSPasteboard.general.setString("macos-icon = \(currentIcon.name)", forType: .string)
                 }
             }
         }

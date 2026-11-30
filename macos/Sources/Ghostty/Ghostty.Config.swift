@@ -414,34 +414,28 @@ extension Ghostty {
 
         var macosIcon: MacOSIcon {
             let defaultValue = MacOSIcon.official
-            guard let tag = macosIconValue?.tag else { return defaultValue }
-            return MacOSIcon(rawValue: String(cString: tag)) ?? defaultValue
-        }
+            guard let v = macosIconValue, let tag = v.tag else { return defaultValue }
+            switch String(cString: tag) {
+            case "custom":
+                // Config finalize always resolves a path for a custom icon.
+                guard let path = v.path else { return defaultValue }
+                return .custom(path: NSString(string: String(cString: path)).expandingTildeInPath)
 
-        /// The path of the icon file for `macos-icon = custom=<path>`.
-        var macosCustomIcon: String? {
-            guard let path = macosIconValue?.path else { return nil }
-            return NSString(string: String(cString: path)).expandingTildeInPath
-        }
+            case "custom-style":
+                let style = v.style
+                return .customStyle(MacOSIconStyle(
+                    frame: style.frame
+                        .flatMap { MacOSIconFrame(rawValue: String(cString: $0)) } ?? .aluminum,
+                    ghostColor: style.has_ghost_color ? NSColor(ghostty: style.ghost_color) : nil,
+                    screenColors: style.screen_color.len > 0
+                        ? UnsafeBufferPointer(start: style.screen_color.colors, count: style.screen_color.len)
+                            .map { NSColor(ghostty: $0) }
+                        : nil,
+                ))
 
-        /// The frame for `macos-icon = custom-style=<style>`.
-        var macosIconFrame: MacOSIconFrame {
-            let defaultValue = MacOSIconFrame.aluminum
-            guard let frame = macosIconValue?.style.frame else { return defaultValue }
-            return MacOSIconFrame(rawValue: String(cString: frame)) ?? defaultValue
-        }
-
-        /// The ghost color for `macos-icon = custom-style=<style>`.
-        var macosIconGhostColor: NSColor? {
-            guard let style = macosIconValue?.style, style.has_ghost_color else { return nil }
-            return .init(ghostty: style.ghost_color)
-        }
-
-        /// The screen colors for `macos-icon = custom-style=<style>`.
-        var macosIconScreenColor: [NSColor]? {
-            guard let v = macosIconValue?.style.screen_color, v.len > 0 else { return nil }
-            let buffer = UnsafeBufferPointer(start: v.colors, count: v.len)
-            return buffer.map { .init(ghostty: $0) }
+            case let name:
+                return MacOSIcon.builtIn.first { $0.name == name } ?? defaultValue
+            }
         }
 
         var macosHidden: MacHidden {
