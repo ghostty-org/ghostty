@@ -44,7 +44,11 @@ See the [download page](https://ghostty.org/download) on the Ghostty website.
 
 ## Documentation
 
-See the [documentation](https://ghostty.org/docs) on the Ghostty website.
+Start with the [documentation](https://ghostty.org/docs) on the Ghostty website, or jump to:
+
+- [Configuration](https://ghostty.org/docs/config) to find and edit your config file.
+- [Configuration reference](https://ghostty.org/docs/config/reference) to look up an option.
+- [Keybindings](https://ghostty.org/docs/config/keybind) to customize keyboard shortcuts.
 
 ## Contributing and Developing
 
