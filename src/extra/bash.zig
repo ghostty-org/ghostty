@@ -352,3 +352,11 @@ fn writeBashCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) 
         \\
     );
 }
+
+test "macos-icon values are only completed on macOS" {
+    const testing = std.testing;
+    const values = "--macos-icon) _compreply compgen -W \"official ";
+    try testing.expect(std.mem.indexOf(u8, completions(.macos), values) != null);
+    try testing.expect(std.mem.indexOf(u8, completions(.linux), values) == null);
+    try testing.expect(std.mem.indexOf(u8, completions(.linux), "--macos-icon) return ;;") != null);
+}
