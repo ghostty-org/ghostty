@@ -9487,6 +9487,13 @@ pub const MacAppIcon = union(enum) {
 
     pub const Tag = std.meta.Tag(MacAppIcon);
 
+    /// The values offered by shell completions for the given target.
+    /// Every tag is also valid on its own, without a path or style. The
+    /// icon only exists on macOS so other targets get no values.
+    pub fn completions(comptime os: std.Target.Os.Tag) []const [:0]const u8 {
+        return if (os == .macos) @typeInfo(Tag).@"enum".field_names else &.{};
+    }
+
     /// The style of a `custom-style` icon.
     pub const Style = struct {
         frame: ?MacAppIconFrame = null,
