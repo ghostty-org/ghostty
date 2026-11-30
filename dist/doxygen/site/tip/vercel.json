@@ -1,7 +1,16 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "trailingSlash": true,
-  "redirects": [{ "source": "/", "destination": "/vt/", "permanent": true }],
+  "redirects": [
+    { "source": "/", "destination": "/vt/", "permanent": true },
+    { "source": "/vt-rs", "destination": "/vt-rs/", "permanent": true }
+  ],
+  "rewrites": [
+    {
+      "source": "/vt-rs/:path*",
+      "destination": "https://libghostty-rs-docs.vercel.app/:path*"
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",
