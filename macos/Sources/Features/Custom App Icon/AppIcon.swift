@@ -38,11 +38,13 @@ enum AppIcon: Equatable, Codable, Sendable {
         case .xray:
             self = .xray
         case .custom:
-            if let data = try? Data(contentsOf: URL(filePath: config.macosCustomIcon, relativeTo: nil)) {
-                self = .custom(data)
-            } else {
+            guard
+                let path = config.macosCustomIcon,
+                let data = try? Data(contentsOf: URL(filePath: path, relativeTo: nil))
+            else {
                 return nil
             }
+            self = .custom(data)
         case .customStyle:
             // Discard saved icon name
             // if no valid colours were found
