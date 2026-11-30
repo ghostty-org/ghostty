@@ -161,6 +161,37 @@ struct ConfigTests {
         #expect(config.macosCustomIcon == NSString("~/.config/ghostty/Ghostty.icns").expandingTildeInPath)
     }
 
+    @Test func macosIconCustomStyleInline() throws {
+        let config = try TemporaryConfig("""
+        macos-icon = custom-style=frame:chrome,ghost-color:#ff0000,screen-color:"#00ff00,#0000ff"
+        """)
+        #expect(config.macosIcon == .customStyle)
+        #expect(config.macosIconFrame == .chrome)
+        #expect(config.macosIconGhostColor != nil)
+        #expect(config.macosIconScreenColor?.count == 2)
+    }
+
+    @Test func macosIconCustomStyleMigratesLegacyKeys() throws {
+        let config = try TemporaryConfig("""
+        macos-icon-frame = plastic
+        macos-icon-ghost-color = #ff0000
+        macos-icon = custom-style
+        macos-icon-screen-color = #00ff00,#0000ff,#ffffff
+        """)
+        #expect(config.macosIcon == .customStyle)
+        #expect(config.macosIconFrame == .plastic)
+        #expect(config.macosIconGhostColor != nil)
+        #expect(config.macosIconScreenColor?.count == 3)
+    }
+
+    @Test func macosIconCustomStyleWithoutColors() throws {
+        let config = try TemporaryConfig("macos-icon = custom-style")
+        #expect(config.macosIcon == .customStyle)
+        #expect(config.macosIconFrame == .aluminum)
+        #expect(config.macosIconGhostColor == nil)
+        #expect(config.macosIconScreenColor == nil)
+    }
+
     @Test func macosIconFrameDefaultsToAluminum() throws {
         let config = try TemporaryConfig("")
         #expect(config.macosIconFrame == .aluminum)
