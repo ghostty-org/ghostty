@@ -13,7 +13,13 @@
 //!   tar -xzf libghostty-vt-0.1.0.tar.gz
 //!   tar -xzf libghostty-vt-0.1.0-deps.tar.gz
 //!   cd libghostty-vt-0.1.0
-//!   zig build --system ../libghostty-vt-0.1.0-deps
+//!   ZIG_GLOBAL_CACHE_DIR="$(mktemp -d)" \
+//!     zig build --system ../libghostty-vt-0.1.0-deps
+//!
+//! The global cache must start empty. With Zig 0.17, `--system` crashes
+//! with "reached unreachable code" when the global cache, such as
+//! ~/.cache/zig after building Ghostty, holds an archive of an optional
+//! package that the library build never uses.
 //!
 //! # Layout
 //!

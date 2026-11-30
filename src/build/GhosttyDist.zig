@@ -202,9 +202,11 @@ pub fn init(b: *std.Build, cfg: *const Config) !GhosttyDist {
 /// The tarball contains the Zig packages that deps/libghostty-vt.txt lists,
 /// already unpacked. With it, the library builds with no network access:
 ///
-///   zig build --system ../libghostty-vt-0.1.0-deps
+///   ZIG_GLOBAL_CACHE_DIR="$(mktemp -d)" \
+///     zig build --system ../libghostty-vt-0.1.0-deps
 ///
-/// See src/build/dist_deps.zig for the layout and how it is made.
+/// See src/build/dist_deps.zig for the layout, how it is made, and why the
+/// global cache must start empty.
 fn initDeps(b: *std.Build, prefix: []const u8) *std.Build.Step {
     const tool = b.addExecutable(.{
         .name = "dist_deps",
