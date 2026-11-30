@@ -403,7 +403,7 @@ extension Ghostty {
         }
 
         /// The raw `macos-icon` value. This carries the icon kind along with
-        /// the path of `custom=<path>`.
+        /// the path of `custom=<path>` and the style of `custom-style=<style>`.
         private var macosIconValue: ghostty_config_macos_icon_s? {
             guard let config = self.config else { return nil }
             var v = ghostty_config_macos_icon_s()
@@ -424,31 +424,22 @@ extension Ghostty {
             return NSString(string: String(cString: path)).expandingTildeInPath
         }
 
+        /// The frame for `macos-icon = custom-style=<style>`.
         var macosIconFrame: MacOSIconFrame {
             let defaultValue = MacOSIconFrame.aluminum
-            guard let config = self.config else { return defaultValue }
-            var v: UnsafePointer<Int8>?
-            let key = "macos-icon-frame"
-            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return defaultValue }
-            guard let ptr = v else { return defaultValue }
-            let str = String(cString: ptr)
-            return MacOSIconFrame(rawValue: str) ?? defaultValue
+            guard let frame = macosIconValue?.style.frame else { return defaultValue }
+            return MacOSIconFrame(rawValue: String(cString: frame)) ?? defaultValue
         }
 
+        /// The ghost color for `macos-icon = custom-style=<style>`.
         var macosIconGhostColor: NSColor? {
-            guard let config = self.config else { return nil }
-            var v: ghostty_config_color_s = .init()
-            let key = "macos-icon-ghost-color"
-            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return nil }
-            return .init(ghostty: v)
+            guard let style = macosIconValue?.style, style.has_ghost_color else { return nil }
+            return .init(ghostty: style.ghost_color)
         }
 
+        /// The screen colors for `macos-icon = custom-style=<style>`.
         var macosIconScreenColor: [NSColor]? {
-            guard let config = self.config else { return nil }
-            var v: ghostty_config_color_list_s = .init()
-            let key = "macos-icon-screen-color"
-            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return nil }
-            guard v.len > 0 else { return nil }
+            guard let v = macosIconValue?.style.screen_color, v.len > 0 else { return nil }
             let buffer = UnsafeBufferPointer(start: v.colors, count: v.len)
             return buffer.map { .init(ghostty: $0) }
         }
