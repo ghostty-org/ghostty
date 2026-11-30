@@ -104,6 +104,10 @@ pub const compatibility = std.StaticStringMap(
     // both. The semantics also changed but this is the correct mapping.
     // See: https://github.com/ghostty-org/ghostty/pull/12604
     .{ "copy-on-select", compatCopyOnSelect },
+
+    // Ghostty 1.5 deprecated `macos-custom-icon` in favor of the
+    // `custom=<path>` value of `macos-icon` itself.
+    .{ "macos-custom-icon", compatMacOSIconLegacy },
 });
 
 /// Set Ghostty's graphical user interface language to a language other than the
@@ -3638,8 +3642,10 @@ keybind: Keybinds = .{},
 ///  * `blueprint`, `chalkboard`, `microchip`, `glass`, `holographic`,
 ///    `paper`, `retro`, `xray` - Official variants of the Ghostty icon
 ///    hand-created by artists (no AI).
-///  * `custom` - Use a completely custom icon. The location must be specified
-///    using the additional `macos-custom-icon` configuration
+///  * `custom=<path>` - Use a completely custom icon loaded from the given
+///    path, e.g. `custom=~/Pictures/MyIcon.icns`. The path must be absolute
+///    or start with `~/`. Supported formats include PNG, JPEG, and ICNS.
+///    A bare `custom` with no path uses `~/.config/ghostty/Ghostty.icns`.
 ///  * `custom-style` - Use the official Ghostty icon but with custom
 ///    styles applied to various layers. The custom styles must be
 ///    specified using the additional `macos-icon`-prefixed configurations.
@@ -3656,13 +3662,9 @@ keybind: Keybinds = .{},
 ///     This is because the update dialog is managed through a
 ///     separate framework and cannot be customized without significant
 ///     effort.
+///   * The `macos-custom-icon` option has been deprecated in 1.5.0, please
+///     use `custom=<path>`.
 @"macos-icon": MacAppIcon = .official,
-
-/// The absolute path to the custom icon file.
-/// Supported formats include PNG, JPEG, and ICNS.
-///
-/// Defaults to `~/.config/ghostty/Ghostty.icns`
-@"macos-custom-icon": ?[:0]const u8 = null,
 
 /// The material to use for the frame of the macOS app icon.
 ///
@@ -4068,6 +4070,11 @@ _replay_steps: std.ArrayList(Replay.Step) = .empty,
 
 /// Set to true if Ghostty was executed as xdg-terminal-exec on Linux.
 @"_xdg-terminal-exec": bool = false,
+
+/// The value of the removed `macos-custom-icon` configuration. It is set
+/// by its compatibility handler and merged into `macos-icon` in finalize.
+/// It is not preserved by clone.
+_macos_icon_legacy: MacAppIcon.Legacy = .{},
 
 pub fn deinit(self: *Config) void {
     if (self._arena) |arena| arena.deinit();
@@ -4837,6 +4844,21 @@ pub fn finalize(self: *Config) !void {
         }
     }
 
+    // A custom macOS icon with no path uses the path from the legacy
+    // `macos-custom-icon` if it was set, otherwise the default location.
+    // We resolve this here rather than at parse time so that the order
+    // of `macos-icon` and `macos-custom-icon` doesn't matter.
+    {
+        const legacy = self._macos_icon_legacy;
+        switch (self.@"macos-icon") {
+            .custom => |*path| if (path.* == null) {
+                path.* = legacy.@"macos-custom-icon" orelse
+                    MacAppIcon.default_custom_path;
+            },
+            else => {},
+        }
+    }
+
     // Used for a variety of defaults. See the function docs as well the
     // specific variable use sites for more details.
     const probable_cli = probableCliEnvironment();
@@ -5192,6 +5214,30 @@ fn compatMacOSDockDropBehavior(
     }
 
     return false;
+}
+
+fn compatMacOSIconLegacy(
+    self: *Config,
+    alloc: Allocator,
+    key: []const u8,
+    value: ?[]const u8,
+) cli.args.CompatibilityError!bool {
+    // The removed configuration only applied when `macos-icon` was
+    // `custom`. We store it separately and let finalize merge it so its
+    // order relative to `macos-icon` doesn't matter.
+    cli.args.parseIntoField(
+        MacAppIcon.Legacy,
+        alloc,
+        &self._macos_icon_legacy,
+        key,
+        value,
+    ) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.ValueRequired => error.ValueRequired,
+        else => error.InvalidValue,
+    };
+
+    return true;
 }
 
 fn compatCopyOnSelect(
@@ -9368,11 +9414,7 @@ pub const MacHidden = enum {
 };
 
 /// See macos-icon
-///
-/// Note: future versions of Ghostty can support a custom icon with
-/// path by changing this to a tagged union, which doesn't change our
-/// format at all.
-pub const MacAppIcon = enum {
+pub const MacAppIcon = union(enum) {
     official,
     blueprint,
     chalkboard,
@@ -9382,8 +9424,185 @@ pub const MacAppIcon = enum {
     paper,
     retro,
     xray,
-    custom,
+
+    /// A custom icon with the payload being the path to the icns
+    /// file. It is only null while loading (a bare `custom`).
+    /// Config.finalize replaces a null path with the legacy
+    /// `macos-custom-icon` path if set, otherwise `default_custom_path`.
+    custom: ?[:0]const u8,
+
     @"custom-style",
+
+    pub const Tag = std.meta.Tag(MacAppIcon);
+
+    /// The removed configuration that `custom` used to read, with the
+    /// type it used to have. See Config._macos_icon_legacy.
+    pub const Legacy = struct {
+        @"macos-custom-icon": ?[:0]const u8 = null,
+    };
+
+    /// The path used for a bare `custom` with no path.
+    pub const default_custom_path = "~/.config/ghostty/Ghostty.icns";
+
+    /// ghostty_config_macos_icon_s
+    pub const C = extern struct {
+        /// The name of the active tag, e.g. "official" or "custom".
+        tag: [*:0]const u8,
+
+        /// The path for `custom`, or null if there is no path.
+        path: ?[*:0]const u8 = null,
+    };
+
+    pub fn cval(self: MacAppIcon) C {
+        var result: C = .{ .tag = @tagName(self) };
+        switch (self) {
+            .custom => |path| result.path = if (path) |v| v.ptr else null,
+            else => {},
+        }
+        return result;
+    }
+
+    pub fn parseCLI(
+        self: *MacAppIcon,
+        alloc: Allocator,
+        input_: ?[]const u8,
+    ) !void {
+        const input = std.mem.trim(
+            u8,
+            input_ orelse return error.ValueRequired,
+            cli.args.whitespace,
+        );
+
+        // `custom=<path>`. Only `custom` takes a value.
+        if (std.mem.indexOfScalar(u8, input, '=')) |idx| {
+            const name = std.mem.trim(u8, input[0..idx], cli.args.whitespace);
+            const value = std.mem.trim(u8, input[idx + 1 ..], cli.args.whitespace);
+
+            if (!std.mem.eql(u8, name, "custom")) return error.InvalidValue;
+
+            var path = value;
+            if (path.len >= 2 and
+                path[0] == '"' and
+                path[path.len - 1] == '"')
+            {
+                path = path[1 .. path.len - 1];
+            }
+            if (path.len == 0) return error.ValueRequired;
+
+            self.* = .{ .custom = try alloc.dupeSentinel(u8, path, 0) };
+            return;
+        }
+
+        const tag = std.meta.stringToEnum(Tag, input) orelse
+            return error.InvalidValue;
+        self.* = switch (tag) {
+            .custom => .{ .custom = null },
+            inline else => |t| @unionInit(MacAppIcon, @tagName(t), {}),
+        };
+    }
+
+    pub fn clone(self: MacAppIcon, alloc: Allocator) Allocator.Error!MacAppIcon {
+        return switch (self) {
+            .custom => |path| .{
+                .custom = if (path) |v| try alloc.dupeSentinel(u8, v, 0) else null,
+            },
+            else => self,
+        };
+    }
+
+    pub fn formatEntry(self: MacAppIcon, formatter: anytype) !void {
+        switch (self) {
+            .custom => |path_| if (path_) |path| {
+                var buf: [std.Io.Dir.max_path_bytes + 16]u8 = undefined;
+                const str = std.fmt.bufPrint(
+                    &buf,
+                    "custom={s}",
+                    .{path},
+                ) catch return error.OutOfMemory;
+                try formatter.formatEntry([]const u8, str);
+                return;
+            },
+            else => {},
+        }
+
+        try formatter.formatEntry([]const u8, @tagName(self));
+    }
+
+    test "parse MacAppIcon" {
+        const testing = std.testing;
+        var arena = ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const alloc = arena.allocator();
+
+        var v: MacAppIcon = undefined;
+
+        try v.parseCLI(alloc, "official");
+        try testing.expectEqual(.official, v);
+
+        try v.parseCLI(alloc, "custom-style");
+        try testing.expectEqual(.@"custom-style", v);
+
+        // Bare custom has no path
+        try v.parseCLI(alloc, "custom");
+        try testing.expect(v == .custom);
+        try testing.expect(v.custom == null);
+
+        try v.parseCLI(alloc, "custom=/tmp/icon.icns");
+        try testing.expectEqualStrings("/tmp/icon.icns", v.custom.?);
+
+        // Whitespace and quotes
+        try v.parseCLI(alloc, " custom = \"/tmp/my icon.png\" ");
+        try testing.expectEqualStrings("/tmp/my icon.png", v.custom.?);
+
+        // Paths may contain '='
+        try v.parseCLI(alloc, "custom=/tmp/a=b.png");
+        try testing.expectEqualStrings("/tmp/a=b.png", v.custom.?);
+
+        try testing.expectError(error.ValueRequired, v.parseCLI(alloc, null));
+        try testing.expectError(error.ValueRequired, v.parseCLI(alloc, "custom="));
+        try testing.expectError(error.InvalidValue, v.parseCLI(alloc, "nope"));
+        try testing.expectError(error.InvalidValue, v.parseCLI(alloc, "official=/tmp/a"));
+    }
+
+    test "MacAppIcon cval" {
+        const testing = std.testing;
+
+        {
+            const c_val = (MacAppIcon{ .blueprint = {} }).cval();
+            try testing.expectEqualStrings("blueprint", std.mem.span(c_val.tag));
+            try testing.expect(c_val.path == null);
+        }
+        {
+            const c_val = (MacAppIcon{ .custom = null }).cval();
+            try testing.expectEqualStrings("custom", std.mem.span(c_val.tag));
+            try testing.expect(c_val.path == null);
+        }
+        {
+            const c_val = (MacAppIcon{ .custom = "/tmp/a" }).cval();
+            try testing.expectEqualStrings("custom", std.mem.span(c_val.tag));
+            try testing.expectEqualStrings("/tmp/a", std.mem.span(c_val.path.?));
+        }
+    }
+
+    test "MacAppIcon formatEntry" {
+        const testing = std.testing;
+        var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer buf.deinit();
+
+        var v: MacAppIcon = .{ .custom = "/tmp/a" };
+        try v.formatEntry(formatterpkg.entryFormatter("a", &buf.writer));
+        try testing.expectEqualSlices(u8, "a = custom=/tmp/a\n", buf.written());
+
+        buf.clearRetainingCapacity();
+        v = .{ .custom = null };
+        try v.formatEntry(formatterpkg.entryFormatter("a", &buf.writer));
+        try testing.expectEqualSlices(u8, "a = custom\n", buf.written());
+
+        buf.clearRetainingCapacity();
+        v = .retro;
+        try v.formatEntry(formatterpkg.entryFormatter("a", &buf.writer));
+        try testing.expectEqualSlices(u8, "a = retro\n", buf.written());
+    }
 };
 
 /// See macos-icon-frame
@@ -11510,6 +11729,129 @@ test "compatibility: removed bold-is-bright" {
             cfg.@"bold-color",
         );
     }
+}
+
+test "compatibility: macos-custom-icon migrates into macos-icon" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Old style pair
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-icon=custom",
+            "--macos-custom-icon=/tmp/icon.icns",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expectEqualStrings("/tmp/icon.icns", cfg.@"macos-icon".custom.?);
+    }
+
+    // Old style pair, in the other order
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-custom-icon=/tmp/icon.icns",
+            "--macos-icon=custom",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expectEqualStrings("/tmp/icon.icns", cfg.@"macos-icon".custom.?);
+    }
+
+    // The new syntax wins over the old path, in either order
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-icon=custom=/tmp/new.icns",
+            "--macos-custom-icon=/tmp/old.icns",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expectEqualStrings("/tmp/new.icns", cfg.@"macos-icon".custom.?);
+    }
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-custom-icon=/tmp/old.icns",
+            "--macos-icon=custom=/tmp/new.icns",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expectEqualStrings("/tmp/new.icns", cfg.@"macos-icon".custom.?);
+    }
+
+    // The old path is ignored if the icon isn't custom
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-custom-icon=/tmp/icon.icns",
+            "--macos-icon=blueprint",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expectEqual(.blueprint, cfg.@"macos-icon");
+    }
+
+    // An empty old path resets it to the default
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{
+            "--macos-custom-icon=/tmp/icon.icns",
+            "--macos-custom-icon=",
+            "--macos-icon=custom",
+        } };
+        try cfg.loadIter(alloc, &it);
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        try testing.expectEqualStrings(
+            MacAppIcon.default_custom_path,
+            cfg.@"macos-icon".custom.?,
+        );
+    }
+}
+
+test "compatibility: legacy macos-icon settings propagate allocation failure" {
+    const testing = std.testing;
+    var cfg = try Config.default(testing.allocator);
+    defer cfg.deinit();
+
+    var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, compatMacOSIconLegacy(
+        &cfg,
+        failing.allocator(),
+        "macos-custom-icon",
+        "/tmp/icon.icns",
+    ));
+}
+
+test "macos-icon: custom without a path uses the default path" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var cfg = try Config.default(alloc);
+    defer cfg.deinit();
+    var it: TestIterator = .{ .data = &.{
+        "--macos-icon=custom",
+    } };
+    try cfg.loadIter(alloc, &it);
+    try cfg.finalize();
+    try testing.expect(cfg._diagnostics.empty());
+    try testing.expectEqualStrings(
+        "~/.config/ghostty/Ghostty.icns",
+        cfg.@"macos-icon".custom.?,
+    );
 }
 
 test "compatibility: window new-window" {
