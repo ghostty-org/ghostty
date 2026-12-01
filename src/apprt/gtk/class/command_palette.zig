@@ -319,11 +319,7 @@ pub const CommandPalette = extern struct {
             return;
         }
 
-        // Show the dialog
         priv.dialog.present(window.as(gtk.Widget));
-
-        // Focus on the search bar when opening the dialog
-        _ = priv.search.as(gtk.Widget).grabFocus();
     }
 
     /// Helper function to send a signal containing the action that should be
