@@ -43,6 +43,10 @@ pub const Options = struct {
 /// changes to the keybinds it will print out the default ones configured for
 /// Ghostty
 ///
+/// Keybinds with flags, such as `performable:` or `unconsumed:`, show them.
+/// The formatted output lists them after the actions, and the plain output
+/// uses the same prefixes as the `keybind` configuration.
+///
 /// Flags:
 ///
 ///   * `--default`: will print out all the default keybinds
@@ -99,6 +103,7 @@ const ChordBinding = struct {
     table_name: ?[]const u8 = null,
     triggers: std.SinglyLinkedList,
     actions: []const Binding.Action,
+    flags: Binding.Flags,
 
     // Order keybinds based on various properties
     //    1. Default bindings before table bindings (tables grouped at end)
@@ -284,6 +289,7 @@ fn prettyPrint(alloc: Allocator, keybinds: Config.Keybinds) !u8 {
     const alt_style: vaxis.Style = .{ .fg = .{ .index = 3 } };
     const shift_style: vaxis.Style = .{ .fg = .{ .index = 4 } };
     const table_style: vaxis.Style = .{ .fg = .{ .index = 8 } };
+    const flag_style: vaxis.Style = .{ .fg = .{ .index = 6 }, .italic = true };
 
     // Print the list
     for (bindings) |bind| {
@@ -359,6 +365,26 @@ fn prettyPrint(alloc: Allocator, keybinds: Config.Keybinds) !u8 {
                 action_col = print_result.col;
             }
         }
+
+        // Show any flags after the actions, using their config prefix
+        // names without the trailing colon.
+        const flag_names = [_]struct { bool, []const u8 }{
+            .{ bind.flags.all, "all" },
+            .{ bind.flags.global, "global" },
+            .{ !bind.flags.consumed, "unconsumed" },
+            .{ bind.flags.performable, "performable" },
+        };
+        var flag_col = action_col + 2;
+        for (flag_names) |entry| {
+            const set, const name = entry;
+            if (!set) continue;
+            const flag_result = win.printSegment(
+                .{ .text = name, .style = flag_style },
+                .{ .col_offset = flag_col },
+            );
+            flag_col = flag_result.col + 1;
+        }
+
         try vx.prettyPrint(writer);
     }
     try writer.flush();
@@ -420,6 +446,7 @@ fn iterateBindings(
                 try bindings.append(alloc, .{
                     .triggers = .{ .first = &node.node },
                     .actions = actions,
+                    .flags = leaf.flags,
                 });
             },
             .leaf_chained => |leaf| {
@@ -430,6 +457,7 @@ fn iterateBindings(
                 try bindings.append(alloc, .{
                     .triggers = .{ .first = &node.node },
                     .actions = leaf.actions.items,
+                    .flags = leaf.flags,
                 });
             },
         }
