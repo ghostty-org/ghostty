@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const Config = @import("../config/Config.zig");
+const completion = @import("completion.zig");
 const Action = @import("../cli.zig").ghostty.Action;
 
 /// A bash completions configuration that contains all the available commands
@@ -14,23 +15,27 @@ const Action = @import("../cli.zig").ghostty.Action;
 /// it's part of an on going completion like --<key>=. Working around this requires looking
 /// backward in the command line args to pretend the = is an empty string
 /// see: https://www.gnu.org/software/gnuastro/manual/html_node/Bash-TAB-completion-tutorial.html
-pub const completions = comptimeGenerateBashCompletions();
+///
+/// Values are only completed for options that apply to the target `os`.
+pub fn completions(comptime os: std.Target.Os.Tag) []const u8 {
+    return comptime comptimeGenerateBashCompletions(os);
+}
 
-fn comptimeGenerateBashCompletions() []const u8 {
+fn comptimeGenerateBashCompletions(comptime os: std.Target.Os.Tag) []const u8 {
     comptime {
         @setEvalBranchQuota(50000);
         var counter: std.Io.Writer.Discarding = .init(&.{});
-        try writeBashCompletions(&counter.writer);
+        try writeBashCompletions(&counter.writer, os);
 
         var buf: [counter.count]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&buf);
-        try writeBashCompletions(&writer);
+        try writeBashCompletions(&writer, os);
         const final = buf;
         return final[0..writer.end];
     }
 }
 
-fn writeBashCompletions(writer: *std.Io.Writer) !void {
+fn writeBashCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !void {
     const pad1 = "  ";
     const pad2 = pad1 ++ pad1;
     const pad3 = pad2 ++ pad1;
@@ -135,6 +140,16 @@ fn writeBashCompletions(writer: *std.Io.Writer) !void {
                         try writer.writeAll(f);
                     }
                     try writer.writeAll(compgenSuffix);
+                },
+                .@"union" => if (completion.unionValues(field_type, os).len > 0) {
+                    try writer.writeAll(compgenPrefix);
+                    for (completion.unionValues(field_type, os), 0..) |f, i| {
+                        if (i > 0) try writer.writeAll(" ");
+                        try writer.writeAll(f);
+                    }
+                    try writer.writeAll(compgenSuffix);
+                } else {
+                    try writer.writeAll("return ;;");
                 },
                 .@"struct" => |info| {
                     if (!@hasDecl(field_type, "parseCLI") and info.layout == .@"packed") {
