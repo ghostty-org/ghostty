@@ -1865,10 +1865,28 @@ extension Ghostty {
                 return false
 
             case GHOSTTY_TARGET_SURFACE:
+                let color: TerminalTabColor
+                switch v.color {
+                case GHOSTTY_ACTION_TAB_COLOR_NONE: color = .none
+                case GHOSTTY_ACTION_TAB_COLOR_BLUE: color = .blue
+                case GHOSTTY_ACTION_TAB_COLOR_PURPLE: color = .purple
+                case GHOSTTY_ACTION_TAB_COLOR_PINK: color = .pink
+                case GHOSTTY_ACTION_TAB_COLOR_RED: color = .red
+                case GHOSTTY_ACTION_TAB_COLOR_ORANGE: color = .orange
+                case GHOSTTY_ACTION_TAB_COLOR_YELLOW: color = .yellow
+                case GHOSTTY_ACTION_TAB_COLOR_GREEN: color = .green
+                case GHOSTTY_ACTION_TAB_COLOR_TEAL: color = .teal
+                case GHOSTTY_ACTION_TAB_COLOR_GRAPHITE: color = .graphite
+                case GHOSTTY_ACTION_TAB_COLOR_CUSTOM: color = .custom(red: v.r, green: v.g, blue: v.b)
+                default:
+                    Ghostty.logger.warning("unknown tab color=\(v.color.rawValue, privacy: .public)")
+                    return false
+                }
+
                 guard let surface = target.target.surface else { return false }
                 guard let surfaceView = self.surfaceView(from: surface) else { return false }
                 guard let window = surfaceView.window as? TerminalWindow else { return false }
-                window.tabColor = v.set ? .custom(red: v.r, green: v.g, blue: v.b) : .none
+                window.tabColor = color
                 return true
 
             default:

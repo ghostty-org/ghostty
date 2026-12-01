@@ -9128,12 +9128,15 @@ pub const RepeatableCommand = struct {
         const alloc = arena.allocator();
 
         var list: RepeatableCommand = .{};
-        try list.parseCLI(alloc, "title:Blue Tab,action:colorize_tab:#3b82f6");
-        try list.parseCLI(alloc, "title:No Tab Color,action:colorize_tab:none");
+        try list.parseCLI(alloc, "title:Blue Tab,action:colorize_tab:blue");
+        try list.parseCLI(alloc, "title:Custom Tab,action:colorize_tab:#3b82f6");
 
-        const rgb = list.value.items[0].action.colorize_tab.rgb.?;
+        try testing.expectEqual(
+            inputpkg.Binding.Action{ .colorize_tab = .blue },
+            list.value.items[0].action,
+        );
+        const rgb = list.value.items[1].action.colorize_tab.custom;
         try testing.expect(rgb.eql(.{ .r = 0x3b, .g = 0x82, .b = 0xf6 }));
-        try testing.expect(list.value.items[1].action.colorize_tab.rgb == null);
         try testing.expectError(
             error.InvalidValue,
             list.parseCLI(alloc, "title:Bad,action:colorize_tab:notacolor"),

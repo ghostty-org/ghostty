@@ -642,11 +642,29 @@ pub const WindowTheme = enum(c_int) {
 
 /// Sync with: ghostty_action_colorize_tab_s
 pub const ColorizeTab = extern struct {
-    /// False clears the tab color; r, g and b are then unused.
-    set: bool,
+    color: Color,
+    /// Only used when color is `custom`.
     r: u8,
     g: u8,
     b: u8,
+
+    pub const Color = enum(c_int) {
+        none,
+        blue,
+        purple,
+        pink,
+        red,
+        orange,
+        yellow,
+        green,
+        teal,
+        graphite,
+        custom,
+
+        test "ghostty.h ColorizeTab.Color" {
+            try lib.checkGhosttyHEnum(Color, "GHOSTTY_ACTION_TAB_COLOR_");
+        }
+    };
 };
 
 /// The inspector mode to toggle to if we're toggling the inspector.
