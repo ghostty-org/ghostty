@@ -411,6 +411,8 @@ typedef struct {
   uint32_t keycode;
   const char* GHOSTTY_NULLABLE text;
   uint32_t unshifted_codepoint;
+  // The layout codepoint with only Shift applied, or 0 if unavailable.
+  uint32_t shifted_codepoint;
   bool composing;
 } ghostty_input_key_s;
 

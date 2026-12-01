@@ -157,6 +157,7 @@ extension Ghostty.Input {
         let mods: Mods
         let consumedMods: Mods
         let unshiftedCodepoint: UInt32
+        let shiftedCodepoint: UInt32
 
         init(
             key: Key,
@@ -165,7 +166,8 @@ extension Ghostty.Input {
             composing: Bool = false,
             mods: Mods = [],
             consumedMods: Mods = [],
-            unshiftedCodepoint: UInt32 = 0
+            unshiftedCodepoint: UInt32 = 0,
+            shiftedCodepoint: UInt32 = 0
         ) {
             self.key = key
             self.action = action
@@ -174,6 +176,7 @@ extension Ghostty.Input {
             self.mods = mods
             self.consumedMods = consumedMods
             self.unshiftedCodepoint = unshiftedCodepoint
+            self.shiftedCodepoint = shiftedCodepoint
         }
 
         init?(cValue: ghostty_input_key_s) {
@@ -205,6 +208,7 @@ extension Ghostty.Input {
 
             // Set unshifted codepoint
             self.unshiftedCodepoint = cValue.unshifted_codepoint
+            self.shiftedCodepoint = cValue.shifted_codepoint
         }
 
         /// Executes a closure with a temporary C representation of this KeyEvent.
@@ -225,6 +229,7 @@ extension Ghostty.Input {
             keyEvent.mods = mods.cMods
             keyEvent.consumed_mods = consumedMods.cMods
             keyEvent.unshifted_codepoint = unshiftedCodepoint
+            keyEvent.shifted_codepoint = shiftedCodepoint
 
             // Handle text with proper memory management
             if let text = text {
@@ -288,6 +293,20 @@ extension Ghostty.Input.KeyEvent {
             .flatMap { String($0).keyEventText }?
             .unicodeScalars.first?.value ?? 0
 
+        // Kitty's shifted key is the single Unicode scalar produced by Shift alone.
+        // Use 0 when the layout has no such value.
+        let shiftedCodepoint: UInt32
+        if mods.contains(.shift),
+           let keyCode,
+           let character = KeyboardLayout.character(for: keyCode, modifiers: .shift),
+           let shiftedText = String(character).keyEventText,
+           shiftedText.unicodeScalars.count == 1,
+           let scalar = shiftedText.unicodeScalars.first {
+            shiftedCodepoint = scalar.value
+        } else {
+            shiftedCodepoint = 0
+        }
+
         self.init(
             key: key,
             action: action,
@@ -295,7 +314,8 @@ extension Ghostty.Input.KeyEvent {
             mods: mods,
             // Same as `NSEvent.ghosttyKeyEvent`
             consumedMods: translationMods.subtracting([.ctrl, .super]),
-            unshiftedCodepoint: unshiftedCodepoint
+            unshiftedCodepoint: unshiftedCodepoint,
+            shiftedCodepoint: shiftedCodepoint
         )
     }
 }
