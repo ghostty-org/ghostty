@@ -33,7 +33,7 @@ pub const Options = struct {
     /// there is a "normal" config setting on the cli.
     _diagnostics: diagnostics.DiagnosticList = .{},
 
-    pub const ParseManuallyHookError = error{InvalidValue} || error{InvalidCharacter} || error{Overflow} ||
+    pub const ParseManuallyHookError = error{ InvalidValue, ActionHelpRequested } || error{InvalidCharacter} || error{Overflow} ||
         homedir.ExpandError ||
         std.Io.Dir.RealPathFileAllocError ||
         Allocator.Error;
@@ -62,9 +62,16 @@ pub const Options = struct {
         return false;
     }
 
-    pub const CheckArgError = error{InvalidValue} || error{Unexpected} || std.fmt.ParseIntError || homedir.ExpandError || std.Io.Dir.RealPathFileError || Allocator.Error;
+    pub const CheckArgError = error{ InvalidValue, ActionHelpRequested } || error{Unexpected} || std.fmt.ParseIntError || homedir.ExpandError || std.Io.Dir.RealPathFileError || Allocator.Error;
 
     fn checkArg(self: *Options, alloc: Allocator, arg: []const u8) CheckArgError!?[:0]const u8 {
+        // The generic parser only checks for help after this hook has run, and
+        // this hook consumes every argument, so check for it here. This is
+        // never reached for arguments after `-e`, which belong to the command.
+        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+            return Action.help_error;
+        }
+
         if (std.mem.cutPrefix(u8, arg, "--surface-id=")) |rest| {
             self.@"surface-id" = try std.fmt.parseUnsigned(u64, std.mem.trim(u8, rest, &std.ascii.whitespace), 0);
             return null;
@@ -273,4 +280,35 @@ fn runArgs(
     // If we get here, the platform is not supported.
     try stderr.print("+new-tab is not supported on this platform.\n", .{});
     return 1;
+}
+
+fn parseTestArgs(opts: *Options, line: []const u8) !void {
+    const testing = std.testing;
+    var iter = try std.process.Args.IteratorGeneral(.{}).init(testing.allocator, line);
+    defer iter.deinit();
+    try args.parse(Options, testing.allocator, opts, &iter);
+}
+
+test "new-tab: --help and -h request help" {
+    const testing = std.testing;
+    inline for (.{ "--help", "-h", "--title=foo --help", "--class=com.example.foo -h" }) |line| {
+        var opts: Options = .{ ._io = testing.io };
+        defer opts.deinit();
+        try testing.expectError(
+            error.ActionHelpRequested,
+            parseTestArgs(&opts, line),
+        );
+    }
+}
+
+test "new-tab: --help after -e is part of the command" {
+    const testing = std.testing;
+    var opts: Options = .{ ._io = testing.io };
+    defer opts.deinit();
+    try parseTestArgs(&opts, "--title=foo -e vim --help");
+    try testing.expectEqual(@as(usize, 4), opts._arguments.items.len);
+    try testing.expectEqualStrings("--title=foo", opts._arguments.items[0]);
+    try testing.expectEqualStrings("-e", opts._arguments.items[1]);
+    try testing.expectEqualStrings("vim", opts._arguments.items[2]);
+    try testing.expectEqualStrings("--help", opts._arguments.items[3]);
 }
