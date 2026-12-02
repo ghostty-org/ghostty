@@ -2824,7 +2824,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             if (preedit) |preedit_v| preedit: {
                 const range = preedit_range orelse break :preedit;
                 var x = range.x[0];
-                var cp_count: i32 = 0;
+                var cp_count: i32 = @intCast(range.cp_offset);
                 var cursor_x = x;
                 var cursor_wide = false;
                 for (preedit_v.codepoints[range.cp_offset..]) |cp| {
