@@ -2717,7 +2717,10 @@ pub fn preeditCallback(self: *Surface, preedit_: ?[]const u8, cursor_pos: i32) !
         // I've never seen a preedit text with a zero-width character. In
         // theory its possible but we can't really handle it right now.
         // Let's just ignore it.
-        if (width <= 0) continue;
+        if (width <= 0) {
+            cursor_pos -= 1;
+            continue;
+        }
 
         try codepoints.append(
             self.alloc,
