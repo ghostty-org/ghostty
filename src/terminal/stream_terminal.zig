@@ -226,8 +226,10 @@ pub const Handler = struct {
         size: ?*const fn (*Handler) ?size_report.Size,
 
         /// Called when the terminal title changes via escape sequences
-        /// (e.g. OSC 0/2). The new title can be queried via
-        /// handler.terminal.getTitle().
+        /// (e.g. OSC 0/2), including when XTWINOPS restores a saved
+        /// title (CSI 23 t). The new title can be queried via
+        /// handler.terminal.getTitle(), which is null if the restored
+        /// title was no title.
         title_changed: ?*const fn (*Handler) void,
 
         /// Called when the terminal pwd changes via escape sequences
@@ -844,10 +846,8 @@ pub const Handler = struct {
             .dcs_put => try self.dcsPut(value),
             .dcs_unhook => try self.dcsUnhook(),
 
-            // Have no terminal-modifying effect
-            .title_push,
-            .title_pop,
-            => {},
+            .title_push => self.terminal.pushTitle(value),
+            .title_pop => try self.titlePop(value),
         }
     }
 
@@ -1965,6 +1965,12 @@ pub const Handler = struct {
 
         try self.terminal.setTitle(title);
 
+        const func = self.effects.title_changed orelse return;
+        func(self);
+    }
+
+    fn titlePop(self: *Handler, slot: u16) !void {
+        if (!try self.terminal.popTitle(slot)) return;
         const func = self.effects.title_changed orelse return;
         func(self);
     }
@@ -5785,6 +5791,69 @@ test "window_title effect is called" {
     s.nextSlice("\x1b]2;Hello World\x1b\\");
     try testing.expectEqualStrings("Hello World", t.getTitle().?);
     try testing.expectEqual(@as(usize, 1), S.title_changed_count);
+}
+
+test "title pop calls title_changed only when it restores a title" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var title_changed_count: usize = 0;
+        fn titleChanged(_: *Handler) void {
+            title_changed_count += 1;
+        }
+    };
+    S.title_changed_count = 0;
+
+    var handler: Handler = .init(&t);
+    handler.effects.title_changed = &S.titleChanged;
+
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // Popping an empty stack does nothing.
+    s.nextSlice("\x1b[23;0t");
+    try testing.expectEqual(@as(usize, 0), S.title_changed_count);
+
+    s.nextSlice("\x1b]2;saved\x1b\\");
+    s.nextSlice("\x1b[22;2t");
+    s.nextSlice("\x1b]2;changed\x1b\\");
+    try testing.expectEqual(@as(usize, 2), S.title_changed_count);
+
+    s.nextSlice("\x1b[23;2t");
+    try testing.expectEqualStrings("saved", t.getTitle().?);
+    try testing.expectEqual(@as(usize, 3), S.title_changed_count);
+
+    s.nextSlice("\x1b[23;2t");
+    try testing.expectEqual(@as(usize, 3), S.title_changed_count);
+}
+
+test "title pop restores no title when pushed without one" {
+    // A program pushes the title while none is set, sets its own, and
+    // pops when it exits. The terminal is untitled again.
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var title_changed_count: usize = 0;
+        fn titleChanged(_: *Handler) void {
+            title_changed_count += 1;
+        }
+    };
+    S.title_changed_count = 0;
+
+    var handler: Handler = .init(&t);
+    handler.effects.title_changed = &S.titleChanged;
+
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    s.nextSlice("\x1b[22;2t\x1b]2;program\x1b\\");
+    try testing.expectEqualStrings("program", t.getTitle().?);
+
+    s.nextSlice("\x1b[23;2t");
+    try testing.expectEqual(@as(?[:0]const u8, null), t.getTitle());
+    try testing.expectEqual(@as(usize, 2), S.title_changed_count);
 }
 
 test "window_title effect not called without callback" {

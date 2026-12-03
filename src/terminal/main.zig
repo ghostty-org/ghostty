@@ -52,6 +52,7 @@ pub const Point = point.Point;
 pub const RenderState = render.RenderState;
 pub const Screen = @import("Screen.zig");
 pub const ScreenSet = @import("ScreenSet.zig");
+pub const TitleStack = @import("TitleStack.zig");
 pub const Scrollbar = PageList.Scrollbar;
 pub const Selection = @import("Selection.zig");
 pub const SelectionGesture = @import("SelectionGesture.zig");
