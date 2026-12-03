@@ -4882,7 +4882,8 @@ pub const IncreaseCapacityError = error{
 /// Adjustment can be null if you want to recreate, reclone the page
 /// with the same capacity. This is a special case used for rehashing since
 /// the logic is otherwise the same. In this case, OutOfMemory is the
-/// only possible error.
+/// only likely error; OutOfSpace is possible only if the clone needs
+/// more grapheme or string memory than the page can grow to (see below).
 pub fn increaseCapacity(
     self: *PageList,
     node: *List.Node,
@@ -4891,9 +4892,88 @@ pub fn increaseCapacity(
     defer self.assertIntegrity();
     const page: *Page = node.page();
 
-    // Apply our adjustment
     var cap = page.capacity;
-    if (adjustment) |v| switch (v) {
+    if (adjustment) |v| cap = try grownCapacity(page, cap, v);
+
+    // Create our new page and clone the old page into it.
+    const new_node = while (true) {
+        log.debug("adjusting page capacity={}", .{cap});
+
+        const new_node = try self.createPage(.{ .cap = cap });
+        const new_page: *Page = new_node.page();
+        assert(new_page.capacity.rows >= page.capacity.rows);
+        assert(new_page.capacity.cols >= page.capacity.cols);
+        new_page.size.rows = page.size.rows;
+        new_page.size.cols = page.size.cols;
+        new_page.cloneFrom(
+            page,
+            0,
+            page.size.rows,
+        ) catch |err| {
+            self.destroyNode(new_node);
+
+            // Every dimension is at least as large as the source page's,
+            // but that is not always enough. Graphemes and hyperlink
+            // strings live in bitmap allocators, where an allocation
+            // can't span two bitmap words. cloneFrom allocates them in
+            // row order, which can pack worse than the order the source
+            // page allocated them in, so a clone can run out of room the
+            // source page didn't. Grow the dimension that ran out and
+            // try again.
+            //
+            // The new page is empty, so its sets never need a rehash.
+            // If they do, we're in no man's land and can't safely
+            // recover.
+            const dim = IncreaseCapacity.forCloneError(err) orelse {
+                log.err("increaseCapacity clone failed err={}", .{err});
+                @panic("unexpected clone failure");
+            };
+            log.debug(
+                "increaseCapacity clone failed, growing err={} dim={}",
+                .{ err, dim },
+            );
+            cap = try grownCapacity(page, cap, dim);
+            continue;
+        };
+
+        break new_node;
+    };
+    const new_page: *Page = new_node.page();
+
+    // Preserve page-level dirty flag (cloneFrom only copies row data)
+    new_page.dirty = page.dirty;
+
+    // Must not fail after this because the operations we do after this
+    // can't be recovered.
+    errdefer comptime unreachable;
+
+    // Fix up all our tracked pins to point to the new page.
+    const pin_keys = self.tracked_pins.keys();
+    for (pin_keys) |p| {
+        if (p.node != node) continue;
+        p.node = new_node;
+    }
+
+    // Insert this page and destroy the old page
+    self.pages.insertBefore(node, new_node);
+    self.pages.remove(node);
+    self.destroyNode(node);
+    self.page_compression.markActivity();
+
+    new_page.assertIntegrity();
+    return new_node;
+}
+
+/// Returns `cap` grown in the `adjustment` dimension, for a page with
+/// the content of `page`. Returns OutOfSpace if the dimension can't
+/// grow any further.
+fn grownCapacity(
+    page: *const Page,
+    cap_in: Capacity,
+    adjustment: IncreaseCapacity,
+) error{OutOfSpace}!Capacity {
+    var cap = cap_in;
+    switch (adjustment) {
         inline else => |tag| {
             const field_name = @tagName(tag);
             const Int = @FieldType(Capacity, field_name);
@@ -5037,53 +5117,9 @@ pub fn increaseCapacity(
                 cap = proj_cap;
             }
         },
-    };
-
-    log.debug("adjusting page capacity={}", .{cap});
-
-    // Create our new page and clone the old page into it.
-    const new_node = try self.createPage(.{ .cap = cap });
-    errdefer self.destroyNode(new_node);
-    const new_page: *Page = new_node.page();
-    assert(new_page.capacity.rows >= page.capacity.rows);
-    assert(new_page.capacity.cols >= page.capacity.cols);
-    new_page.size.rows = page.size.rows;
-    new_page.size.cols = page.size.cols;
-    new_page.cloneFrom(
-        page,
-        0,
-        page.size.rows,
-    ) catch |err| {
-        // cloneFrom only errors if there isn't capacity for the data
-        // from the source page but we're only increasing capacity so
-        // this should never be possible. If it happens, we should crash
-        // because we're in no man's land and can't safely recover.
-        log.err("increaseCapacity clone failed err={}", .{err});
-        @panic("unexpected clone failure");
-    };
-
-    // Preserve page-level dirty flag (cloneFrom only copies row data)
-    new_page.dirty = page.dirty;
-
-    // Must not fail after this because the operations we do after this
-    // can't be recovered.
-    errdefer comptime unreachable;
-
-    // Fix up all our tracked pins to point to the new page.
-    const pin_keys = self.tracked_pins.keys();
-    for (pin_keys) |p| {
-        if (p.node != node) continue;
-        p.node = new_node;
     }
 
-    // Insert this page and destroy the old page
-    self.pages.insertBefore(node, new_node);
-    self.pages.remove(node);
-    self.destroyNode(node);
-    self.page_compression.markActivity();
-
-    new_page.assertIntegrity();
-    return new_node;
+    return cap;
 }
 
 /// Returns `cap` with more rows, enough to fill the memory a pooled page
@@ -22677,4 +22713,55 @@ test "PageList grow shrinks a mostly unused capacity to its headroom" {
         next.styles < 16 * standard.styles);
     try testing.expect(next.string_bytes > standard.string_bytes and
         next.string_bytes < 16 * standard.string_bytes);
+}
+
+test "PageList increaseCapacity when graphemes pack worse in row order" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 10, .rows = 2, .max_size = 0 });
+    defer s.deinit();
+
+    // Room for 128 grapheme chunks: two 64-chunk bitmap words.
+    while (s.pages.first.?.capacity().grapheme_bytes < 2048) {
+        _ = try s.increaseCapacity(s.pages.first.?, .grapheme_bytes);
+    }
+    try testing.expectEqual(2048, s.pages.first.?.capacity().grapheme_bytes);
+
+    // Chunks per cell, left to right: 13 16 13 16 13 16 13 16 12.
+    // That is 128 chunks. An allocation cannot span two bitmap words.
+    const cps: [64]u21 = @splat(0x301);
+    const lens = [9]usize{ 52, 64, 52, 64, 52, 64, 52, 64, 48 };
+
+    // Set the four 16-chunk cells first, so they fill the first word,
+    // and the rest fill the second. Everything fits.
+    const order = [9]usize{ 1, 3, 5, 7, 0, 2, 4, 6, 8 };
+    const page = s.pages.first.?.page();
+    for (order) |x| {
+        const rac = page.getRowAndCell(x, 0);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'a' } },
+        };
+        try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
+    }
+
+    // Growing another dimension clones the cells left to right. Each
+    // word then ends with 6 free chunks and the last cell needs 12, so
+    // the clone also has to grow the grapheme memory.
+    const old_styles = s.pages.first.?.capacity().styles;
+    const node = try s.increaseCapacity(s.pages.first.?, .styles);
+    try testing.expect(node.capacity().styles > old_styles);
+    try testing.expect(node.capacity().grapheme_bytes > 2048);
+
+    // Every cell kept its graphemes.
+    const new_page = node.page();
+    for (lens, 0..) |len, x| {
+        const rac = new_page.getRowAndCell(x, 0);
+        try testing.expectEqualSlices(
+            u21,
+            cps[0..len],
+            new_page.lookupGrapheme(rac.cell).?,
+        );
+    }
 }
