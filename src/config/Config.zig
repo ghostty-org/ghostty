@@ -2329,7 +2329,7 @@ keybind: Keybinds = .{},
 /// falls back to the only available neighbor. Closing a tab that is not
 /// currently focused never changes which tab is focused.
 ///
-/// Available since: 1.4.0
+/// Available since: 1.5.0
 @"window-close-tab-focus": WindowCloseTabFocus = .right,
 
 /// Whether to show the tab bar.
