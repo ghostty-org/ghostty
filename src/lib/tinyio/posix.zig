@@ -259,9 +259,15 @@ pub fn fileReadStreaming(
     }
 }
 
-pub fn fileSeekBy(_: ?*anyopaque, file: File, offset: i64) File.SeekError!void {
+fn fileSeek(fd: posix.fd_t, offset: i64, comptime whence: anytype) File.SeekError!void {
     while (true) {
-        const rc = lseek_sym(file.handle, offset, posix.SEEK.CUR);
+        const rc = if (builtin.target.os.tag == .linux and !builtin.link_libc and @sizeOf(posix.system.syscall_arg_t) == 4) blk: {
+            // 32-bit Linux kernels do not have a 64-bit `lseek` syscall;
+            // use `_llseek` like `std.Io.Threaded`.
+            var result: i64 = undefined;
+            break :blk posix.system.llseek(fd, offset, &result, whence);
+        } else lseek_sym(fd, offset, whence);
+
         switch (posix.errno(rc)) {
             .SUCCESS => return,
             .INTR => continue,
@@ -274,19 +280,12 @@ pub fn fileSeekBy(_: ?*anyopaque, file: File, offset: i64) File.SeekError!void {
     }
 }
 
+pub fn fileSeekBy(_: ?*anyopaque, file: File, offset: i64) File.SeekError!void {
+    return fileSeek(file.handle, offset, posix.SEEK.CUR);
+}
+
 pub fn fileSeekTo(_: ?*anyopaque, file: File, offset: u64) File.SeekError!void {
-    while (true) {
-        const rc = lseek_sym(file.handle, @bitCast(offset), posix.SEEK.SET);
-        switch (posix.errno(rc)) {
-            .SUCCESS => return,
-            .INTR => continue,
-            .INVAL => return error.Unseekable,
-            .OVERFLOW => return error.Unseekable,
-            .SPIPE => return error.Unseekable,
-            .NXIO => return error.Unseekable,
-            else => |err| return posix.unexpectedErrno(err),
-        }
-    }
+    return fileSeek(file.handle, @bitCast(offset), posix.SEEK.SET);
 }
 
 pub fn fileRealPath(
