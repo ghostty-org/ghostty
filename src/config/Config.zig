@@ -2530,7 +2530,8 @@ keybind: Keybinds = .{},
 /// * `none` - Do not copy selected text automatically.
 ///
 /// * `primary` - Copy to the selection clipboard only. On Linux this is the
-///   primary selection that middle-click pastes. On macOS this is a separate
+///   primary selection that middle-click pastes (see `middle-click-action`
+///   for when middle-click doesn't paste it). On macOS this is a separate
 ///   pasteboard private to Ghostty that the `paste_from_selection` action
 ///   (Paste Selection in the Edit menu) reads, so selecting text does not
 ///   replace the contents of the system clipboard. (Available since: 1.4.0)
@@ -2571,6 +2572,16 @@ keybind: Keybinds = .{},
 ///      Does nothing on macOS.
 ///   * `clipboard-paste` - Paste from the system clipboard.
 ///   * `ignore` - Do nothing, ignore the middle click.
+///
+/// On Linux and FreeBSD, `primary-paste` also follows the desktop's
+/// `gtk-enable-primary-paste` setting: when it is off, middle click doesn't
+/// paste, though it is still reported to programs that ask for mouse events.
+/// GNOME 50 turned this setting off by default, and GTK reads it on every
+/// desktop, not only GNOME. To turn it back on, run:
+///
+///     gsettings set org.gnome.desktop.interface gtk-enable-primary-paste true
+///
+/// and restart Ghostty. The other actions don't depend on that setting.
 ///
 /// The default value is `primary-paste`.
 @"middle-click-action": MiddleClickAction = .@"primary-paste",
