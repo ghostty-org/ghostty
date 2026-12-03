@@ -286,7 +286,7 @@ msgstr "निर्यात"
 
 #: src/apprt/gtk/class/application.zig:2783
 msgid "Editing configuration file"
-msgstr "विन्यास सञ्चिका का संपादन"
+msgstr "विन्यास सञ्चिका का सम्पादन"
 
 #: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:198
 msgid ""
@@ -592,8 +592,8 @@ msgstr "एक पृष्ठ नीचे जाएँ।"
 #: src/input/command.zig:286
 msgid "Copy Screen to Temporary File and Copy Path"
 msgstr ""
-"पटल की सामग्री की अस्थायी सञ्चिका में प्रति बनाएँ और पथ की क्लिपबोर्ड पर "
-"प्रति बनाएँ"
+"अस्थायी सञ्चिका में पटल की प्रतिलिपि बनाएँ और पथ की क्लिपबोर्ड पर प्रतिलिपि "
+"बनाएँ"
 
 #: src/input/command.zig:287
 msgid ""
@@ -605,7 +605,7 @@ msgstr ""
 
 #: src/input/command.zig:291
 msgid "Copy Screen to Temporary File and Paste Path"
-msgstr "पटल की सामग्री की अस्थायी सञ्चिका में प्रति बनाएँ और सञ्चिका का पथ चिपकाएँ"
+msgstr "अस्थायी सञ्चिका में पटल की प्रतिलिपि बनाएँ और सञ्चिका का पथ चिपकाएँ"
 
 #: src/input/command.zig:292
 msgid ""
@@ -614,7 +614,7 @@ msgstr "पटल की सामग्री की अस्थायी स�
 
 #: src/input/command.zig:296
 msgid "Copy Screen to Temporary File and Open"
-msgstr "पटल की सामग्री की अस्थायी सञ्चिका में प्रति बनाएँ और सञ्चिका खोलें"
+msgstr "अस्थायी सञ्चिका में पटल की प्रतिलिपि बनाएँ और सञ्चिका खोलें"
 
 #: src/input/command.zig:297
 msgid "Copy the screen contents to a temporary file and open it."
@@ -623,8 +623,8 @@ msgstr "पटल की सामग्री की अस्थायी स�
 #: src/input/command.zig:305
 msgid "Copy Screen as HTML to Temporary File and Copy Path"
 msgstr ""
-"पटल की सामग्री की HTML के रूप में अस्थायी सञ्चिका में प्रति बनाएँ और पथ की "
-"क्लिपबोर्ड पर प्रति बनाएँ"
+"अस्थायी सञ्चिका में पटल की HTML के रूप में प्रतिलिपि बनाएँ और पथ की "
+"क्लिपबोर्ड पर प्रतिलिपि बनाएँ"
 
 #: src/input/command.zig:306
 msgid ""
@@ -637,8 +637,8 @@ msgstr ""
 #: src/input/command.zig:313
 msgid "Copy Screen as HTML to Temporary File and Paste Path"
 msgstr ""
-"पटल की सामग्री की HTML के रूप में अस्थायी सञ्चिका में प्रति बनाएँ और सञ्चिका "
-"का पथ चिपकाएँ"
+"अस्थायी सञ्चिका में पटल की HTML के रूप में प्रतिलिपि बनाएँ और सञ्चिका का पथ "
+"चिपकाएँ"
 
 #: src/input/command.zig:314
 msgid ""
@@ -650,9 +650,7 @@ msgstr ""
 
 #: src/input/command.zig:321
 msgid "Copy Screen as HTML to Temporary File and Open"
-msgstr ""
-"पटल की सामग्री की HTML के रूप में अस्थायी सञ्चिका में प्रति बनाएँ और सञ्चिका "
-"खोलें"
+msgstr "अस्थायी सञ्चिका में पटल की HTML के रूप में प्रतिलिपि बनाएँ और सञ्चिका खोलें"
 
 #: src/input/command.zig:322
 msgid "Copy the screen contents as HTML to a temporary file and open it."
@@ -663,8 +661,8 @@ msgstr ""
 #: src/input/command.zig:330
 msgid "Copy Screen as ANSI Sequences to Temporary File and Copy Path"
 msgstr ""
-"पटल की सामग्री की ANSI अनुक्रमों के रूप में अस्थायी सञ्चिका में प्रति बनाएँ "
-"और पथ की क्लिपबोर्ड पर प्रति बनाएँ"
+"अस्थायी सञ्चिका में पटल की ANSI अनुक्रमों के रूप में प्रतिलिपि बनाएँ और पथ "
+"की क्लिपबोर्ड पर प्रतिलिपि बनाएँ"
 
 #: src/input/command.zig:331
 msgid ""
@@ -677,8 +675,8 @@ msgstr ""
 #: src/input/command.zig:338
 msgid "Copy Screen as ANSI Sequences to Temporary File and Paste Path"
 msgstr ""
-"पटल की सामग्री की ANSI अनुक्रमों के रूप में अस्थायी सञ्चिका में प्रति बनाएँ "
-"और सञ्चिका का पथ चिपकाएँ"
+"अस्थायी सञ्चिका में पटल की ANSI अनुक्रमों के रूप में प्रतिलिपि बनाएँ और "
+"सञ्चिका का पथ चिपकाएँ"
 
 #: src/input/command.zig:339
 msgid ""
@@ -691,8 +689,8 @@ msgstr ""
 #: src/input/command.zig:346
 msgid "Copy Screen as ANSI Sequences to Temporary File and Open"
 msgstr ""
-"पटल की सामग्री की ANSI अनुक्रमों के रूप में अस्थायी सञ्चिका में प्रति बनाएँ "
-"और सञ्चिका खोलें"
+"अस्थायी सञ्चिका में पटल की ANSI अनुक्रमों के रूप में प्रतिलिपि बनाएँ और "
+"सञ्चिका खोलें"
 
 #: src/input/command.zig:347
 msgid ""
