@@ -3589,7 +3589,23 @@ pub fn promptClickMove(
 /// location, this will return zero.
 ///
 /// This currently only supports moving a single line.
-fn promptClickLine(self: *Screen, click_pin: Pin) PromptClickMove {
+fn promptClickLine(self: *Screen, click_cell_pin: Pin) PromptClickMove {
+    // A click on the right half of a wide character, or on the spacer
+    // that ends a row when a wide character wraps to the next one,
+    // targets that wide character.
+    const click_pin: Pin = click: {
+        var p = click_cell_pin;
+        switch (p.rowAndCell().cell.wide) {
+            .narrow, .wide => {},
+            .spacer_tail => p.x -= 1,
+            .spacer_head => if (p.down(1)) |next| {
+                p = next;
+                p.x = 0;
+            },
+        }
+        break :click p;
+    };
+
     // If our click pin is our cursor pin, no movement is needed.
     // Do this early so we can assume later that they are different.
     const cursor_pin = self.cursor.page_pin.*;
@@ -3643,7 +3659,7 @@ fn promptClickLine(self: *Screen, click_pin: Pin) PromptClickMove {
                 // Ignore non-input cells, but allow breaks. We assume
                 // the shell will translate arrow keys to only input
                 // areas.
-                if (cell.semantic_content != .input) continue;
+                if (!isPromptClickMoveCell(cell)) continue;
 
                 // Increment our input count
                 count += 1;
@@ -3701,7 +3717,7 @@ fn promptClickLine(self: *Screen, click_pin: Pin) PromptClickMove {
             const cell = cells[x];
 
             // Ignore non-input cells.
-            if (cell.semantic_content != .input) continue;
+            if (!isPromptClickMoveCell(cell)) continue;
 
             // Increment our input count
             count += 1;
@@ -3718,6 +3734,19 @@ fn promptClickLine(self: *Screen, click_pin: Pin) PromptClickMove {
     }
 
     return .{ .left = count, .right = 0 };
+}
+
+/// True if one arrow key moves the shell's cursor over this cell: an
+/// input cell that isn't the right half of a wide character or the
+/// spacer that ends a row when a wide character wraps to the next one.
+/// A wide character takes one arrow key, which the cell of its left
+/// half accounts for.
+fn isPromptClickMoveCell(cell: Cell) bool {
+    if (cell.semantic_content != .input) return false;
+    return switch (cell.wide) {
+        .narrow, .wide => true,
+        .spacer_tail, .spacer_head => false,
+    };
 }
 
 /// Dump the screen to a string. The writer given should be buffered;
@@ -3896,6 +3925,10 @@ pub fn testWriteString(self: *Screen, text: []const u8) !void {
                     self.cursorHorizontalAbsolute(0);
                     self.cursor.page_row.wrap_continuation = true;
                     self.cursor.page_row.blank = false;
+                    switch (self.cursor.semantic_content) {
+                        .output => {},
+                        .input, .prompt => self.cursor.page_row.semantic_prompt = .prompt_continuation,
+                    }
                 }
 
                 // Write our wide char
@@ -12414,6 +12447,109 @@ test "Screen: promptClickMove line left basic" {
 
     try testing.expectEqual(@as(usize, 4), result.left);
     try testing.expectEqual(@as(usize, 0), result.right);
+}
+
+test "Screen: promptClickMove line left over wide character" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 20, .rows = 5, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    s.semantic_prompt.click = .{ .cl = .line };
+
+    // "> a漢b" with the wide character in columns 3 and 4.
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("a\u{6F22}b");
+    try testing.expectEqual(6, s.cursor.x);
+
+    // Click on 'a': one left arrow each for 'b', the wide character and 'a'.
+    {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = 2, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(3, result.left);
+        try testing.expectEqual(0, result.right);
+    }
+
+    // Clicking either half of the wide character moves onto it.
+    for ([_]u16{ 3, 4 }) |x| {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = x, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(2, result.left);
+        try testing.expectEqual(0, result.right);
+    }
+}
+
+test "Screen: promptClickMove line right over wide character" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 20, .rows = 5, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    s.semantic_prompt.click = .{ .cl = .line };
+
+    // "> a漢b" with the wide character in columns 3 and 4.
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("a\u{6F22}b");
+
+    // Cursor on 'a'. Clicking 'b' takes one right arrow over 'a' and
+    // one over the wide character.
+    s.cursorAbsolute(2, 0);
+    {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = 5, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(0, result.left);
+        try testing.expectEqual(2, result.right);
+    }
+
+    // Clicking either half of the wide character moves onto it.
+    for ([_]u16{ 3, 4 }) |x| {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = x, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(0, result.left);
+        try testing.expectEqual(1, result.right);
+    }
+}
+
+test "Screen: promptClickMove line over wide character wrapped by a spacer" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 6, .rows = 5, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    s.semantic_prompt.click = .{ .cl = .line };
+
+    // "> abc" fills columns 0 to 4. The wide character doesn't fit in
+    // column 5, which gets a spacer, and wraps to the next row.
+    s.cursorSetSemanticContent(.{ .prompt = .initial });
+    try s.testWriteString("> ");
+    s.cursorSetSemanticContent(.{ .input = .clear_explicit });
+    try s.testWriteString("abc\u{6F22}d");
+    try testing.expectEqual(1, s.cursor.y);
+    try testing.expectEqual(3, s.cursor.x);
+
+    // Click on 'a' from the end: 'd', the wide character, 'c', 'b', 'a'.
+    {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = 2, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(5, result.left);
+        try testing.expectEqual(0, result.right);
+    }
+
+    // Clicking the spacer targets the wide character after it.
+    s.cursorAbsolute(2, 0);
+    {
+        const click_pin = s.pages.pin(.{ .active = .{ .x = 5, .y = 0 } }).?;
+        const result = s.promptClickMove(click_pin);
+        try testing.expectEqual(0, result.left);
+        try testing.expectEqual(3, result.right);
+    }
 }
 
 test "Screen: promptClickMove line left skips non-input cells" {
