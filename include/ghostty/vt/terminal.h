@@ -1878,8 +1878,10 @@ typedef bool (*GhosttyTerminalSizeFn)(GhosttyTerminal terminal,
  * Callback function type for title_changed.
  *
  * Called when the terminal title changes via escape sequences
- * (e.g. OSC 0 or OSC 2). Use ghostty_terminal_get() with
+ * (e.g. OSC 0 or OSC 2), including when XTWINOPS restores a saved title
+ * (`CSI 23 t`). Use ghostty_terminal_get() with
  * GHOSTTY_TERMINAL_DATA_TITLE inside the callback to read the new value.
+ * A restored title may be empty, meaning no title is set.
  *
  * @param terminal The terminal handle
  * @param userdata The userdata pointer set via GHOSTTY_TERMINAL_OPT_USERDATA
