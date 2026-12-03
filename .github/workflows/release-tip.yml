@@ -45,6 +45,9 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -100,6 +103,9 @@ jobs:
               - '!valgrind.supp'
             release_tip:
               - '.github/workflows/release-tip.yml'
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Determine skip
         id: check
@@ -223,10 +229,17 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: Create Tarball
         run: |
           rm -rf zig-out/dist
@@ -278,10 +291,17 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: Create Tarball
         run: |
           rm -rf zig-out/dist
@@ -357,6 +377,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@main
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -364,6 +387,9 @@ jobs:
 
       - name: Xcode Select
         run: sudo xcode-select -s /Applications/Xcode_27.1.app
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build XCFramework
         run: nix develop -c zig build -Demit-lib-vt -Demit-xcframework=true -Doptimize=ReleaseFast
@@ -450,10 +476,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build ReleaseFast WASM
         run: |
@@ -588,6 +620,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@main
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -609,6 +644,9 @@ jobs:
           curl -L https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-for-Swift-Package-Manager.zip > sparkle.zip
           unzip sparkle.zip
           echo "$(pwd)/bin" >> $GITHUB_PATH
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       # GhosttyKit is the framework that is built from Zig for our native
       # Mac app to access. Build this in release mode.
@@ -844,6 +882,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@main
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -865,6 +906,9 @@ jobs:
           curl -L https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-for-Swift-Package-Manager.zip > sparkle.zip
           unzip sparkle.zip
           echo "$(pwd)/bin" >> $GITHUB_PATH
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       # GhosttyKit is the framework that is built from Zig for our native
       # Mac app to access. Build this in release mode.
@@ -1041,6 +1085,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@main
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -1062,6 +1109,9 @@ jobs:
           curl -L https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-for-Swift-Package-Manager.zip > sparkle.zip
           unzip sparkle.zip
           echo "$(pwd)/bin" >> $GITHUB_PATH
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       # GhosttyKit is the framework that is built from Zig for our native
       # Mac app to access. Build this in release mode.

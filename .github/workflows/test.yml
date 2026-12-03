@@ -187,10 +187,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build Benchmarks
         run: nix develop -c zig build -Demit-bench
@@ -246,10 +252,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build Example
         run: |
@@ -280,10 +292,16 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build Example without SDK
         working-directory: example/zig-vt
@@ -318,6 +336,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -325,6 +346,9 @@ jobs:
 
       - name: Xcode Select
         run: sudo xcode-select -s /Applications/Xcode_27.1.app
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build Example with SDK
         working-directory: example/c-vt-build-info
@@ -371,10 +395,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build Example
         run: |
@@ -523,6 +553,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -530,6 +563,9 @@ jobs:
 
       - name: Xcode Select
         run: sudo xcode-select -s /Applications/Xcode_27.1.app
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build XCFramework
         run: nix develop -c zig build -Demit-lib-vt -Demit-xcframework=true
@@ -564,10 +600,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build
         run: |
@@ -604,10 +646,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build libghostty-vt
         run: nix develop -c zig build -Demit-lib-vt
@@ -800,10 +848,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build with Flatpak
         run: |
@@ -835,10 +889,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build with Snap
         run: |
@@ -884,10 +944,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build
         run: |
@@ -922,10 +988,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build
         run: |
@@ -956,10 +1028,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build fast WASM
         run: |
@@ -1073,10 +1151,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build wasm library
         run: |
@@ -1121,12 +1205,18 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build Docs
         run: |
@@ -1160,10 +1250,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       # Build with the options PACKAGING-LIBGHOSTTY.md recommends, so we
       # check the library that packages ship.
@@ -1252,6 +1348,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -1259,6 +1358,9 @@ jobs:
 
       - name: Xcode Select
         run: sudo xcode-select -s /Applications/Xcode_27.1.app
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       # The libghostty-vt xcframework is opt-in and can only be built
       # from a macOS target. Build it for the macOS targets, which used
@@ -1335,6 +1437,9 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -1348,6 +1453,9 @@ jobs:
           add-to-path: false
           link-to-sdk: false
           local-cache: true
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build
         run: |
@@ -1451,10 +1559,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Test Build
         run: nix develop -c zig build
@@ -1481,10 +1595,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build Libghostty
         run: nix develop -c zig build -Dapp-runtime=none
@@ -1525,6 +1645,9 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -1571,6 +1694,9 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -1614,10 +1740,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build Source Tarball
         run: |
@@ -1656,10 +1788,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Check Source Tarball
         run: nix develop -c zig build distcheck
@@ -1688,10 +1826,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build and Check Source Tarball
         run: |
@@ -1819,6 +1963,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -1829,6 +1976,9 @@ jobs:
 
       - name: Xcode Version
         run: xcodebuild -version
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       # GhosttyKit is the framework that is built from Zig for our native
       # Mac app to access.
@@ -1867,6 +2017,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -1877,6 +2030,9 @@ jobs:
 
       - name: Xcode Version
         run: xcodebuild -version
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Build with Xcode 27
         run: nix develop -c zig build -Demit-macos-app=false
@@ -1903,6 +2059,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -1913,6 +2072,9 @@ jobs:
 
       - name: Xcode Version
         run: xcodebuild -version
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       # We run tests with an empty test filter so it runs all unit tests
       # but skips Xcode tests
@@ -1949,10 +2111,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Test Build
         run: nix develop -c zig build
@@ -1979,10 +2147,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: test
         run: nix develop -c zig build -Dapp-runtime=none test
@@ -2036,10 +2210,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Test
         run: nix develop -c zig build test-lib-vt
@@ -2075,10 +2255,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Fetch the library dependency list
         run: |
@@ -2141,6 +2327,9 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -2163,6 +2352,9 @@ jobs:
           echo "GHOSTTY_FREEBSD_VM_CPUS=$(nproc)" >> "$GITHUB_ENV"
           echo "GHOSTTY_FREEBSD_VM_MEMORY=$((mem_mib * 3 / 4))" >> "$GITHUB_ENV"
           echo "runner: $(nproc) CPUs, $mem_mib MiB"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       # Builds ghostty-vt-c-test into zig-out/bin, where vm.sh test looks
       # for it. It runs every libghostty-vt test, the Zig ones included.
@@ -2237,10 +2429,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Run esctest
         working-directory: test/esctest
@@ -2289,10 +2487,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Verify Snapshot Kaitai Schema
         run: nix develop -c src/terminal/snapshot/verify-kaitai.py
@@ -2327,10 +2531,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       # The x11 and wayland options only change which windowing code is
       # compiled and none of it has unit tests, so the full suite runs once
@@ -2380,10 +2590,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Test
         run: |
@@ -2415,10 +2631,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Test Sentry Build
         run: |
@@ -2446,6 +2668,9 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -2456,6 +2681,9 @@ jobs:
 
       - name: Xcode Version
         run: xcodebuild -version
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: test
         run: nix develop -c zig build test
@@ -2486,10 +2714,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Test
         run: |
@@ -2518,10 +2752,18 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+        with:
+          shell: ".#fuzz"
 
       - name: Verify AFL++ is available
         run: nix develop .#fuzz -c afl-cc --version
@@ -2549,12 +2791,19 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: zig fmt
         run: nix develop -c zig fmt --check .
 
@@ -2580,12 +2829,19 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: pinact check
         run: nix develop -c pinact run --check
         env:
@@ -2610,12 +2866,19 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: prettier check
         run: nix develop -c prettier --check .
 
@@ -2639,12 +2902,18 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: swiftlint check
         run: nix develop -c swiftlint lint --strict
@@ -2668,12 +2937,19 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: alejandra check
         run: nix develop -c alejandra --check .
 
@@ -2696,12 +2972,19 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: typos check
         run: nix develop -c typos
 
@@ -2724,12 +3007,19 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: shellcheck
         run: |
           nix develop -c shellcheck \
@@ -2757,12 +3047,19 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: check translations
         run: nix develop -c .github/scripts/check-translations.sh
 
@@ -2785,12 +3082,19 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
           skipPush: true
           useDaemon: false # sometimes fails on short jobs
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: check blueprints
         run: nix develop -c ./nix/build-support/check-blueprints.sh
       - name: check unchanged
@@ -2827,10 +3131,16 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: Test ${{ matrix.pkg }} Build
         run: |
@@ -2889,6 +3199,9 @@ jobs:
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -2898,6 +3211,9 @@ jobs:
         run: |
           sudo apt update -y
           sudo apt install -y valgrind libc6-dbg
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
 
       - name: valgrind
         run: |
