@@ -3172,6 +3172,10 @@ keybind: Keybinds = .{},
 ///
 ///  * `float iTime` - Time in seconds since first frame was rendered.
 ///
+///    This is a 32-bit float, so it grows coarser the longer the surface
+///    is open: after 18 hours it moves in steps of about 8 ms, and after
+///    6 days in steps of 62.5 ms.
+///
 ///  * `float iTimeDelta` - Time in seconds since previous frame was rendered.
 ///
 ///  * `float iFrameRate` - Average framerate. (NOT CURRENTLY SUPPORTED)
@@ -3222,7 +3226,9 @@ keybind: Keybinds = .{},
 ///
 ///    When the terminal cursor changes position or color, this is set to
 ///    the same time as the `iTime` uniform, allowing you to compute the
-///    time since the change by subtracting this from `iTime`.
+///    time since the change by subtracting this from `iTime`. That
+///    difference grows less precise the longer the surface is open, so
+///    prefer `iTimeSinceCursorChange` for it.
 ///
 ///  * `float iTimeFocus` - Timestamp when the surface last gained iFocus.
 ///
@@ -3230,7 +3236,8 @@ keybind: Keybinds = .{},
 ///    `iTime`, similar to how `iTimeCursorChange` works. This allows you
 ///    to compute the time since focus was gained or lost by calculating
 ///    `iTime - iTimeFocus`. Use this to create animations that restart
-///    when the terminal regains focus.
+///    when the terminal regains focus. That difference grows less precise
+///    the longer the surface is open, so prefer `iTimeSinceFocus` for it.
 ///
 ///  * `int iFocus` - Current focus state of the surface.
 ///
@@ -3239,6 +3246,20 @@ keybind: Keybinds = .{},
 ///    from large time deltas caused by infrequent "deceptive frames"
 ///    (e.g., modifier key presses, link hover events in unfocused split panes).
 ///    Check `iFocus > 0` to determine if the surface is currently focused.
+///
+///  * `float iTimeSinceCursorChange` - Time in seconds since the terminal
+///    cursor last changed position or color.
+///
+///    This is the same as `iTime - iTimeCursorChange`, but it is computed
+///    before it is passed to the shader, so a recent change is timed
+///    precisely however long the surface has been open.
+///
+///  * `float iTimeSinceFocus` - Time in seconds since the surface last
+///    gained focus.
+///
+///    This is the same as `iTime - iTimeFocus`, but it is computed before
+///    it is passed to the shader, so a recent focus is timed precisely
+///    however long the surface has been open.
 ///
 ///  * `vec3 iPalette[256]` - The 256-color terminal palette.
 ///
