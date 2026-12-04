@@ -218,8 +218,10 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         super.surfaceTreeDidChange(from: from, to: to)
 
         // Whenever our surface tree changes in any way (new split, close split, etc.)
-        // we want to invalidate our state.
+        // we want to invalidate our state. In a non-native fullscreen tab group, the
+        // selected tab saves this tab's state too.
         invalidateRestorableState()
+        nonNativeTabGroup?.selectedWindow?.invalidateRestorableState()
 
         // Update our zoom state
         if let window = window as? TerminalWindow {
@@ -642,11 +644,21 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         /// ``TerminalController/focusedSurfaceDidChange(to:)``
     }
 
+    /// Updates the loaded window's restoration policy from the current app configuration.
+    func syncRestoration() {
+        syncRestoration(ghostty.config)
+    }
+
     /// Updates the loaded window's restoration policy from the app configuration.
     private func syncRestoration(_ config: Ghostty.Config) {
         guard isWindowLoaded, let window else { return }
+
+        // A hidden tab of a non-native fullscreen tab group is saved and restored
+        // by the group's selected tab instead.
+        let isHiddenTab = nonNativeTabGroup.map { $0.selectedWindow !== window } ?? false
+
         // Setting all three of these is required for restoration to work.
-        window.isRestorable = restorable && config.windowSaveState != "never"
+        window.isRestorable = restorable && config.windowSaveState != "never" && !isHiddenTab
         window.restorationClass = TerminalWindowRestoration.self
         window.identifier = .init(String(describing: TerminalWindowRestoration.self))
     }

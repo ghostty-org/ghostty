@@ -58,7 +58,7 @@ extension TerminalRestorable {
 
 /// The state stored for terminal window restoration.
 final class TerminalRestorableState: TerminalRestorable {
-    static var version: Int { 7 }
+    static var version: Int { 8 }
     static var minimumVersion: Int { 5 }
 
     var focusedSurface: String? {
@@ -76,6 +76,15 @@ final class TerminalRestorableState: TerminalRestorable {
     var titleOverride: String? {
         internalState.titleOverride
     }
+    /// Set on the selected tab of a non-native fullscreen tab group: the state of
+    /// the group's other tabs, in tab order.
+    var nonNativeFullscreenOtherTabs: [TerminalRestorableState] {
+        (internalState.nonNativeFullscreenOtherTabs ?? []).map { .init(internalState: $0) }
+    }
+    /// The index of this tab in its non-native fullscreen tab group.
+    var nonNativeFullscreenTabIndex: Int? {
+        internalState.nonNativeFullscreenTabIndex
+    }
 
     /// Internal State we use to perform unit tests
     ///
@@ -86,6 +95,10 @@ final class TerminalRestorableState: TerminalRestorable {
 
     init(from controller: TerminalController) {
         internalState = .init(from: controller)
+    }
+
+    private init(internalState: InternalState<Ghostty.SurfaceView>) {
+        self.internalState = internalState
     }
 
     required init(copy other: TerminalRestorableState) {
@@ -151,17 +164,56 @@ class TerminalWindowRestoration: NSObject, NSWindowRestoration {
             return
         }
 
+        guard let c = makeController(state, ghostty: appDelegate.ghostty),
+              let window = c.window else {
+            completionHandler(nil, TerminalRestoreError.windowDidNotLoad)
+            return
+        }
+
+        completionHandler(window, nil)
+        guard let mode = state.effectiveFullscreenMode, mode != .native else {
+            // We let AppKit handle native fullscreen
+            return
+        }
+
+        // Give the window to AppKit first, then adjust its frame and style
+        // to minimise any visible frame changes.
+        let otherTabs = state.nonNativeFullscreenOtherTabs
+        guard !otherTabs.isEmpty else {
+            c.toggleFullscreenIgnoringTabs(mode: mode)
+            return
+        }
+
+        // This window was the selected tab of a non-native fullscreen tab group
+        // and saved the group's other tabs. Recreate them and put all of them back
+        // into a fullscreen tab group.
+        var tabs: [NSWindow] = otherTabs.compactMap { tabState in
+            guard let tab = makeController(tabState, ghostty: appDelegate.ghostty),
+                  let tabWindow = tab.window else { return nil }
+
+            // These tabs are hidden, so they stay transparent until selected.
+            tabWindow.alphaValue = 0
+            tab.showWindow(nil)
+            tabWindow.setFrame(window.frame, display: false)
+            return tabWindow
+        }
+        tabs.insert(window, at: min(state.nonNativeFullscreenTabIndex ?? 0, tabs.count))
+        NonNativeFullscreenTabGroup.enter(mode: mode, tabs: tabs, selected: window)
+    }
+
+    /// Create the terminal controller for restored state. Its window is not shown.
+    private static func makeController(
+        _ state: TerminalRestorableState,
+        ghostty: Ghostty.App
+    ) -> TerminalController? {
         // The window creation has to go through our terminalManager so that it
         // can be found for events from libghostty. This uses the low-level
         // createWindow so that AppKit can place the window wherever it should
         // be.
         let c = TerminalController.init(
-            appDelegate.ghostty,
+            ghostty,
             withSurfaceTree: state.surfaceTree)
-        guard let window = c.window else {
-            completionHandler(nil, TerminalRestoreError.windowDidNotLoad)
-            return
-        }
+        guard let window = c.window else { return nil }
 
         // Restore our tab color and avoid unnecessary `invalidateRestorableState` calls
         if let tabColor = state.tabColor {
@@ -186,16 +238,7 @@ class TerminalWindowRestoration: NSObject, NSWindowRestoration {
             }
         }
 
-        completionHandler(window, nil)
-        guard let mode = state.effectiveFullscreenMode, mode != .native else {
-            // We let AppKit handle native fullscreen
-            return
-        }
-        // Give the window to AppKit first, then adjust its frame and style
-        // to minimise any visible frame changes. Each restored window enters
-        // fullscreen on its own: restored tabs are not put in a non-native
-        // fullscreen tab group.
-        c.toggleFullscreenIgnoringTabs(mode: mode)
+        return c
     }
 
     /// This restores the focus state of the surfaceview within the given window. When restoring,

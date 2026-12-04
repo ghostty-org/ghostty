@@ -31,15 +31,7 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
 
     /// Enter non-native fullscreen on `window` together with every tab in its native tab group.
     static func enter(mode: FullscreenMode, from window: NSWindow) {
-        let tabs = (window.tabGroup?.windows ?? [window]).filter {
-            $0.windowController is TerminalController
-        }
-        guard tabs.contains(window) else { return }
-
-        let group = NonNativeFullscreenTabGroup(mode: mode)
-        for tab in tabs {
-            group.insert(tab, at: group.windows.count)
-        }
+        let tabs = window.tabGroup?.windows ?? [window]
 
         // Take the other tabs out of the native tab group first, so that each
         // window enters fullscreen the same way a window without tabs does.
@@ -47,6 +39,20 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
             for tab in tabs where tab !== window {
                 tabGroup.removeWindow(tab)
             }
+        }
+
+        enter(mode: mode, tabs: tabs, selected: window)
+    }
+
+    /// Enter non-native fullscreen on the given windows, as the tabs of one group in the
+    /// given order, with `window` selected. The windows must not be in a native tab group.
+    static func enter(mode: FullscreenMode, tabs: [NSWindow], selected window: NSWindow) {
+        let tabs = tabs.filter { $0.windowController is TerminalController }
+        guard tabs.contains(window) else { return }
+
+        let group = NonNativeFullscreenTabGroup(mode: mode)
+        for tab in tabs {
+            group.insert(tab, at: group.windows.count)
         }
 
         // Enter the selected window last so that it ends up key and in front.
@@ -82,6 +88,8 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
             selector: #selector(windowWillClose(_:)),
             name: NSWindow.willCloseNotification,
             object: window)
+
+        syncRestoration()
     }
 
     /// Show the given tab and hide the others.
@@ -95,6 +103,8 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
         for other in windows where other !== window {
             other.orderOut(nil)
         }
+
+        syncRestoration()
     }
 
     /// Move a tab left (negative) or right (positive) by the given amount.
@@ -104,6 +114,7 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
         guard newIndex != index else { return }
         windows.remove(at: index)
         windows.insert(window, at: newIndex)
+        syncRestoration()
     }
 
     /// Exit fullscreen for every tab and put the windows back into a native tab group.
@@ -140,6 +151,19 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
             name: NSWindow.willCloseNotification,
             object: window)
         (window.windowController as? BaseTerminalController)?.nonNativeTabGroup = nil
+        (window.windowController as? TerminalController)?.syncRestoration()
+        syncRestoration()
+    }
+
+    /// Only the selected tab's window is restorable, and it saves the state of the
+    /// other tabs (see TerminalRestorableState). The hidden windows are not restorable
+    /// so that they aren't restored a second time on their own. Call this whenever
+    /// the tabs or the selected tab change.
+    private func syncRestoration() {
+        for window in windows {
+            (window.windowController as? TerminalController)?.syncRestoration()
+        }
+        selectedWindow?.invalidateRestorableState()
     }
 
     @objc private func windowWillClose(_ notification: Notification) {
