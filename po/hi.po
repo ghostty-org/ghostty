@@ -90,7 +90,7 @@ msgstr "घोस्टी: टर्मिनल निरीक्षक"
 
 #: src/apprt/gtk/ui/1.2/search-overlay.blp:29
 msgid "Find…"
-msgstr "ढूंढें…"
+msgstr "ढूण्ढें…"
 
 #: src/apprt/gtk/ui/1.2/search-overlay.blp:69
 msgid "Previous Match"
@@ -196,21 +196,21 @@ msgstr "टैब बन्द करें"
 
 #: src/apprt/gtk/ui/1.2/surface.blp:403
 msgid "Window"
-msgstr "विंडो"
+msgstr "विण्डो"
 
 #: src/apprt/gtk/ui/1.2/surface.blp:406 src/apprt/gtk/ui/1.5/window.blp:215
 msgid "Change Window Title…"
-msgstr "विंडो शीर्षक बदलें…"
+msgstr "विण्डो शीर्षक बदलें…"
 
 #: src/apprt/gtk/ui/1.2/surface.blp:411 src/apprt/gtk/ui/1.5/window.blp:220
 #: src/input/command.zig:421
 msgid "New Window"
-msgstr "नया विंडो"
+msgstr "नई विण्डो"
 
 #: src/apprt/gtk/ui/1.2/surface.blp:416 src/apprt/gtk/ui/1.5/window.blp:225
 #: src/input/command.zig:630
 msgid "Close Window"
-msgstr "विंडो बन्द करें"
+msgstr "विण्डो बन्द करें"
 
 #: src/apprt/gtk/ui/1.2/surface.blp:424 src/apprt/gtk/ui/1.5/window.blp:303
 msgid "Config"
@@ -222,7 +222,7 @@ msgstr "विन्यास प्रचालन तन्त्र के �
 
 #: src/apprt/gtk/ui/1.2/surface.blp:433 src/apprt/gtk/ui/1.5/window.blp:312
 msgid "Open Configuration in New Window"
-msgstr "विन्यास नई विंडो में खोलें"
+msgstr "विन्यास नई विण्डो में खोलें"
 
 #: src/apprt/gtk/ui/1.5/title-dialog.blp:5
 msgid "Leave blank to restore the default title."
@@ -326,7 +326,7 @@ msgstr "टैब बन्द करें?"
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:186
 msgid "Close Window?"
-msgstr "विंडो बन्द करें?"
+msgstr "विण्डो बन्द करें?"
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:187
 msgid "Close Split?"
@@ -342,7 +342,7 @@ msgstr "इस टैब के सभी टर्मिनल सत्र स
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:195
 msgid "All terminal sessions in this window will be terminated."
-msgstr "इस विंडो के सभी टर्मिनल सत्र समाप्त कर दिए जाएँगे।"
+msgstr "इस विण्डो के सभी टर्मिनल सत्र समाप्त कर दिए जाएँगे।"
 
 #: src/apprt/gtk/class/close_confirmation_dialog.zig:196
 msgid "The currently running process in this split will be terminated."
@@ -372,7 +372,7 @@ msgstr "टैब का शीर्षक बदलें"
 
 #: src/apprt/gtk/class/title_dialog.zig:229
 msgid "Change Window Title"
-msgstr "विंडो का शीर्षक बदलें"
+msgstr "विण्डो का शीर्षक बदलें"
 
 #: src/apprt/gtk/class/window.zig:1153
 msgid "Reloaded the configuration"
@@ -511,27 +511,27 @@ msgstr "यदि पिछला खोज परिणाम है तो उ
 
 #: src/input/command.zig:225
 msgid "Increase Font Size"
-msgstr "फ़ॉन्ट आकार बढ़ाएँ"
+msgstr "फ़ॉण्ट आकार बढ़ाएँ"
 
 #: src/input/command.zig:226
 msgid "Increase the font size by 1 point."
-msgstr "फ़ॉन्ट आकार १ बिन्दु से बढ़ाएँ।"
+msgstr "फ़ॉण्ट आकार १ बिन्दु से बढ़ाएँ।"
 
 #: src/input/command.zig:231
 msgid "Decrease Font Size"
-msgstr "फ़ॉन्ट आकार घटाएँ"
+msgstr "फ़ॉण्ट आकार घटाएँ"
 
 #: src/input/command.zig:232
 msgid "Decrease the font size by 1 point."
-msgstr "फ़ॉन्ट आकार १ बिन्दु से घटाएँ।"
+msgstr "फ़ॉण्ट आकार १ बिन्दु से घटाएँ।"
 
 #: src/input/command.zig:237
 msgid "Reset Font Size"
-msgstr "फ़ॉन्ट का आकार रीसेट करें"
+msgstr "फ़ॉण्ट का आकार रीसेट करें"
 
 #: src/input/command.zig:238
 msgid "Reset the font size to the default."
-msgstr "फ़ॉन्ट का पूर्वनिर्धारित आकार पुनः स्थापित करें।"
+msgstr "फ़ॉण्ट का पूर्वनिर्धारित आकार पुनः स्थापित करें।"
 
 #: src/input/command.zig:243
 msgid "Clear Screen"
@@ -812,7 +812,7 @@ msgstr ""
 
 #: src/input/command.zig:422
 msgid "Open a new window."
-msgstr "नई विंडो खोलें।"
+msgstr "नई विण्डो खोलें।"
 
 #: src/input/command.zig:428
 msgid "Open a new tab."
@@ -836,11 +836,11 @@ msgstr "वर्तमान टैब को दाईं ओर ले जा
 
 #: src/input/command.zig:446
 msgid "Move Tab to New Window"
-msgstr "टैब नई विंडो में ले जाएँ"
+msgstr "टैब नई विण्डो में ले जाएँ"
 
 #: src/input/command.zig:447
 msgid "Move the current tab to a new window."
-msgstr "वर्तमान टैब को नई विंडो में ले जाएँ।"
+msgstr "वर्तमान टैब को नई विण्डो में ले जाएँ।"
 
 #: src/input/command.zig:452
 msgid "Toggle Tab Overview"
@@ -928,19 +928,19 @@ msgstr "यदि नीचे विभाजन है तो उस पर �
 
 #: src/input/command.zig:533
 msgid "Focus Window: Previous"
-msgstr "पिछली विंडो पर केन्द्रित करें"
+msgstr "पिछली विण्डो पर केन्द्रित करें"
 
 #: src/input/command.zig:534
 msgid "Focus the previous window, if any."
-msgstr "यदि पिछली विंडो है तो उस पर केन्द्रित करें।"
+msgstr "यदि पिछली विण्डो है तो उस पर केन्द्रित करें।"
 
 #: src/input/command.zig:538
 msgid "Focus Window: Next"
-msgstr "अगली विंडो पर केन्द्रित करें"
+msgstr "अगली विण्डो पर केन्द्रित करें"
 
 #: src/input/command.zig:539
 msgid "Focus the next window, if any."
-msgstr "यदि अगली विंडो है तो उस पर केन्द्रित करें।"
+msgstr "यदि अगली विण्डो है तो उस पर केन्द्रित करें।"
 
 #: src/input/command.zig:545
 msgid "Toggle Split Zoom"
@@ -968,11 +968,11 @@ msgstr "सभी विभाजनों का आकार बराबर �
 
 #: src/input/command.zig:563
 msgid "Reset Window Size"
-msgstr "विंडो का आकार रीसेट करें"
+msgstr "विण्डो का आकार रीसेट करें"
 
 #: src/input/command.zig:564
 msgid "Reset the window size to the default."
-msgstr "विंडो का पूर्वनिर्धारित आकार पुनः स्थापित करें।"
+msgstr "विण्डो का पूर्वनिर्धारित आकार पुनः स्थापित करें।"
 
 #: src/input/command.zig:569
 msgid "Toggle Inspector"
@@ -1008,11 +1008,11 @@ msgstr "विन्यास सञ्चिका प्रचालन तन
 
 #: src/input/command.zig:593
 msgid "Open Config in New Terminal Window"
-msgstr "विन्यास नई टर्मिनल विंडो में खोलें"
+msgstr "विन्यास नई टर्मिनल विण्डो में खोलें"
 
 #: src/input/command.zig:594
 msgid "Open the config file in a new window using $EDITOR or $VISUAL."
-msgstr "$EDITOR या $VISUAL का उपयोग करके विन्यास सञ्चिका नई विंडो में खोलें।"
+msgstr "$EDITOR या $VISUAL का उपयोग करके विन्यास सञ्चिका नई विण्डो में खोलें।"
 
 #: src/input/command.zig:600
 msgid "Reload Config"
@@ -1040,7 +1040,7 @@ msgstr "अन्य टैब बन्द करें"
 
 #: src/input/command.zig:619
 msgid "Close all tabs in this window except the current one."
-msgstr "इस विंडो में वर्तमान टैब के अलावा सभी टैब बन्द करें।"
+msgstr "इस विण्डो में वर्तमान टैब के अलावा सभी टैब बन्द करें।"
 
 #: src/input/command.zig:623
 msgid "Close Tabs to the Right"
@@ -1052,23 +1052,23 @@ msgstr "वर्तमान टैब की दाईं ओर के सभ
 
 #: src/input/command.zig:631
 msgid "Close the current window."
-msgstr "वर्तमान विंडो बन्द करें।"
+msgstr "वर्तमान विण्डो बन्द करें।"
 
 #: src/input/command.zig:636
 msgid "Close All Windows"
-msgstr "सभी विंडो बन्द करें"
+msgstr "सभी विण्डो बन्द करें"
 
 #: src/input/command.zig:637
 msgid "Close all windows."
-msgstr "सभी विंडो बन्द करें।"
+msgstr "सभी विण्डो बन्द करें।"
 
 #: src/input/command.zig:642
 msgid "Toggle Maximize"
-msgstr "विंडो का आकार अधिकतम करें या वापस लाएँ"
+msgstr "विण्डो का आकार अधिकतम करें या वापस लाएँ"
 
 #: src/input/command.zig:643
 msgid "Toggle the maximized state of the current window."
-msgstr "वर्तमान विंडो का आकार अधिकतम करें या उसके पिछले आकार में वापस लाएँ।"
+msgstr "वर्तमान विण्डो का आकार अधिकतम करें या उसके पिछले आकार में वापस लाएँ।"
 
 #: src/input/command.zig:648
 msgid "Toggle Fullscreen"
@@ -1076,15 +1076,15 @@ msgstr "पूरे पटल की दशा चालू या बन्द
 
 #: src/input/command.zig:649
 msgid "Toggle the fullscreen state of the current window."
-msgstr "वर्तमान विंडो के लिए पूरे पटल की दशा चालू या बन्द करें।"
+msgstr "वर्तमान विण्डो के लिए पूरे पटल की दशा चालू या बन्द करें।"
 
 #: src/input/command.zig:654
 msgid "Toggle Window Decorations"
-msgstr "विंडो की सजावट दिखाएँ या छिपाएँ"
+msgstr "विण्डो की सजावट दिखाएँ या छिपाएँ"
 
 #: src/input/command.zig:655
 msgid "Toggle the window decorations."
-msgstr "विंडो की सजावट दिखाएँ या छिपाएँ।"
+msgstr "विण्डो की सजावट दिखाएँ या छिपाएँ।"
 
 #: src/input/command.zig:660
 msgid "Toggle Float on Top"
@@ -1092,7 +1092,7 @@ msgstr "हमेशा ऊपर रखना चालू या बन्द 
 
 #: src/input/command.zig:661
 msgid "Toggle the float on top state of the current window."
-msgstr "वर्तमान विंडो को अन्य विंडो के ऊपर हमेशा रखना चालू या बन्द करें।"
+msgstr "वर्तमान विण्डो को अन्य विण्डो के ऊपर हमेशा रखना चालू या बन्द करें।"
 
 #: src/input/command.zig:666
 msgid "Toggle Secure Input"
@@ -1116,7 +1116,7 @@ msgstr "पृष्ठभूमि की अपारदर्शिता ब
 
 #: src/input/command.zig:679
 msgid "Toggle the background opacity of a window that started transparent."
-msgstr "पारदर्शी रूप में खुली विंडो की पृष्ठभूमि को अपारदर्शी या फिर पारदर्शी बनाएँ।"
+msgstr "पारदर्शी रूप में खुली विण्डो की पृष्ठभूमि को अपारदर्शी या फिर पारदर्शी बनाएँ।"
 
 #: src/input/command.zig:684
 msgid "Check for Updates"
