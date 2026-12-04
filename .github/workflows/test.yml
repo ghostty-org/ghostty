@@ -2400,9 +2400,16 @@ jobs:
       # undoes whatever the last run's tests left on the VM's disk. Their
       # output goes to a file and is printed in its own log group once both
       # have finished, so it never mixes with the build's.
+      #
+      # That first boot gets a small VM. Compiling the test binary takes
+      # about 10 GB on its own, and a VM given three quarters of the
+      # runner's memory next to it got the compiler killed for lack of
+      # memory. Memory and CPUs are chosen each time the VM boots, so the
+      # test run below still gets the full size.
       - name: Build the test binary and set up the VM
         run: |
           (
+            export GHOSTTY_FREEBSD_VM_MEMORY=2048 GHOSTTY_FREEBSD_VM_CPUS=2
             nix develop -c .github/scripts/freebsd-vm/vm.sh setup &&
               nix develop -c .github/scripts/freebsd-vm/vm.sh reset
           ) >"$RUNNER_TEMP/vm-setup.log" 2>&1 &
