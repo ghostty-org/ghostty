@@ -192,8 +192,10 @@ class TerminalWindowRestoration: NSObject, NSWindowRestoration {
             return
         }
         // Give the window to AppKit first, then adjust its frame and style
-        // to minimise any visible frame changes.
-        c.toggleFullscreen(mode: mode)
+        // to minimise any visible frame changes. Each restored window enters
+        // fullscreen on its own: restored tabs are not put in a non-native
+        // fullscreen tab group.
+        c.toggleFullscreenIgnoringTabs(mode: mode)
     }
 
     /// This restores the focus state of the surfaceview within the given window. When restoring,

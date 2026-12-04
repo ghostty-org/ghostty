@@ -3373,15 +3373,12 @@ keybind: Keybinds = .{},
 /// using a new space. It's faster than the native fullscreen mode since it
 /// doesn't use animations.
 ///
-/// Important: tabs DO NOT WORK in this mode. Non-native fullscreen removes
-/// the titlebar and macOS native tabs require the titlebar. If you use tabs,
-/// you should not use this mode.
-///
-/// If you fullscreen a window with tabs, the currently focused tab will
-/// become fullscreen while the others will remain in a separate window in
-/// the background. You can switch to that window using normal window-switching
-/// keybindings such as command+tilde. When you exit fullscreen, the window
-/// will return to the tabbed state it was in before.
+/// Non-native fullscreen removes the titlebar, and macOS native tabs require
+/// the titlebar. So in this mode, Ghostty draws its own simple tab bar at
+/// the top of the window instead. If you fullscreen a window with tabs, all
+/// of its tabs go fullscreen with it, and new tabs can be created while in
+/// fullscreen. When you exit fullscreen, the tabs return to a native tab
+/// group in the same order.
 ///
 /// Allowable values are:
 ///

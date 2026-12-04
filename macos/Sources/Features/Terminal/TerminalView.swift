@@ -35,6 +35,9 @@ protocol TerminalViewModel: ObservableObject {
 
     /// The update overlay should be visible.
     var updateOverlayIsVisible: Bool { get }
+
+    /// Set while the window is in a non-native fullscreen tab group, to show its tab bar.
+    var nonNativeTabGroup: NonNativeFullscreenTabGroup? { get }
 }
 
 /// The main terminal view. This terminal view supports splits.
@@ -77,6 +80,10 @@ struct TerminalView<ViewModel: TerminalViewModel>: View {
                     // know that performance will be degraded.
                     if Ghostty.info.mode == GHOSTTY_BUILD_MODE_DEBUG || Ghostty.info.mode == GHOSTTY_BUILD_MODE_RELEASE_SAFE {
                         DebugBuildWarningView()
+                    }
+
+                    if let tabGroup = viewModel.nonNativeTabGroup {
+                        NonNativeFullscreenTabBar(group: tabGroup)
                     }
 
                     TerminalSplitTreeView(

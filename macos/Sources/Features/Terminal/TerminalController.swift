@@ -168,6 +168,31 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     // MARK: Base Controller Overrides
 
+    override func toggleFullscreen(mode: FullscreenMode) {
+        // A window in a non-native fullscreen tab group exits fullscreen
+        // together with all of its tabs.
+        if let nonNativeTabGroup {
+            nonNativeTabGroup.exit()
+            return
+        }
+
+        // Entering non-native fullscreen takes the window's tabs with it.
+        if mode != .native,
+           let window,
+           !window.styleMask.contains(.fullScreen),
+           !(fullscreenStyle?.isFullscreen ?? false) {
+            NonNativeFullscreenTabGroup.enter(mode: mode, from: window)
+            return
+        }
+
+        super.toggleFullscreen(mode: mode)
+    }
+
+    /// Toggle fullscreen for this window alone, without a non-native fullscreen tab group.
+    func toggleFullscreenIgnoringTabs(mode: FullscreenMode) {
+        super.toggleFullscreen(mode: mode)
+    }
+
     override func surfaceTreeDidChange(from: SplitTree<Ghostty.SurfaceView>, to: SplitTree<Ghostty.SurfaceView>) {
         super.surfaceTreeDidChange(from: from, to: to)
 
@@ -428,7 +453,35 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             return newWindow(ghostty, withBaseConfig: baseConfig, withParent: parent)
         }
 
-        // If our parent is in non-native fullscreen, then new tabs do not work.
+        // If our parent is in a non-native fullscreen tab group, the new tab joins
+        // that group instead of a native tab group. See NonNativeFullscreenTabGroup.
+        if let group = parentController.nonNativeTabGroup {
+            let controller = TerminalController.init(ghostty, withBaseConfig: baseConfig)
+            controller.isBackgroundOpaque = parentController.isBackgroundOpaque
+            guard let window = controller.window else { return controller }
+
+            let index: Int
+            if ghostty.config.windowNewTabPosition == "end" {
+                index = group.windows.count
+            } else {
+                index = (group.windows.firstIndex(of: parent) ?? group.windows.count - 1) + 1
+            }
+            group.insert(window, at: index)
+
+            controller.showWindowSafely(self)
+
+            // Put the window on the parent's screen so fullscreen uses the same screen.
+            window.setFrame(parent.frame, display: false)
+            controller.toggleFullscreenIgnoringTabs(mode: group.mode)
+
+            // Non-native fullscreen sets the frame on the next main loop iteration,
+            // so we select the tab (and order out the others) after that.
+            DispatchQueue.main.async { group.select(window) }
+            return controller
+        }
+
+        // If our parent is in non-native fullscreen without a tab group (for example
+        // a window restored in fullscreen), then new tabs do not work.
         // See: https://github.com/mitchellh/ghostty/issues/392
         if let fullscreenStyle = parentController.fullscreenStyle,
            fullscreenStyle.isFullscreen && !fullscreenStyle.supportsTabs {
@@ -1553,6 +1606,11 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         guard let action = notification.userInfo?[Notification.Name.GhosttyMoveTabKey] as? Ghostty.Action.MoveTab else { return }
         guard action.amount != 0 else { return }
 
+        if let nonNativeTabGroup {
+            nonNativeTabGroup.move(window, by: action.amount)
+            return
+        }
+
         // Determine our current selected index
         guard let windowController = window.windowController else { return }
         guard let tabGroup = windowController.window?.tabGroup else { return }
@@ -1626,16 +1684,25 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         guard let tabEnum = tabEnumAny as? ghostty_action_goto_tab_e else { return }
         let tabIndex: Int32 = tabEnum.rawValue
 
-        guard let windowController = window.windowController else { return }
-        guard let tabGroup = windowController.window?.tabGroup else { return }
-        let tabbedWindows = tabGroup.windows
+        let tabbedWindows: [NSWindow]
+        let selectedWindow: NSWindow?
+        if let nonNativeTabGroup {
+            tabbedWindows = nonNativeTabGroup.windows
+            selectedWindow = window
+        } else {
+            guard let windowController = window.windowController else { return }
+            guard let tabGroup = windowController.window?.tabGroup else { return }
+            tabbedWindows = tabGroup.windows
+            selectedWindow = tabGroup.selectedWindow
+        }
+        guard !tabbedWindows.isEmpty else { return }
 
         // This will be the index we want to actual go to
         let finalIndex: Int
 
         // An index that is invalid is used to signal some special values.
         if tabIndex <= 0 {
-            guard let selectedWindow = tabGroup.selectedWindow else { return }
+            guard let selectedWindow else { return }
             guard let selectedIndex = tabbedWindows.firstIndex(where: { $0 == selectedWindow }) else { return }
 
             if tabIndex == GHOSTTY_GOTO_TAB_PREVIOUS.rawValue {
@@ -1665,7 +1732,11 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         guard finalIndex >= 0 else { return }
         let targetWindow = tabbedWindows[finalIndex]
-        targetWindow.makeKeyAndOrderFront(nil)
+        if let nonNativeTabGroup {
+            nonNativeTabGroup.select(targetWindow)
+        } else {
+            targetWindow.makeKeyAndOrderFront(nil)
+        }
     }
 
     @objc private func onCloseTab(notification: SwiftUI.Notification) {

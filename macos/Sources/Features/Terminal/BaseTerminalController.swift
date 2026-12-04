@@ -59,6 +59,9 @@ class BaseTerminalController: NSWindowController,
     /// Set if the terminal view should show the update overlay.
     @Published var updateOverlayIsVisible: Bool = false
 
+    /// Set while this window is one of the tabs of a non-native fullscreen tab group.
+    @Published var nonNativeTabGroup: NonNativeFullscreenTabGroup?
+
     /// True when any surface in this controller currently has an active bell.
     @Published private(set) var bell: Bool = false
 
