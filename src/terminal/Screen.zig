@@ -3659,7 +3659,7 @@ fn promptClickLine(self: *Screen, click_cell_pin: Pin) PromptClickMove {
                 // Ignore non-input cells, but allow breaks. We assume
                 // the shell will translate arrow keys to only input
                 // areas.
-                if (!isPromptClickMoveCell(cell)) continue;
+                if (ignoreCellForPromptClick(cell)) continue;
 
                 // Increment our input count
                 count += 1;
@@ -3717,7 +3717,7 @@ fn promptClickLine(self: *Screen, click_cell_pin: Pin) PromptClickMove {
             const cell = cells[x];
 
             // Ignore non-input cells.
-            if (!isPromptClickMoveCell(cell)) continue;
+            if (ignoreCellForPromptClick(cell)) continue;
 
             // Increment our input count
             count += 1;
@@ -3736,16 +3736,16 @@ fn promptClickLine(self: *Screen, click_cell_pin: Pin) PromptClickMove {
     return .{ .left = count, .right = 0 };
 }
 
-/// True if one arrow key moves the shell's cursor over this cell: an
-/// input cell that isn't the right half of a wide character or the
-/// spacer that ends a row when a wide character wraps to the next one.
-/// A wide character takes one arrow key, which the cell of its left
-/// half accounts for.
-fn isPromptClickMoveCell(cell: Cell) bool {
-    if (cell.semantic_content != .input) return false;
+/// True if clicking to move at a prompt ignores this cell, because no
+/// arrow key moves the shell's cursor over it. That is a cell that isn't
+/// input, the right half of a wide character, or the spacer that ends a
+/// row when a wide character wraps to the next one. A wide character
+/// takes one arrow key, which the cell of its left half accounts for.
+fn ignoreCellForPromptClick(cell: Cell) bool {
+    if (cell.semantic_content != .input) return true;
     return switch (cell.wide) {
-        .narrow, .wide => true,
-        .spacer_tail, .spacer_head => false,
+        .narrow, .wide => false,
+        .spacer_tail, .spacer_head => true,
     };
 }
 
