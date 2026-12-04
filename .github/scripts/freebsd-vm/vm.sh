@@ -239,9 +239,12 @@ find_qemu() {
 		# --inputs-from takes nixpkgs from the repository's flake.lock, so
 		# everyone gets the same QEMU. On macOS, that build is signed with
 		# the entitlement that hardware virtualization requires.
+		#
+		# ^out names the output that holds bin/ and share/. nix build prints
+		# a path for each output, and not always in the same order.
 		log "using QEMU from the repository's nixpkgs"
-		prefix=$(nix build --inputs-from "$repo" nixpkgs#qemu --no-link --print-out-paths |
-			head -n 1)
+		prefix=$(nix build --inputs-from "$repo" 'nixpkgs#qemu^out' --no-link \
+			--print-out-paths)
 	else
 		die "cannot find $bin. Install QEMU or set GHOSTTY_FREEBSD_VM_QEMU."
 	fi
@@ -343,8 +346,9 @@ EOF
 			# Linux has no hdiutil, and CI runners have no xorriso. Take it
 			# from the repository's nixpkgs, as find_qemu does QEMU.
 			log "using xorriso from the repository's nixpkgs"
-			xorriso=$(nix build --inputs-from "$repo" nixpkgs#xorriso --no-link \
-				--print-out-paths | head -n 1)/bin/xorriso
+			# xorriso also has a man output, so name the one with bin/.
+			xorriso=$(nix build --inputs-from "$repo" 'nixpkgs#xorriso^out' \
+				--no-link --print-out-paths)/bin/xorriso
 		else
 			die "writing the seed image needs hdiutil (macOS) or xorriso"
 		fi
