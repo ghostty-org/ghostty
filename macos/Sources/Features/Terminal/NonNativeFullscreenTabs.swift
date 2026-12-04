@@ -160,6 +160,17 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
     }
 }
 
+extension NSWindow {
+    /// The number of tabs this window is part of: its non-native fullscreen tab group
+    /// if it has one, otherwise its native tab group. Zero if it has neither.
+    var terminalTabCount: Int {
+        if let group = (windowController as? BaseTerminalController)?.nonNativeTabGroup {
+            return group.windows.count
+        }
+        return tabGroup?.windows.count ?? 0
+    }
+}
+
 /// The tab bar shown at the top of a window in a non-native fullscreen tab group.
 struct NonNativeFullscreenTabBar: View {
     @ObservedObject var group: NonNativeFullscreenTabGroup
