@@ -405,31 +405,31 @@ msgstr "क्लिपबोर्ड पर प्रति बनाएँ"
 #: src/input/command.zig:156
 msgid ""
 "Copy the selected text to the clipboard in both plain and styled formats."
-msgstr "चुने हुए पाठ की सादे और स्वरूपित, दोनों रूपों में क्लिपबोर्ड पर प्रति बनाएँ।"
+msgstr "चुने हुए पाठ की सादे और स्वरूपित दोनों रूपों में क्लिपबोर्ड पर प्रतिलिपि बनाएँ।"
 
 #: src/input/command.zig:159
 msgid "Copy Selection as Plain Text to Clipboard"
-msgstr "चुने हुए पाठ की सादे पाठ के रूप में क्लिपबोर्ड पर प्रति बनाएँ"
+msgstr "चयनित पाठ की सादे पाठ के रूप में क्लिपबोर्ड पर प्रतिलिपि बनाएँ"
 
 #: src/input/command.zig:160
 msgid "Copy the selected text as plain text to the clipboard."
-msgstr "चुने हुए पाठ की सादे पाठ के रूप में क्लिपबोर्ड पर प्रति बनाएँ।"
+msgstr "चुने हुए पाठ की सादे पाठ के रूप में क्लिपबोर्ड पर प्रतिलिपि बनाएँ।"
 
 #: src/input/command.zig:163
 msgid "Copy Selection as ANSI Sequences to Clipboard"
-msgstr "चुने हुए पाठ की ANSI अनुक्रमों के रूप में क्लिपबोर्ड पर प्रति बनाएँ"
+msgstr "चयनित पाठ की ANSI अनुक्रमों के रूप में क्लिपबोर्ड पर प्रतिलिपि बनाएँ"
 
 #: src/input/command.zig:164
 msgid "Copy the selected text as ANSI escape sequences to the clipboard."
-msgstr "चुने हुए पाठ की ANSI एस्केप अनुक्रमों के रूप में क्लिपबोर्ड पर प्रति बनाएँ।"
+msgstr "चुने हुए पाठ की ANSI एस्केप अनुक्रमों के रूप में क्लिपबोर्ड पर प्रतिलिपि बनाएँ।"
 
 #: src/input/command.zig:167
 msgid "Copy Selection as HTML to Clipboard"
-msgstr "चुने हुए पाठ की HTML के रूप में क्लिपबोर्ड पर प्रति बनाएँ"
+msgstr "चयनित पाठ की HTML के रूप में क्लिपबोर्ड पर प्रतिलिपि बनाएँ"
 
 #: src/input/command.zig:168
 msgid "Copy the selected text as HTML to the clipboard."
-msgstr "चुने हुए पाठ की HTML के रूप में क्लिपबोर्ड पर प्रति बनाएँ।"
+msgstr "चुने हुए पाठ की HTML के रूप में क्लिपबोर्ड पर प्रतिलिपि बनाएँ।"
 
 #: src/input/command.zig:173
 msgid "Copy URL to Clipboard"
@@ -477,7 +477,7 @@ msgstr "यदि कोई खोज पहले से सक्रिय न
 
 #: src/input/command.zig:203
 msgid "Search Selection"
-msgstr "खोज चयन"
+msgstr "चयनित पाठ खोजें"
 
 #: src/input/command.zig:204
 msgid "Start a search for the current text selection."
@@ -571,7 +571,7 @@ msgstr "चयन तक जाएँ"
 
 #: src/input/command.zig:268
 msgid "Scroll to the selected text."
-msgstr "चुने हुए पाठ तक जाएँ ।"
+msgstr "चुने हुए पाठ तक जाएँ।"
 
 #: src/input/command.zig:273
 msgid "Scroll Page Up"
@@ -600,8 +600,8 @@ msgid ""
 "Copy the screen contents to a temporary file and copy the path to the "
 "clipboard."
 msgstr ""
-"पटल की सामग्री की अस्थायी सञ्चिका में प्रति बनाएँ और पथ की क्लिपबोर्ड पर "
-"प्रति बनाएँ।"
+"पटल की सामग्री को अस्थायी सञ्चिका में लिखें और पथ की क्लिपबोर्ड पर प्रतिलिपि "
+"बनाएँ।"
 
 #: src/input/command.zig:291
 msgid "Copy Screen to Temporary File and Paste Path"
@@ -610,7 +610,7 @@ msgstr "अस्थायी सञ्चिका में पटल की �
 #: src/input/command.zig:292
 msgid ""
 "Copy the screen contents to a temporary file and paste the path to the file."
-msgstr "पटल की सामग्री की अस्थायी सञ्चिका में प्रति बनाएँ और सञ्चिका का पथ चिपकाएँ।"
+msgstr "पटल की सामग्री को अस्थायी सञ्चिका में लिखें और सञ्चिका का पथ चिपकाएँ।"
 
 #: src/input/command.zig:296
 msgid "Copy Screen to Temporary File and Open"
@@ -618,7 +618,7 @@ msgstr "अस्थायी सञ्चिका में पटल की �
 
 #: src/input/command.zig:297
 msgid "Copy the screen contents to a temporary file and open it."
-msgstr "पटल की सामग्री की अस्थायी सञ्चिका में प्रति बनाएँ और सञ्चिका खोलें।"
+msgstr "पटल की सामग्री को अस्थायी सञ्चिका में लिखें और सञ्चिका खोलें।"
 
 #: src/input/command.zig:305
 msgid "Copy Screen as HTML to Temporary File and Copy Path"
@@ -631,8 +631,8 @@ msgid ""
 "Copy the screen contents as HTML to a temporary file and copy the path to "
 "the clipboard."
 msgstr ""
-"पटल की सामग्री की HTML के रूप में अस्थायी सञ्चिका में प्रति बनाएँ और पथ की "
-"क्लिपबोर्ड पर प्रति बनाएँ।"
+"पटल की सामग्री को HTML के रूप में अस्थायी सञ्चिका में लिखें और पथ की "
+"क्लिपबोर्ड पर प्रतिलिपि बनाएँ।"
 
 #: src/input/command.zig:313
 msgid "Copy Screen as HTML to Temporary File and Paste Path"
@@ -645,8 +645,8 @@ msgid ""
 "Copy the screen contents as HTML to a temporary file and paste the path to "
 "the file."
 msgstr ""
-"पटल की सामग्री की HTML के रूप में अस्थायी सञ्चिका में प्रति बनाएँ और सञ्चिका "
-"का पथ चिपकाएँ।"
+"पटल की सामग्री को HTML के रूप में अस्थायी सञ्चिका में लिखें और सञ्चिका का पथ "
+"चिपकाएँ।"
 
 #: src/input/command.zig:321
 msgid "Copy Screen as HTML to Temporary File and Open"
@@ -654,9 +654,7 @@ msgstr "अस्थायी सञ्चिका में पटल की H
 
 #: src/input/command.zig:322
 msgid "Copy the screen contents as HTML to a temporary file and open it."
-msgstr ""
-"पटल की सामग्री की HTML के रूप में अस्थायी सञ्चिका में प्रति बनाएँ और सञ्चिका "
-"खोलें।"
+msgstr "पटल की सामग्री को HTML के रूप में अस्थायी सञ्चिका में लिखें और सञ्चिका खोलें।"
 
 #: src/input/command.zig:330
 msgid "Copy Screen as ANSI Sequences to Temporary File and Copy Path"
@@ -669,8 +667,8 @@ msgid ""
 "Copy the screen contents as ANSI escape sequences to a temporary file and "
 "copy the path to the clipboard."
 msgstr ""
-"पटल की सामग्री की ANSI एस्केप अनुक्रमों के रूप में अस्थायी सञ्चिका में प्रति "
-"बनाएँ और पथ की क्लिपबोर्ड पर प्रति बनाएँ।"
+"पटल की सामग्री को ANSI एस्केप अनुक्रमों के रूप में अस्थायी सञ्चिका में लिखें "
+"और पथ की क्लिपबोर्ड पर प्रतिलिपि बनाएँ।"
 
 #: src/input/command.zig:338
 msgid "Copy Screen as ANSI Sequences to Temporary File and Paste Path"
@@ -683,8 +681,8 @@ msgid ""
 "Copy the screen contents as ANSI escape sequences to a temporary file and "
 "paste the path to the file."
 msgstr ""
-"पटल की सामग्री की ANSI एस्केप अनुक्रमों के रूप में अस्थायी सञ्चिका में प्रति "
-"बनाएँ और सञ्चिका का पथ चिपकाएँ।"
+"पटल की सामग्री को ANSI एस्केप अनुक्रमों के रूप में अस्थायी सञ्चिका में लिखें "
+"और सञ्चिका का पथ चिपकाएँ।"
 
 #: src/input/command.zig:346
 msgid "Copy Screen as ANSI Sequences to Temporary File and Open"
@@ -697,8 +695,8 @@ msgid ""
 "Copy the screen contents as ANSI escape sequences to a temporary file and "
 "open it."
 msgstr ""
-"पटल की सामग्री की ANSI एस्केप अनुक्रमों के रूप में अस्थायी सञ्चिका में प्रति "
-"बनाएँ और सञ्चिका खोलें।"
+"पटल की सामग्री को ANSI एस्केप अनुक्रमों के रूप में अस्थायी सञ्चिका में लिखें "
+"और सञ्चिका खोलें।"
 
 #: src/input/command.zig:354
 msgid "Copy Selection to Temporary File and Copy Path"
