@@ -2735,19 +2735,22 @@ const ReflowCursor = struct {
         // past it: a wrapped line joined from several source pages can
         // need more than any one of them. Give the new page at least
         // the old page's managed memory so the row fits.
-        var new_cap = cap;
-        inline for (.{
-            "styles",
-            "hyperlink_bytes",
-            "hyperlink_cells",
-            "grapheme_bytes",
-            "string_bytes",
-        }) |field| {
-            @field(new_cap, field) = @max(
-                @field(new_cap, field),
-                @field(old_page.capacity, field),
-            );
-        }
+        const new_cap: Capacity = new_cap: {
+            var c = cap;
+            inline for (.{
+                "styles",
+                "hyperlink_bytes",
+                "hyperlink_cells",
+                "grapheme_bytes",
+                "string_bytes",
+            }) |field| {
+                @field(c, field) = @max(
+                    @field(c, field),
+                    @field(old_page.capacity, field),
+                );
+            }
+            break :new_cap c;
+        };
 
         try self.cursorNewPage(list, new_cap);
         assert(self.node != old_node);
