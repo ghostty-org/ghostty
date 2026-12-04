@@ -126,7 +126,11 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
         if (result.result.os.tag == .macos and
             builtin.target.os.tag.isDarwin())
         {
-            result = genericMacOSTarget(b, result.query.cpu_arch);
+            result = genericMacOSTarget(
+                b,
+                result.query.cpu_arch,
+                result.query.os_version_min,
+            );
         }
 
         // On Windows, default to the MSVC ABI so that produced COFF
@@ -1037,6 +1041,8 @@ pub fn osVersionMinLibVt(tag: std.Target.Os.Tag) ?std.Target.Query.OsVersion {
     // lib-vt is the only thing we still build for iOS, so its deployment
     // target lives here rather than in osVersionMin.
     if (tag == .ios) return .{ .semver = .{ .major = 13, .minor = 0, .patch = 0 } };
+    // The oldest macOS that libc++ supports since LLVM 22.
+    if (tag == .macos) return .{ .semver = .{ .major = 11, .minor = 0, .patch = 0 } };
     return osVersionMin(tag);
 }
 
@@ -1048,11 +1054,12 @@ pub fn osVersionMinLibVt(tag: std.Target.Os.Tag) ?std.Target.Query.OsVersion {
 pub fn genericMacOSTarget(
     b: *std.Build,
     arch: ?std.Target.Cpu.Arch,
+    os_version_min: ?std.Target.Query.OsVersion,
 ) std.Build.ResolvedTarget {
     return b.resolveTargetQuery(.{
         .cpu_arch = arch orelse builtin.target.cpu.arch,
         .os_tag = .macos,
-        .os_version_min = osVersionMin(.macos),
+        .os_version_min = os_version_min,
     });
 }
 
