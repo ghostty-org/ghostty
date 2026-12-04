@@ -188,6 +188,27 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         super.toggleFullscreen(mode: mode)
     }
 
+    /// Show this controller's window as a new tab of a non-native fullscreen tab group,
+    /// at the given tab index, and select it. The frame is a window frame on the screen
+    /// the group is fullscreen on.
+    func joinNonNativeTabGroup(_ group: NonNativeFullscreenTabGroup, at index: Int, frame: NSRect) {
+        guard let window else { return }
+        group.insert(window, at: index)
+
+        // Keep the window transparent until it is fullscreen; selecting it
+        // below makes it visible again.
+        window.alphaValue = 0
+        showWindowSafely(nil)
+
+        // Put the window on the group's screen so fullscreen uses the same screen.
+        window.setFrame(frame, display: false)
+        toggleFullscreenIgnoringTabs(mode: group.mode)
+
+        // Non-native fullscreen sets the frame on the next main loop iteration,
+        // so we select the tab (and order out the others) after that.
+        DispatchQueue.main.async { group.select(window) }
+    }
+
     /// Toggle fullscreen for this window alone, without a non-native fullscreen tab group.
     func toggleFullscreenIgnoringTabs(mode: FullscreenMode) {
         super.toggleFullscreen(mode: mode)
@@ -458,7 +479,6 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         if let group = parentController.nonNativeTabGroup {
             let controller = TerminalController.init(ghostty, withBaseConfig: baseConfig)
             controller.isBackgroundOpaque = parentController.isBackgroundOpaque
-            guard let window = controller.window else { return controller }
 
             let index: Int
             if ghostty.config.windowNewTabPosition == "end" {
@@ -466,20 +486,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             } else {
                 index = (group.windows.firstIndex(of: parent) ?? group.windows.count - 1) + 1
             }
-            group.insert(window, at: index)
-
-            // Keep the window transparent until it is fullscreen; selecting it
-            // below makes it visible again.
-            window.alphaValue = 0
-            controller.showWindowSafely(self)
-
-            // Put the window on the parent's screen so fullscreen uses the same screen.
-            window.setFrame(parent.frame, display: false)
-            controller.toggleFullscreenIgnoringTabs(mode: group.mode)
-
-            // Non-native fullscreen sets the frame on the next main loop iteration,
-            // so we select the tab (and order out the others) after that.
-            DispatchQueue.main.async { group.select(window) }
+            controller.joinNonNativeTabGroup(group, at: index, frame: parent.frame)
             return controller
         }
 
@@ -973,6 +980,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
                 // garbage collected but we want to be extra sure we don't try to
                 // restore into it because we're going to recreate it.
                 undoState.tabGroup = nil
+                undoState.nonNativeTabGroup = nil
                 return undoState
             }
             .sorted { (lhs, rhs) in
@@ -1089,22 +1097,35 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         let focusedSurface: UUID?
         let tabIndex: Int?
         weak var tabGroup: NSWindowTabGroup?
+        weak var nonNativeTabGroup: NonNativeFullscreenTabGroup?
         let tabColor: TerminalTabColor
     }
 
     convenience init(_ ghostty: Ghostty.App, with undoState: UndoState) {
         self.init(ghostty, withSurfaceTree: undoState.surfaceTree)
 
-        // Show the window and restore its frame
-        showWindow(nil)
+        // If the tab was closed from a non-native fullscreen tab group that is
+        // still open, put it back into that group at its original position.
+        if let group = undoState.nonNativeTabGroup,
+           let groupFrame = group.windows.first?.frame {
+            joinNonNativeTabGroup(
+                group,
+                at: undoState.tabIndex ?? group.windows.count,
+                frame: groupFrame)
+        } else {
+            // Show the window and restore its frame
+            showWindow(nil)
+            window?.setFrame(undoState.frame, display: true)
+        }
+
         if let window {
-            window.setFrame(undoState.frame, display: true)
             if let terminalWindow = window as? TerminalWindow {
                 terminalWindow.tabColor = undoState.tabColor
             }
 
             // If we have a tab group and index, restore the tab to its original position
-            if let tabGroup = undoState.tabGroup,
+            if nonNativeTabGroup == nil,
+               let tabGroup = undoState.tabGroup,
                let tabIndex = undoState.tabIndex {
                 if tabIndex < tabGroup.windows.count {
                     // Find the window that is currently at that index
@@ -1145,6 +1166,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             focusedSurface: focusedSurface?.id,
             tabIndex: tabWindows.firstIndex(of: window),
             tabGroup: window.tabGroup,
+            nonNativeTabGroup: nonNativeTabGroup,
             tabColor: (window as? TerminalWindow)?.tabColor ?? .none)
     }
 
