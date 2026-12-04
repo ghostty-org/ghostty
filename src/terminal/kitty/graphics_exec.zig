@@ -548,6 +548,11 @@ fn transmitAnimationFrame(
     // frame parameters above are saved with it; continuation chunks
     // contribute only payload bytes.
     if (t.more_chunks) {
+        if (loading.data.items.len > storage.total_limit) {
+            loading.deinit(alloc);
+            encodeError(&result, error.OutOfMemory);
+            return result;
+        }
         const loading_ptr = alloc.create(LoadingImage) catch |err| {
             loading.deinit(alloc);
             encodeError(&result, err);
@@ -1067,18 +1072,19 @@ fn abandonLoad(
 /// Abandon the load in progress if adding `data` would take it past the
 /// storage limit. The limit is otherwise only checked when the image is
 /// complete, so a chunked transmission that never sends its final chunk
-/// could hold up to max_size bytes regardless of the limit.
+/// could hold up to max_size bytes regardless of the limit. The first
+/// chunk is checked where the load starts.
 fn checkLoadLimit(
     io: std.Io,
     alloc: Allocator,
     terminal: *Terminal,
     data: []const u8,
-) error{InvalidData}!void {
+) error{OutOfMemory}!void {
     const storage = &terminal.screens.active.kitty_images;
     const loading = storage.loading orelse return;
     if (loading.data.items.len + data.len <= storage.total_limit) return;
     abandonLoad(io, alloc, terminal);
-    return error.InvalidData;
+    return error.OutOfMemory;
 }
 
 /// Load the image that `cmd` transmits and add it to storage. A chunked
@@ -1177,6 +1183,8 @@ fn loadAndAddImage(
     // If this is chunked, this is the beginning of a new chunked transmission.
     // (We checked for an in-progress chunk above.)
     if (t.more_chunks) {
+        if (loading.data.items.len > storage.total_limit) return error.OutOfMemory;
+
         // We allocate the pointer on the heap because its rare and we
         // don't want to always pay the memory cost to keep it around.
         const loading_ptr = try alloc.create(LoadingImage);
@@ -1685,6 +1693,100 @@ test "kittygfx chunked animation frame past the storage limit is abandoned" {
     }
     try testing.expect(storage.loading == null);
     try testing.expect(storage.imageById(1) != null);
+}
+
+test "kittygfx first chunk past the storage limit is rejected" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=3,i=1,m=1;AAAAAAAAAAAA",
+        );
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) == null);
+}
+
+test "kittygfx first animation frame chunk past the storage limit is rejected" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=1,i=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=f,f=24,s=1,v=1,i=1,m=1;AAAAAAAAAAAA",
+        );
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) != null);
+}
+
+test "kittygfx replacing chunked load past the storage limit is abandoned" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=1,i=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=3,i=1,m=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+    }
+    try testing.expect(storage.imageById(1) != null);
+    {
+        const cmd = try command.Parser.parseString(alloc, "m=1;AAAAAAAA");
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) == null);
 }
 
 test "kittygfx non-direct transmission abandons chunked image load" {
