@@ -468,6 +468,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             }
             group.insert(window, at: index)
 
+            // Keep the window transparent until it is fullscreen; selecting it
+            // below makes it visible again.
+            window.alphaValue = 0
             controller.showWindowSafely(self)
 
             // Put the window on the parent's screen so fullscreen uses the same screen.

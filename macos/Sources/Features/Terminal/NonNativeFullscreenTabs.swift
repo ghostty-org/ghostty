@@ -88,6 +88,9 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
     func select(_ window: NSWindow) {
         guard windows.contains(window) else { return }
         selectedWindow = window
+
+        // New tabs start transparent so they aren't seen before they are fullscreen.
+        window.alphaValue = 1
         window.makeKeyAndOrderFront(nil)
         for other in windows where other !== window {
             other.orderOut(nil)
@@ -111,6 +114,7 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
         // Stop tracking the windows first so nothing below reaches back into the group.
         for tab in tabs {
             remove(tab)
+            tab.alphaValue = 1
         }
 
         // Exit the selected window last so that it ends up in front.
@@ -146,10 +150,18 @@ final class NonNativeFullscreenTabGroup: ObservableObject {
         remove(window)
         guard !windows.isEmpty else { return }
 
+        // As it closes, non-native fullscreen restores the window's normal frame
+        // and titlebar and orders it front. Make it transparent so that isn't seen.
+        window.alphaValue = 0
+
         // If the selected tab closed, select the tab to its right (or the last tab).
         let next = wasSelected || selectedWindow == nil
             ? windows[min(index, windows.count - 1)]
             : selectedWindow!
+
+        // Show the next tab now so the screen isn't empty during the close.
+        next.alphaValue = 1
+        next.orderFront(nil)
 
         // Select after the close finishes. Non-native fullscreen orders the closing
         // window front as it exits, so the key window must be set again even when
