@@ -818,9 +818,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     private func closeOtherTabsImmediately() {
-        guard let window = window else { return }
-        guard let tabGroup = window.tabGroup else { return }
-        guard tabGroup.windows.count > 1 else { return }
+        let tabWindows = self.tabWindows
+        guard tabWindows.count > 1 else { return }
 
         // Start an undo grouping
         if let undoManager {
@@ -831,7 +830,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         }
 
         // Iterate through all tabs except the current one.
-        for window in tabGroup.windows where window != self.window {
+        for window in tabWindows where window != self.window {
             // We ignore any non-terminal tabs. They don't currently exist and we can't
             // properly undo them anyways so I'd rather ignore them and get a bug report
             // later if and when we introduce non-terminal tabs.
@@ -868,10 +867,10 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     private func closeTabsOnTheRightImmediately() {
         guard let window = window else { return }
-        guard let tabGroup = window.tabGroup else { return }
-        guard let currentIndex = tabGroup.windows.firstIndex(of: window) else { return }
+        let tabWindows = self.tabWindows
+        guard let currentIndex = tabWindows.firstIndex(of: window) else { return }
 
-        let tabsToClose = tabGroup.windows.enumerated().filter { $0.offset > currentIndex }
+        let tabsToClose = tabWindows.enumerated().filter { $0.offset > currentIndex }
         guard !tabsToClose.isEmpty else { return }
 
         undoManager?.beginUndoGrouping()
@@ -915,8 +914,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         registerUndoForCloseWindow()
 
-        if let tabGroup = window.tabGroup, tabGroup.windows.count > 1 {
-            tabGroup.windows.forEach { window in
+        let tabWindows = self.tabWindows
+        if tabWindows.count > 1 {
+            tabWindows.forEach { window in
                 // Clear out the surfacetree to ensure there is no undo state.
                 // This prevents unnecessary undos registered since AppKit may
                 // process them on later ticks so we can't just disable undo registration.
@@ -939,8 +939,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         // If we don't have a tab group or we don't have multiple tabs, then
         // do a normal single window close.
-        guard let tabGroup = window.tabGroup,
-              tabGroup.windows.count > 1 else {
+        let tabWindows = self.tabWindows
+        guard tabWindows.count > 1 else {
             // No tabs, just save this window's state
             if let undoState {
                 // Register undo action to restore the window
@@ -965,7 +965,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         // Multiple windows in tab group - collect all undo states in sorted order
         // by tab ordering. Also track which window was key.
-        let undoStates = tabGroup.windows
+        let undoStates = tabWindows
             .compactMap { tabWindow -> UndoState? in
                 guard let controller = tabWindow.windowController as? TerminalController,
                       var undoState = controller.undoState else { return nil }
@@ -988,7 +988,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         // but we only need this for this style of undo so we don't want to add it to
         // UndoState.
         let keyWindowIndex: Int?
-        if let keyWindow = tabGroup.windows.first(where: { $0.isKeyWindow }),
+        if let keyWindow = tabWindows.first(where: { $0.isKeyWindow }),
             let keyController = keyWindow.windowController as? TerminalController,
             let keyUndoState = keyController.undoState {
             keyWindowIndex = undoStates.firstIndex {
@@ -1143,7 +1143,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             frame: window.frame,
             surfaceTree: surfaceTree,
             focusedSurface: focusedSurface?.id,
-            tabIndex: window.tabGroup?.windows.firstIndex(of: window),
+            tabIndex: tabWindows.firstIndex(of: window),
             tabGroup: window.tabGroup,
             tabColor: (window as? TerminalWindow)?.tabColor ?? .none)
     }
@@ -1404,14 +1404,13 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     @IBAction func closeOtherTabs(_ sender: Any?) {
-        guard let window = window else { return }
-        guard let tabGroup = window.tabGroup else { return }
+        let tabWindows = self.tabWindows
 
         // If we only have one window then we have no other tabs to close
-        guard tabGroup.windows.count > 1 else { return }
+        guard tabWindows.count > 1 else { return }
 
         // Check if we have to confirm close.
-        guard tabGroup.windows.contains(where: { window in
+        guard tabWindows.contains(where: { window in
             // Ignore ourself
             if window == self.window { return false }
 
@@ -1437,10 +1436,10 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     @IBAction func closeTabsOnTheRight(_ sender: Any?) {
         guard let window = window else { return }
-        guard let tabGroup = window.tabGroup else { return }
-        guard let currentIndex = tabGroup.windows.firstIndex(of: window) else { return }
+        let tabWindows = self.tabWindows
+        guard let currentIndex = tabWindows.firstIndex(of: window) else { return }
 
-        let tabsToClose = tabGroup.windows.enumerated().filter { $0.offset > currentIndex }
+        let tabsToClose = tabWindows.enumerated().filter { $0.offset > currentIndex }
         guard !tabsToClose.isEmpty else { return }
 
         let needsConfirm = tabsToClose.contains { (_, candidate) in
@@ -1504,8 +1503,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         // We need to check all the windows in our tab group for confirmation
         // if we're closing the window. If we don't have a tabgroup for any
         // reason we check ourselves.
-        let windows: [NSWindow] = window.tabGroup?.windows ?? [window]
-        let confirmControllers = windows
+        let confirmControllers = tabWindows
             .compactMap({ $0.windowController as? TerminalController })
             .filter({ $0.surfaceTree.contains(where: { $0.needsConfirmQuit }) })
         guard
@@ -1829,9 +1827,10 @@ extension TerminalController {
     override func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(closeTabsOnTheRight):
-            guard let window, let tabGroup = window.tabGroup else { return false }
-            guard let currentIndex = tabGroup.windows.firstIndex(of: window) else { return false }
-            return tabGroup.windows.indices.contains { $0 > currentIndex }
+            guard let window else { return false }
+            let tabWindows = self.tabWindows
+            guard let currentIndex = tabWindows.firstIndex(of: window) else { return false }
+            return tabWindows.indices.contains { $0 > currentIndex }
 
         case #selector(returnToDefaultSize):
             guard let window else { return false }
