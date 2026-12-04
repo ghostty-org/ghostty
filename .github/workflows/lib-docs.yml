@@ -84,6 +84,7 @@ jobs:
           extra_nix_config: |
             connect-timeout = 60
             download-attempts = 10
+            accept-flake-config = true
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
@@ -146,6 +147,7 @@ jobs:
           extra_nix_config: |
             connect-timeout = 60
             download-attempts = 10
+            accept-flake-config = true
       - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: ghostty
