@@ -50,6 +50,12 @@ focused_surface: ?*Surface = null,
 /// this is a blocking queue so if it is full you will get errors (or block).
 mailbox: Mailbox.Queue,
 
+/// Messages a `TeardownDrain` took off the mailbox while a surface was
+/// being torn down. They're older than anything still in the mailbox, so
+/// they're handled first. Only the app thread touches this, except while
+/// a `TeardownDrain` is running, when only the drain's thread does.
+deferred: std.ArrayList(Message) = .empty,
+
 /// The set of font GroupCache instances shared by surfaces with the
 /// same font configuration.
 font_grid_set: font.SharedGridSet,
@@ -145,12 +151,11 @@ pub fn deinit(self: *App) void {
     assert(self.font_grid_set.count() == 0);
     self.font_grid_set.deinit();
 
-    // Free what's left in the mailbox. All surfaces are gone, so nothing
-    // else can be pushed.
-    while (self.mailbox.pop(global.io())) |message| switch (message) {
-        .surface_message => |msg| msg.message.deinit(),
-        else => {},
-    };
+    // Free what's left in the mailbox and what surface teardowns set
+    // aside. All surfaces are gone, so nothing else can be pushed.
+    for (self.deferred.items) |*message| message.deinit();
+    self.deferred.deinit(self.alloc);
+    while (self.mailbox.pop(global.io())) |message| message.deinit();
 
     // Clean up our render device. This must happen after all surfaces
     // are gone since their renderers borrow it.
@@ -278,37 +283,52 @@ pub fn needsConfirmQuit(self: *const App) bool {
 
 /// Drain the mailbox.
 fn drainMailbox(self: *App, rt_app: *apprt.App) !void {
-    while (self.mailbox.pop(global.io())) |message| {
-        if (comptime std.log.logEnabled(.debug, .app)) {
-            switch (message) {
-                // these tend to be way too verbose for normal debugging
-                else => log.debug("mailbox message={t}", .{message}),
-            }
-        }
-        switch (message) {
-            .open_config => |v| try self.performAction(
-                rt_app,
-                .{
-                    .open_config = switch (v) {
-                        .os_open => .os_open,
-                        .new_window => .new_window,
-                    },
-                },
-            ),
-            .new_window => |msg| try self.newWindow(rt_app, msg),
-            .surface_message => |msg| try self.surfaceMessage(msg.surface_id, msg.message),
+    // Deferred messages are older than anything still in the mailbox, and
+    // handling a message can tear down a surface and defer more, so check
+    // them first on every pass to keep the messages in order.
+    while (true) {
+        const message = if (self.deferred.items.len > 0)
+            self.deferred.orderedRemove(0)
+        else
+            self.mailbox.pop(global.io()) orelse return;
+        if (!try self.processMessage(rt_app, message)) return;
+    }
+}
 
-            // If we're quitting, then we set the quit flag and stop
-            // draining the mailbox immediately. This lets us defer
-            // mailbox processing to the next tick so that the apprt
-            // can try to quit as quickly as possible.
-            .quit => {
-                log.info("quit message received, short circuiting mailbox drain", .{});
-                try self.performAction(rt_app, .quit);
-                return;
-            },
+/// Process a single mailbox message. Returns false if draining should
+/// stop.
+fn processMessage(self: *App, rt_app: *apprt.App, message: Message) !bool {
+    if (comptime std.log.logEnabled(.debug, .app)) {
+        switch (message) {
+            // these tend to be way too verbose for normal debugging
+            else => log.debug("mailbox message={t}", .{message}),
         }
     }
+    switch (message) {
+        .open_config => |v| try self.performAction(
+            rt_app,
+            .{
+                .open_config = switch (v) {
+                    .os_open => .os_open,
+                    .new_window => .new_window,
+                },
+            },
+        ),
+        .new_window => |msg| try self.newWindow(rt_app, msg),
+        .surface_message => |msg| try self.surfaceMessage(msg.surface_id, msg.message),
+
+        // If we're quitting, then we set the quit flag and stop
+        // draining the mailbox immediately. This lets us defer
+        // mailbox processing to the next tick so that the apprt
+        // can try to quit as quickly as possible.
+        .quit => {
+            log.info("quit message received, short circuiting mailbox drain", .{});
+            try self.performAction(rt_app, .quit);
+            return false;
+        },
+    }
+
+    return true;
 }
 
 pub fn focusSurface(self: *App, surface: *Surface) void {
@@ -575,6 +595,15 @@ pub const Message = union(enum) {
         message: apprt.surface.Message,
     },
 
+    /// Free resources owned by a message that will not be handled.
+    /// The message is invalid after this call.
+    pub fn deinit(self: *const Message) void {
+        switch (self.*) {
+            .surface_message => |msg| msg.message.deinit(),
+            .open_config, .new_window, .quit => {},
+        }
+    }
+
     const NewWindow = struct {
         /// The parent surface. It must be alive when the message is
         /// handled, so only set it when calling `newWindow` directly. A
@@ -610,6 +639,42 @@ pub const Mailbox = struct {
     }
 };
 
+/// Keeps the mailbox moving while a surface joins its threads.
+///
+/// The app thread is the only consumer of the mailbox, and it's also the
+/// thread that tears surfaces down. A surface's search, renderer and IO
+/// threads can all be blocked pushing into a full mailbox, so if the app
+/// thread simply joined them nothing would ever make room and the join
+/// would never return (#14245). While this runs, another thread takes
+/// messages off the mailbox and sets them aside in `deferred`, and the
+/// app thread handles them ahead of the rest of the mailbox. If the
+/// teardown happened inside a tick, that's later in the same tick;
+/// otherwise every one of them was pushed with a wakeup, so the next
+/// tick is already on its way.
+///
+/// Messages for the surface being torn down are kept too. Its apprt
+/// removes it from `surfaces` before tearing it down, so by the time
+/// they're handled `surfaceMessage` can't find it and frees them.
+pub const TeardownDrain = Mailbox.Queue.DrainThread(
+    *App,
+    deferMessage,
+    "app-drain",
+);
+
+/// Return a `TeardownDrain` for the app's mailbox. It isn't started.
+pub fn teardownDrain(self: *App) TeardownDrain {
+    return .{ .queue = &self.mailbox, .context = self };
+}
+
+/// Set a message a `TeardownDrain` took off the mailbox aside in
+/// `deferred`.
+fn deferMessage(self: *App, message: Message) void {
+    self.deferred.append(self.alloc, message) catch |err| {
+        log.warn("dropping app message during surface teardown err={}", .{err});
+        message.deinit();
+    };
+}
+
 // Wasm API.
 pub const Wasm = if (!builtin.target.isWasm()) struct {} else struct {
     const wasm = @import("os/wasm.zig");
@@ -637,3 +702,86 @@ pub const Wasm = if (!builtin.target.isWasm()) struct {} else struct {
     //     }
     // }
 };
+
+test "TeardownDrain keeps every message in order" {
+    const testing = std.testing;
+    if (builtin.single_threaded) return error.SkipZigTest;
+    const io = global.io();
+    const capacity = @typeInfo(@FieldType(Mailbox.Queue, "data")).array.len;
+
+    // Only the fields the drain touches are set up.
+    var app: App = undefined;
+    app.alloc = testing.allocator;
+    app.mailbox = .{};
+    app.deferred = .empty;
+    defer {
+        for (app.deferred.items) |*message| message.deinit();
+        app.deferred.deinit(app.alloc);
+    }
+
+    // Too long for the small variant, so these pwd changes are allocated,
+    // and testing.allocator reports them if they leak.
+    const pwd: [apprt.surface.Message.WriteReq.Small.Max + 1]u8 = @splat('/');
+
+    // Fill the mailbox with messages for two surfaces and the app.
+    for (0..capacity) |i| {
+        const message: Message = switch (i % 3) {
+            0 => .{ .surface_message = .{ .surface_id = 1, .message = .ring_bell } },
+            1 => .{ .new_window = .{} },
+            else => .{ .surface_message = .{
+                .surface_id = 2,
+                .message = .{ .pwd_change = try .init(testing.allocator, @as([]const u8, &pwd)) },
+            } },
+        };
+        try testing.expect(app.mailbox.push(io, message, .instant) > 0);
+    }
+
+    // What the closing surface's IO thread does in #14245: block pushing
+    // into a mailbox nobody is draining.
+    const S = struct {
+        fn producer(mailbox: *Mailbox.Queue) void {
+            _ = mailbox.push(global.io(), .{ .surface_message = .{
+                .surface_id = 1,
+                .message = .ring_bell,
+            } }, .forever);
+            _ = mailbox.push(global.io(), .quit, .forever);
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, S.producer, .{&app.mailbox});
+
+    var drain = app.teardownDrain();
+    drain.start(io);
+    thread.join();
+    drain.finish();
+
+    // Everything was taken off the mailbox and kept, in order.
+    try testing.expect(app.mailbox.pop(io) == null);
+    const kept = app.deferred.items;
+    try testing.expectEqual(capacity + 2, kept.len);
+    for (kept[0..capacity], 0..) |message, i| switch (i % 3) {
+        0 => try testing.expect(message.surface_message.surface_id == 1),
+        1 => try testing.expect(message == .new_window),
+        else => try testing.expect(message.surface_message.message == .pwd_change),
+    };
+    try testing.expect(kept[capacity].surface_message.surface_id == 1);
+    try testing.expect(kept[capacity + 1] == .quit);
+}
+
+test "a deferred message for a torn-down surface is freed when handled" {
+    const testing = std.testing;
+
+    // surfaceMessage reaches into the app runtime's surfaces, which the
+    // none runtime doesn't have.
+    if (comptime apprt.runtime == apprt.none) return error.SkipZigTest;
+
+    // Only the fields surfaceMessage touches are set up. No surfaces, as
+    // after the one the message was for has been torn down.
+    var app: App = undefined;
+    app.surfaces = .empty;
+
+    // Allocated, so testing.allocator reports it if it leaks.
+    const pwd: [apprt.surface.Message.WriteReq.Small.Max + 1]u8 = @splat('/');
+    try app.surfaceMessage(1, .{
+        .pwd_change = try .init(testing.allocator, @as([]const u8, &pwd)),
+    });
+}
