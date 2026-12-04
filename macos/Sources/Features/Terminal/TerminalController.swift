@@ -747,6 +747,14 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         return result
     }
 
+    /// The windows of this window's tabs, in tab order: its non-native fullscreen tab
+    /// group if it is in one, otherwise its native tab group.
+    var tabWindows: [NSWindow] {
+        guard let window else { return [] }
+        if let nonNativeTabGroup { return nonNativeTabGroup.windows }
+        return window.tabGroup?.windows ?? [window]
+    }
+
     /// This is called anytime a node in the surface tree is being removed.
     override func closeSurface(
         _ node: SplitTree<Ghostty.SurfaceView>.Node,
@@ -759,7 +767,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         }
 
         // More than 1 window means we have tabs and we're closing a tab
-        if window?.tabGroup?.windows.count ?? 0 > 1 {
+        if tabWindows.count > 1 {
             if withConfirmation {
                 closeTab(nil)
             } else {
@@ -778,8 +786,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     func closeTabImmediately(registerRedo: Bool = true) {
         guard let window = window else { return }
-        guard let tabGroup = window.tabGroup,
-                tabGroup.windows.count > 1 else {
+        guard tabWindows.count > 1 else {
             closeWindowImmediately()
             return
         }
@@ -1378,8 +1385,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     }
 
     @IBAction func closeTab(_ sender: Any?) {
-        guard let window = window else { return }
-        guard window.tabGroup?.windows.count ?? 0 > 1 else {
+        guard tabWindows.count > 1 else {
             closeWindow(sender)
             return
         }
