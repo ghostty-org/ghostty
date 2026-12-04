@@ -1971,7 +1971,15 @@ const ReflowCursor = struct {
                     // than setting the same grapheme twice. Styles are
                     // copied last, after their own capacity check, so
                     // a failed write never leaves one behind.
-                    self.clearPartialCell();
+                    const cell = self.page_cell;
+                    if (cell.hasGrapheme()) {
+                        self.page.clearGrapheme(cell);
+                        self.page.updateRowGraphemeFlag(self.page_row);
+                    }
+                    if (cell.hyperlink) {
+                        self.page.clearHyperlink(cell);
+                        self.page.updateRowHyperlinkFlag(self.page_row);
+                    }
 
                     // Do NOT increment x so that we retry writing
                     // the same existing cell.
@@ -2809,21 +2817,6 @@ const ReflowCursor = struct {
         if (old_page.size.rows == 0) {
             list.pages.remove(old_node);
             list.destroyNode(old_node);
-        }
-    }
-
-    /// Release the grapheme and hyperlink a failed `writeCell` may have
-    /// left in the cursor's cell, so that writing the same source cell
-    /// again doesn't find them already set.
-    fn clearPartialCell(self: *ReflowCursor) void {
-        const cell = self.page_cell;
-        if (cell.hasGrapheme()) {
-            self.page.clearGrapheme(cell);
-            self.page.updateRowGraphemeFlag(self.page_row);
-        }
-        if (cell.hyperlink) {
-            self.page.clearHyperlink(cell);
-            self.page.updateRowHyperlinkFlag(self.page_row);
         }
     }
 
