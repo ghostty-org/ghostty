@@ -476,6 +476,10 @@ fn transmitAnimationFrame(
         // Not the first frame, so continue loading similar to transmit
         // but this is for a subsequent frame.
         var result = loading.response;
+        checkLoadLimit(io, alloc, terminal, cmd.data) catch |err| {
+            encodeError(&result, err);
+            return result;
+        };
         loading.addData(alloc, cmd.data) catch |err| {
             encodeError(&result, err);
             return result;
@@ -1060,6 +1064,23 @@ fn abandonLoad(
     if (replaced) |id| deleteReplacedImage(io, alloc, terminal, id);
 }
 
+/// Abandon the load in progress if adding `data` would take it past the
+/// storage limit. The limit is otherwise only checked when the image is
+/// complete, so a chunked transmission that never sends its final chunk
+/// could hold up to max_size bytes regardless of the limit.
+fn checkLoadLimit(
+    io: std.Io,
+    alloc: Allocator,
+    terminal: *Terminal,
+    data: []const u8,
+) error{InvalidData}!void {
+    const storage = &terminal.screens.active.kitty_images;
+    const loading = storage.loading orelse return;
+    if (loading.data.items.len + data.len <= storage.total_limit) return;
+    abandonLoad(io, alloc, terminal);
+    return error.InvalidData;
+}
+
 /// Load the image that `cmd` transmits and add it to storage. A chunked
 /// transmission (m=1) is only added to storage on its final chunk
 /// (m=0). Until then, the result has `more` set.
@@ -1093,6 +1114,8 @@ fn loadAndAddImage(
 } {
     const t = cmd.transmission().?;
     const storage = &terminal.screens.active.kitty_images;
+
+    try checkLoadLimit(io, alloc, terminal, cmd.data);
 
     // Determine our image. This also handles chunking and early exit.
     var loading: LoadingImage = if (storage.loading) |loading| loading: {
@@ -1589,6 +1612,79 @@ test "kittygfx delete aborts chunked image load" {
         try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
     }
     try testing.expectEqual(@as(usize, 6), storage.imageById(1).?.data.len());
+}
+
+test "kittygfx chunked load past the storage limit is abandoned" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=3,i=1,m=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+    }
+    {
+        const cmd = try command.Parser.parseString(alloc, "m=1;AAAA");
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+    }
+    try testing.expectEqual(@as(usize, 6), storage.loading.?.data.items.len);
+
+    // The third chunk would make 9 bytes, past the 8 byte limit.
+    {
+        const cmd = try command.Parser.parseString(alloc, "m=1;AAAA");
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) == null);
+}
+
+test "kittygfx chunked animation frame past the storage limit is abandoned" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 8);
+    const storage = &t.screens.active.kitty_images;
+
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=1,v=1,i=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=f,f=24,s=1,v=1,i=1,m=1;AAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+    }
+    try testing.expect(storage.loading != null);
+    {
+        const cmd = try command.Parser.parseString(alloc, "m=1;AAAAAAAAAAAA");
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expect(!resp.ok());
+    }
+    try testing.expect(storage.loading == null);
+    try testing.expect(storage.imageById(1) != null);
 }
 
 test "kittygfx non-direct transmission abandons chunked image load" {
