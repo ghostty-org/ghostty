@@ -176,13 +176,13 @@ pub fn initStaticAppleUniversal(
         b,
         cfg,
         deps,
-        Config.genericMacOSTarget(b, .aarch64),
+        Config.genericMacOSTarget(b, .aarch64, Config.osVersionMinLibVt(.macos)),
     );
     const x86_64_zig = try zig.retarget(
         b,
         cfg,
         deps,
-        Config.genericMacOSTarget(b, .x86_64),
+        Config.genericMacOSTarget(b, .x86_64, Config.osVersionMinLibVt(.macos)),
     );
     const aarch64 = try initStatic(b, &aarch64_zig);
     const x86_64 = try initStatic(b, &x86_64_zig);

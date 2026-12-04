@@ -147,11 +147,11 @@ pub fn initMacOSUniversal(
 ) !GhosttyLib {
     const aarch64 = try initStatic(b, &try original_deps.retarget(
         b,
-        Config.genericMacOSTarget(b, .aarch64),
+        Config.genericMacOSTarget(b, .aarch64, Config.osVersionMin(.macos)),
     ));
     const x86_64 = try initStatic(b, &try original_deps.retarget(
         b,
-        Config.genericMacOSTarget(b, .x86_64),
+        Config.genericMacOSTarget(b, .x86_64, Config.osVersionMin(.macos)),
     ));
 
     const universal = LipoStep.create(b, .{
