@@ -113,7 +113,7 @@ int main() {
   print_selection(terminal, "double-click drag", &drag_selection);
   //! [selection-word-between]
 
-  // Triple-click style line selection. With semantic prompt boundaries enabled,
+  // Line selection, trimmed of whitespace. With semantic prompt boundaries enabled,
   // this selects only the input area rather than the leading "$ " prompt.
   GhosttyTerminalSelectLineOptions line = GHOSTTY_INIT_SIZED(GhosttyTerminalSelectLineOptions);
   line.ref = ref_at(terminal, 2, 0); // the "git status" input area

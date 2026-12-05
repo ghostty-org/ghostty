@@ -687,7 +687,7 @@ fn pressSelection(
     return switch (self.left_click_behavior) {
         .cell => null,
         .word => screen.selectWord(p.pin, p.word_boundary_codepoints),
-        .line => screen.selectLine(.{ .pin = p.pin }),
+        .line => screen.selectLine(.{ .pin = p.pin, .whitespace = null }),
         .output => screen.selectOutput(p.pin),
     };
 }
@@ -884,19 +884,16 @@ fn dragSelectionLine(
     click_pin: Pin,
     drag_pin: Pin,
 ) ?Selection {
-    // Get the line selection under our current drag point. If the line is
-    // blank, we fall back to selecting it so the selection doesn't disappear.
-    const line = screen.selectLine(.{ .pin = drag_pin }) orelse
-        screen.selectLine(.{ .pin = drag_pin, .whitespace = null }) orelse
-        return null;
-
-    // Get the selection under our click point. We first try to trim
-    // whitespace if we've selected a word. But if no word exists then
-    // we select the blank line.
-    const sel_ = screen.selectLine(.{ .pin = click_pin }) orelse
-        screen.selectLine(.{ .pin = click_pin, .whitespace = null });
-
-    var sel = sel_ orelse return null;
+    // Lines are selected whole, including leading and trailing whitespace,
+    // so copied indentation is kept and blank lines stay selected.
+    const line = screen.selectLine(.{
+        .pin = drag_pin,
+        .whitespace = null,
+    }) orelse return null;
+    var sel = screen.selectLine(.{
+        .pin = click_pin,
+        .whitespace = null,
+    }) orelse return null;
     if (drag_pin.before(click_pin)) {
         sel.startPtr().* = line.start();
     } else {
@@ -1450,7 +1447,7 @@ test "SelectionGesture press returns standard click selections" {
 
     try testing.expectEqualDeep(Selection.init(
         testPin(&t, 0, 0),
-        testPin(&t, 9, 0),
+        testPin(&t, 19, 0),
         false,
     ), (try gesture.press(&t, event)).?);
 }
@@ -1475,14 +1472,14 @@ test "SelectionGesture press behaviors choose press and drag behavior" {
     try testing.expectEqual(.line, gesture.left_click_behavior);
     try testing.expectEqualDeep(Selection.init(
         testPin(&t, 0, 0),
-        testPin(&t, 9, 0),
+        testPin(&t, 19, 0),
         false,
     ), double_click);
 
     const line_drag = gesture.drag(&t, testDrag(&t, 2, 2, 20, 50)).?;
     try testing.expectEqualDeep(Selection.init(
         testPin(&t, 0, 0),
-        testPin(&t, 9, 2),
+        testPin(&t, 19, 2),
         false,
     ), line_drag);
 }
@@ -1921,7 +1918,7 @@ test "SelectionGesture triple-click drag selects by line" {
 
     try testing.expectEqualDeep(Selection.init(
         testPin(&t, 0, 0),
-        testPin(&t, 9, 2),
+        testPin(&t, 19, 2),
         false,
     ), sel);
 }
@@ -1943,9 +1940,36 @@ test "SelectionGesture triple-click drag selects by line backwards" {
 
     try testing.expectEqualDeep(Selection.init(
         testPin(&t, 0, 0),
-        testPin(&t, 9, 2),
+        testPin(&t, 19, 2),
         false,
     ), sel);
+}
+
+test "SelectionGesture triple-click keeps indentation" {
+    var t = try Terminal.init(testing.io, testing.allocator, .{ .cols = 20, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    try t.printString("    let x = 1;\n        y();");
+
+    var gesture: SelectionGesture = .init;
+    defer gesture.deinit(&t);
+
+    const time = std.Io.Timestamp.now(testing.io, .awake);
+    _ = try gesture.press(&t, testPress(&t, 6, 0, time));
+    _ = try gesture.press(&t, testPress(&t, 6, 0, time));
+    const sel = (try gesture.press(&t, testPress(&t, 6, 0, time))).?;
+
+    try testing.expectEqualDeep(Selection.init(
+        testPin(&t, 0, 0),
+        testPin(&t, 19, 0),
+        false,
+    ), sel);
+
+    const dragged = gesture.drag(&t, testDrag(&t, 2, 1, 20, 50)).?;
+    const str = try t.screens.active.selectionString(testing.allocator, .{
+        .sel = dragged,
+    });
+    defer testing.allocator.free(str);
+    try testing.expectEqualStrings("    let x = 1;\n        y();", str);
 }
 
 test "SelectionGesture triple-click drag extends selection through blank line" {
