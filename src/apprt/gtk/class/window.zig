@@ -271,6 +271,11 @@ pub const Window = extern struct {
         previous_page: ?*adw.TabPage = null,
         displaced_page: ?*adw.TabPage = null,
 
+        /// Owned refs to the detached page and its previous page, in case
+        /// the drag is cancelled and the detached page is selected again.
+        returning_page: ?*adw.TabPage = null,
+        returning_previous: ?*adw.TabPage = null,
+
         /// The configuration that this surface is using.
         config: ?*Config = null,
 
@@ -325,10 +330,24 @@ pub const Window = extern struct {
         fn clearPageRefs(priv: *Private) void {
             setPageRef(&priv.previous_page, null);
             setPageRef(&priv.displaced_page, null);
+            priv.clearReturningRefs();
+        }
+
+        fn clearReturningRefs(priv: *Private) void {
+            setPageRef(&priv.returning_page, null);
+            setPageRef(&priv.returning_previous, null);
         }
 
         fn selectPage(priv: *Private, page: *adw.TabPage) void {
             if (priv.selected_page == page) return;
+            if (priv.returning_page == page) {
+                setPageRef(&priv.previous_page, priv.returning_previous);
+                setPageRef(&priv.displaced_page, null);
+                priv.clearReturningRefs();
+                priv.selected_page = page;
+                return;
+            }
+            priv.clearReturningRefs();
             if (priv.selected_page) |old| {
                 setPageRef(&priv.displaced_page, priv.previous_page);
                 setPageRef(&priv.previous_page, old);
@@ -341,21 +360,27 @@ pub const Window = extern struct {
 
         /// Forget a page we are about to close, before a neighbor is selected.
         fn forgetPage(priv: *Private, page: *adw.TabPage) void {
+            priv.clearReturningRefs();
             if (priv.selected_page == page) priv.selected_page = null;
             if (priv.previous_page == page) setPageRef(&priv.previous_page, null);
         }
 
         /// libadwaita selects a neighbor before it detaches the selected page
         /// (moving it to another window or dragging it out), so the detached
-        /// page has just replaced the previous page. Undo that step. Pages we
-        /// close are forgotten before the detach and never reach this branch.
+        /// page has just replaced the previous page. Undo that step and save
+        /// the pair in case the drag is cancelled. Closing forgets the page
+        /// before it detaches.
         fn pageDetached(priv: *Private, page: *adw.TabPage) void {
             if (priv.previous_page == page) {
                 const displaced = priv.displaced_page;
+                setPageRef(&priv.returning_page, page);
+                setPageRef(&priv.returning_previous, displaced);
                 setPageRef(
                     &priv.previous_page,
                     if (displaced != priv.selected_page) displaced else null,
                 );
+            } else {
+                priv.clearReturningRefs();
             }
             if (priv.selected_page == page) priv.selected_page = null;
             setPageRef(&priv.displaced_page, null);
