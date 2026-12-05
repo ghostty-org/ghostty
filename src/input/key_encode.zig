@@ -123,7 +123,6 @@ fn kitty(
         }
     }
 
-    const all_mods = event.mods;
     const effective_mods = event.effectiveMods();
     const binding_mods = effective_mods.binding();
 
@@ -241,9 +240,16 @@ fn kitty(
             .mods = .fromInput(
                 event.action,
                 event.key,
-                all_mods,
+                event.mods,
             ),
         };
+
+        // On macOS, Option can participate in layout translation. Keep Alt
+        // for shortcuts even if AppKit supplied characters for the key.
+        const option_translates_text = builtin.target.os.tag.isDarwin() and
+            event.mods.translation(opts.macos_option_as_alt).alt;
+        const can_send_text = !seq.mods.preventsText(!option_translates_text);
+        if (can_send_text and event.utf8.len > 0) seq.mods.alt = false;
 
         if (opts.kitty_flags.report_events) {
             seq.event = switch (event.action) {
@@ -291,24 +297,7 @@ fn kitty(
             }
         }
 
-        if (opts.kitty_flags.report_associated and
-            seq.event != .release)
-        associated: {
-            // Determine if the Alt modifier should be treated as an actual
-            // modifier (in which case it prevents associated text) or as
-            // the macOS Option key, which does not prevent associated text.
-            const alt_prevents_text = if (comptime builtin.target.os.tag == .macos)
-                switch (opts.macos_option_as_alt) {
-                    .left => all_mods.sides.alt == .left,
-                    .right => all_mods.sides.alt == .right,
-                    .true => true,
-                    .false => false,
-                }
-            else
-                true;
-
-            if (seq.mods.preventsText(alt_prevents_text)) break :associated;
-
+        if (opts.kitty_flags.report_associated and seq.event != .release and can_send_text) {
             seq.text = event.utf8;
         }
 
@@ -1805,7 +1794,64 @@ test "kitty: report associated with alt text on macOS with option" {
         },
         .macos_option_as_alt = .false,
     });
-    try testing.expectEqualStrings("\x1b[119;3;8721u", writer.buffered());
+    try testing.expectEqualStrings("\x1b[119;;8721u", writer.buffered());
+}
+
+test "kitty: omit Alt for Option text but keep it for Backspace" {
+    if (comptime !builtin.target.os.tag.isDarwin()) return error.SkipZigTest;
+
+    const Side = @import("key_mods.zig").Mod.Side;
+    for ([_]OptionAsAlt{ .false, .true, .left, .right }) |option_as_alt| {
+        for ([_]Side{ .left, .right }) |side| {
+            const sends_alt = switch (option_as_alt) {
+                .false => false,
+                .true => true,
+                .left => side == .left,
+                .right => side == .right,
+            };
+            var buf: [128]u8 = undefined;
+            var writer: std.Io.Writer = .fixed(&buf);
+            try kitty(&writer, .{
+                .key = .digit_8,
+                .mods = .{ .alt = true, .shift = true, .sides = .{ .alt = side } },
+                .utf8 = "{",
+                .unshifted_codepoint = '8',
+            }, .{
+                .kitty_flags = .{ .disambiguate = true, .report_all = true },
+                .macos_option_as_alt = option_as_alt,
+            });
+            try testing.expectEqualStrings(if (sends_alt) "\x1b[56;4u" else "\x1b[56;2u", writer.buffered());
+
+            writer = .fixed(&buf);
+            try kitty(&writer, .{
+                .key = .backspace,
+                .mods = .{ .alt = true, .sides = .{ .alt = side } },
+                .consumed_mods = .{ .alt = true },
+                .utf8 = "",
+            }, .{
+                .kitty_flags = .{ .disambiguate = true },
+                .macos_option_as_alt = option_as_alt,
+            });
+            try testing.expectEqualStrings("\x1b[127;3u", writer.buffered());
+        }
+    }
+}
+
+test "kitty: ctrl+option+a retains Alt on release with translated text" {
+    if (comptime builtin.target.os.tag != .macos) return error.SkipZigTest;
+    var buf: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try kitty(&writer, .{
+        .action = .release,
+        .key = .key_a,
+        .mods = .{ .ctrl = true, .alt = true, .sides = .{ .alt = .right } },
+        .utf8 = "a",
+        .unshifted_codepoint = 'a',
+    }, .{
+        .macos_option_as_alt = .left,
+        .kitty_flags = .{ .report_events = true, .report_all = true, .report_associated = true },
+    });
+    try testing.expectEqualStrings("\x1b[97;7:3u", writer.buffered());
 }
 
 test "kitty: report associated with alt text on macOS with alt" {
