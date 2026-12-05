@@ -716,6 +716,9 @@ pub const Handler = struct {
             .reset_mode => try self.setMode(value.mode, false),
             .save_mode => self.terminal.modes.save(value.mode),
             .restore_mode => {
+                // Restoring writes the mode before setMode can check it.
+                if (self.terminal.ignoresModeChange(value.mode)) return;
+
                 const prev = self.terminal.modes.get(value.mode);
                 const v = self.terminal.modes.restore(value.mode);
 
@@ -2060,6 +2063,8 @@ pub const Handler = struct {
     }
 
     fn setMode(self: *Handler, mode: modes.Mode, enabled: bool) !void {
+        if (self.terminal.ignoresModeChange(mode)) return;
+
         // Synchronized output is reported as a render hold. We only report
         // real changes. Reporting a set during a hold would be harmful
         // because the screen is half-drawn at that point and the callback
@@ -5761,6 +5766,43 @@ test "stream: CSI W with intermediate but no params" {
     defer s.deinit();
 
     s.nextSlice("\x1b[?W");
+}
+
+test "ignore cursor blink mode keeps mode 12 from changing blinking" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{
+        .cols = 80,
+        .rows = 24,
+        .default_cursor_blink = true,
+        .ignore_cursor_blink_mode = true,
+    });
+    defer t.deinit(testing.allocator);
+
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = .init(&t) });
+    defer s.deinit();
+
+    try testing.expect(t.modes.get(.cursor_blinking));
+
+    // Reset, set, and restoring a saved mode are all ignored.
+    s.nextSlice("\x1b[?12l");
+    try testing.expect(t.modes.get(.cursor_blinking));
+    s.nextSlice("\x1b[2 q");
+    try testing.expect(!t.modes.get(.cursor_blinking));
+    s.nextSlice("\x1b[?12h");
+    try testing.expect(!t.modes.get(.cursor_blinking));
+    t.modes.set(.cursor_blinking, true);
+    s.nextSlice("\x1b[?12s");
+    t.modes.set(.cursor_blinking, false);
+    s.nextSlice("\x1b[?12r");
+    try testing.expect(!t.modes.get(.cursor_blinking));
+
+    // DECSCUSR still changes it.
+    s.nextSlice("\x1b[0 q");
+    try testing.expect(t.modes.get(.cursor_blinking));
+
+    // Without the option, mode 12 applies.
+    t.cursor.ignore_blink_mode = false;
+    s.nextSlice("\x1b[?12l");
+    try testing.expect(!t.modes.get(.cursor_blinking));
 }
 
 test "window_title effect is called" {
