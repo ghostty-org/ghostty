@@ -146,7 +146,7 @@ jobs:
 
       - name: Install sentry-cli
         run: |
-          curl -sL https://sentry.io/get-cli/ | bash
+          curl -sL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=3.8.2 bash
 
       - name: Download dSYM
         run: |
@@ -169,7 +169,7 @@ jobs:
 
       - name: Install sentry-cli
         run: |
-          curl -sL https://sentry.io/get-cli/ | bash
+          curl -sL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=3.8.2 bash
 
       - name: Download dSYM
         run: |
@@ -192,7 +192,7 @@ jobs:
 
       - name: Install sentry-cli
         run: |
-          curl -sL https://sentry.io/get-cli/ | bash
+          curl -sL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=3.8.2 bash
 
       - name: Download dSYM
         run: |
