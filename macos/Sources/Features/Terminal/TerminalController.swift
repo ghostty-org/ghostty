@@ -1800,9 +1800,6 @@ extension TerminalController {
     @MainActor private final class TabSelection {
         private weak var current: NSWindow?
         private(set) weak var previous: NSWindow?
-        // Selection history to restore if a detached tab returns.
-        private weak var returning: NSWindow?
-        private weak var returningPrevious: NSWindow?
         private var observations: [NSKeyValueObservation] = []
         private var changingWindows = 0
 
@@ -1810,7 +1807,13 @@ extension TerminalController {
             current = group.selectedWindow
             observations = [
                 group.observe(\.selectedWindow) { [weak self] group, _ in
-                    MainActor.assumeIsolated { self?.update(in: group) }
+                    MainActor.assumeIsolated {
+                        // AppKit selects a neighbor while a tab is dragged out of the tab bar and
+                        // selects the tab again if it is dropped back, so ignore it during the drag.
+                        // A tab dropped elsewhere leaves the group and updates through `windows`.
+                        guard NSApp.currentEvent?.type != .leftMouseDragged else { return }
+                        self?.update(in: group)
+                    }
                 },
                 group.observe(\.windows, options: [.prior]) { [weak self] group, change in
                     MainActor.assumeIsolated {
@@ -1827,7 +1830,6 @@ extension TerminalController {
         func forget(_ window: NSWindow) {
             if current === window { current = nil }
             if previous === window { previous = nil }
-            clearReturning()
         }
 
         // AppKit selects a neighbor before removing a window from the group.
@@ -1844,31 +1846,12 @@ extension TerminalController {
         private func update(in group: NSWindowTabGroup) {
             guard changingWindows == 0 else { return }
             let windows = group.windows
-            var currentLeft = false
-            if let current, !windows.contains(current) {
-                returning = current
-                returningPrevious = previous
-                self.current = nil
-                currentLeft = true
-            }
+            if let current, !windows.contains(current) { self.current = nil }
             if let previous, !windows.contains(previous) { self.previous = nil }
             guard let selected = group.selectedWindow, selected !== current else { return }
-            if !currentLeft, selected === returning {
-                previous = nil
-                if let returningPrevious, returningPrevious !== selected, windows.contains(returningPrevious) {
-                    previous = returningPrevious
-                }
-            } else {
-                if let current { previous = current }
-                if previous === selected { previous = nil }
-            }
+            if let current { previous = current }
+            if previous === selected { previous = nil }
             current = selected
-            if !currentLeft { clearReturning() }
-        }
-
-        private func clearReturning() {
-            returning = nil
-            returningPrevious = nil
         }
     }
 
