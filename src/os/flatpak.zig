@@ -347,9 +347,9 @@ pub const FlatpakHostCommand = struct {
         // Build our arguments for the file descriptors.
         const fd_builder = gio_c.g_variant_builder_new(gio_c.G_VARIANT_TYPE("a{uh}"));
         defer gio_c.g_variant_builder_unref(fd_builder);
-        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 0), self.stdin);
-        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 1), self.stdout);
-        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 2), self.stderr);
+        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 0), @as(c_int, 0));
+        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 1), @as(c_int, 1));
+        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 2), @as(c_int, 2));
 
         // Build our env vars
         const env_builder = gio_c.g_variant_builder_new(gio_c.G_VARIANT_TYPE("a{ss}"));
