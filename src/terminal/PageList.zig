@@ -1963,6 +1963,24 @@ const ReflowCursor = struct {
                     // Move our last row to a new page.
                     try self.moveLastRowToNewPage(list, cap);
 
+                    // The failed write may have left managed memory
+                    // in the destination cell, for example a grapheme
+                    // set before its hyperlink ran out of space, and
+                    // the row we just moved carried it along. Release
+                    // it so the retry starts from a clean cell rather
+                    // than setting the same grapheme twice. Styles are
+                    // copied last, after their own capacity check, so
+                    // a failed write never leaves one behind.
+                    const cell = self.page_cell;
+                    if (cell.hasGrapheme()) {
+                        self.page.clearGrapheme(cell);
+                        self.page.updateRowGraphemeFlag(self.page_row);
+                    }
+                    if (cell.hyperlink) {
+                        self.page.clearHyperlink(cell);
+                        self.page.updateRowHyperlinkFlag(self.page_row);
+                    }
+
                     // Do NOT increment x so that we retry writing
                     // the same existing cell.
                 },
@@ -20836,6 +20854,97 @@ test "PageList resize reflow moves a joined row that outgrew its source page" {
     const rac = tracked.rowAndCell();
     try testing.expectEqual(@as(u21, 'b'), rac.cell.codepoint());
     try testing.expect(rac.cell.hyperlink);
+}
+
+test "PageList resize reflow grapheme cell whose hyperlink is out of space" {
+    // A grapheme cell is copied in stages: its grapheme first, then its
+    // hyperlink. If the hyperlink can't fit, reflow moves the row to a
+    // new page and writes the cell again, so the grapheme that already
+    // came along with the row must not be set a second time.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 2, .rows = 10, .max_size = 0 });
+    defer s.deinit();
+
+    // Fill the first page's rows and start a second page.
+    {
+        const page = s.pages.first.?.page();
+        page.pauseIntegrityChecks(true);
+        for (page.size.rows..page.capacity.rows) |_| _ = try s.grow();
+        page.pauseIntegrityChecks(false);
+        try s.growRows(1);
+        try testing.expectEqual(@as(usize, 2), s.totalPages());
+    }
+
+    // Give every cell at the end of the first page its own hyperlink
+    // until the hyperlink set can't grow any further. A destination
+    // page inherits this capacity, so it can hold these links and
+    // nothing more.
+    var node = s.pages.first.?;
+    var n: u32 = 0;
+    fill: while (true) {
+        const page = node.page();
+        const y = page.size.rows - 1 - n / 2;
+        try testing.expect(y > 0);
+        const id = page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        }) catch |err| switch (err) {
+            error.StringsOutOfMemory => {
+                node = try s.increaseCapacity(node, .string_bytes);
+                continue;
+            },
+            error.SetOutOfMemory => {
+                node = s.increaseCapacity(node, .hyperlink_bytes) catch |err2| switch (err2) {
+                    error.OutOfSpace => break :fill,
+                    else => return err2,
+                };
+                continue;
+            },
+            error.SetNeedsRehash => return err,
+        };
+        const rac = page.getRowAndCell(n % 2, y);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'A' } },
+        };
+        page.setHyperlink(rac.row, rac.cell, id) catch {
+            page.hyperlink_set.release(page.memory, id);
+            rac.cell.* = .{};
+            node = try s.increaseCapacity(node, .hyperlink_cells);
+            continue;
+        };
+        n += 1;
+    }
+
+    // The first cell of the second page is a grapheme with a link of
+    // its own, which the destination page has no room left for.
+    const tracked = tracked: {
+        const page = s.pages.last.?.page();
+        const rac = page.getRowAndCell(0, 0);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'a' } },
+        };
+        try page.appendGrapheme(rac.row, rac.cell, 0x0301);
+        const id = try page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        });
+        try page.setHyperlink(rac.row, rac.cell, id);
+        break :tracked try s.trackPin(.{ .node = s.pages.last.?, .x = 0, .y = 0 });
+    };
+    defer s.untrackPin(tracked);
+
+    // At one column, both pages reflow into the same destination page.
+    try s.resize(.{ .cols = 1, .reflow = true });
+
+    // The cell keeps its grapheme.
+    const rac = tracked.rowAndCell();
+    const page = tracked.node.page();
+    try testing.expectEqual(@as(u21, 'a'), rac.cell.codepoint());
+    try testing.expectEqualSlices(u21, &.{0x0301}, page.lookupGrapheme(rac.cell).?);
 }
 
 test "PageList resize grow cols with unwrap fixes viewport pin" {
