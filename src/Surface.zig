@@ -5346,6 +5346,20 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             );
         },
 
+        .colorize_tab => |v| return try self.rt_app.performAction(
+            .{ .surface = self },
+            .colorize_tab,
+            switch (v) {
+                .custom => |rgb| .{ .color = .custom, .r = rgb.r, .g = rgb.g, .b = rgb.b },
+                inline else => |_, tag| .{
+                    .color = @field(apprt.action.ColorizeTab.Color, @tagName(tag)),
+                    .r = 0,
+                    .g = 0,
+                    .b = 0,
+                },
+            },
+        ),
+
         .set_window_title => |v| {
             const title = try self.alloc.dupeSentinel(u8, v, 0);
             defer self.alloc.free(title);
