@@ -1,29 +1,34 @@
 const std = @import("std");
 
 const Config = @import("../config/Config.zig");
+const completion = @import("completion.zig");
 const Action = @import("../cli.zig").ghostty.Action;
 
 /// A zsh completions configuration that contains all the available commands
 /// and options.
-pub const completions = comptimeGenerateZshCompletions();
+///
+/// Values are only completed for options that apply to the target `os`.
+pub fn completions(comptime os: std.Target.Os.Tag) []const u8 {
+    return comptime comptimeGenerateZshCompletions(os);
+}
 
 const equals_required = "=-:::";
 
-fn comptimeGenerateZshCompletions() []const u8 {
+fn comptimeGenerateZshCompletions(comptime os: std.Target.Os.Tag) []const u8 {
     comptime {
         @setEvalBranchQuota(50000);
         var counter: std.Io.Writer.Discarding = .init(&.{});
-        try writeZshCompletions(&counter.writer);
+        try writeZshCompletions(&counter.writer, os);
 
         var buf: [counter.count]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&buf);
-        try writeZshCompletions(&writer);
+        try writeZshCompletions(&writer, os);
         const final = buf;
         return final[0..writer.end];
     }
 }
 
-fn writeZshCompletions(writer: *std.Io.Writer) !void {
+fn writeZshCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !void {
     try writer.writeAll(
         \\#compdef ghostty
         \\
@@ -72,6 +77,17 @@ fn writeZshCompletions(writer: *std.Io.Writer) !void {
                         if (i > 0) try writer.writeAll(" ");
                         try writer.writeAll(enum_name);
                     }
+                    try writer.writeAll(")");
+                },
+                .@"union" => {
+                    const values = completion.unionValues(@FieldType(Config, name), os);
+                    try writer.writeAll(equals_required);
+                    try writer.writeAll("(");
+                    for (values, 0..) |value, i| {
+                        if (i > 0) try writer.writeAll(" ");
+                        try writer.writeAll(value);
+                    }
+                    if (values.len == 0) try writer.writeAll(" ");
                     try writer.writeAll(")");
                 },
                 .@"struct" => |info| {
