@@ -1212,42 +1212,6 @@ jobs:
             exit 1
           fi
 
-  trigger-snap:
-    if: github.event_name != 'pull_request'
-    runs-on: namespace-profile-ghostty-xsm
-    needs: [build-dist, build-snap]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Trigger Snap workflow
-        run: |
-          gh workflow run \
-            snap.yml \
-            --ref ${{ github.ref_name || 'main' }} \
-            --field source-run-id=${{ github.run_id }} \
-            --field source-artifact-id=${{ needs.build-dist.outputs.artifact-id }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  trigger-flatpak:
-    if: github.event_name != 'pull_request'
-    runs-on: namespace-profile-ghostty-xsm
-    needs: [build-dist, build-flatpak]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Trigger Flatpak workflow
-        run: |
-          gh workflow run \
-            flatpak.yml \
-            --ref ${{ github.ref_name || 'main' }} \
-            --field source-run-id=${{ github.run_id }} \
-            --field source-artifact-id=${{ needs.build-dist.outputs.artifact-id }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
   # build-nix-macos:
   #   runs-on: namespace-profile-ghostty-macos-golden
   #   needs: test
