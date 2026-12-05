@@ -46,6 +46,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     /// changes in the list.
     private var tabWindowsHash: Int = 0
 
+    private var tabGroupObservation: NSKeyValueObservation?
+
     /// The initial window presentation is deferred by one runloop turn in a few places so
     /// AppKit can settle tab/window state first. Close actions must cancel it to avoid
     /// re-showing a tab/window that was already closed.
@@ -441,6 +443,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             return nil
         }
 
+        parentController.observeTabGroup()
+
         // Create a new window and add it to the parent
         let controller = TerminalController.init(ghostty, withBaseConfig: baseConfig)
         controller.isBackgroundOpaque = parentController.isBackgroundOpaque
@@ -751,6 +755,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             }
         }
 
+        // The configured neighbor can become selected before the closing tab leaves the group.
+        Self.tabSelections.object(forKey: tabGroup)?.forget(window)
         selectTabBeforeClosing()
         window.close()
     }
@@ -1285,6 +1291,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
     override func windowDidBecomeKey(_ notification: Notification) {
         super.windowDidBecomeKey(notification)
+        observeTabGroup()
         self.relabelTabs()
         self.fixTabBar()
     }
@@ -1595,6 +1602,11 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         // Get our target window
         let targetWindow = tabbedWindows[finalIndex]
 
+        // AppKit briefly detaches tabs while we reorder them below.
+        let selection = Self.trackSelection(in: tabGroup)
+        selection.windowsWillChange()
+        defer { selection.windowsDidChange(in: tabGroup) }
+
         // Moving tabs on macOS 26 RC causes very nasty visual glitches in the titlebar tabs.
         // I believe this is due to messed up constraints for our hacky tab bar. I'd like to
         // find a better workaround. For now, this improves things dramatically.
@@ -1759,6 +1771,91 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             self.windowPositionX = config.windowPositionX
             self.windowPositionY = config.windowPositionY
         }
+    }
+}
+
+// MARK: Tab Selection
+
+extension TerminalController {
+    // Each native tab has its own controller, but its selection belongs to the group.
+    private static let tabSelections = NSMapTable<NSWindowTabGroup, TabSelection>.weakToStrongObjects()
+
+    // Accessing tabGroup materializes AppKit's tab machinery. Start observing
+    // when the window first becomes key or is used as the parent for a new tab.
+    private func observeTabGroup() {
+        guard tabGroupObservation == nil else { return }
+        tabGroupObservation = window?.observe(\.tabGroup, options: [.initial, .new]) { _, change in
+            guard let group = change.newValue ?? nil else { return }
+            MainActor.assumeIsolated { _ = Self.trackSelection(in: group) }
+        }
+    }
+
+    private static func trackSelection(in group: NSWindowTabGroup) -> TabSelection {
+        if let selection = tabSelections.object(forKey: group) { return selection }
+        let selection = TabSelection(group)
+        tabSelections.setObject(selection, forKey: group)
+        return selection
+    }
+
+    @MainActor private final class TabSelection {
+        private weak var current: NSWindow?
+        private(set) weak var previous: NSWindow?
+        private var observations: [NSKeyValueObservation] = []
+        private var changingWindows = 0
+
+        init(_ group: NSWindowTabGroup) {
+            current = group.selectedWindow
+            observations = [
+                group.observe(\.selectedWindow) { [weak self] group, _ in
+                    MainActor.assumeIsolated { self?.update(in: group) }
+                },
+                group.observe(\.windows, options: [.prior]) { [weak self] group, change in
+                    MainActor.assumeIsolated {
+                        if change.isPrior {
+                            self?.windowsWillChange()
+                        } else {
+                            self?.windowsDidChange(in: group)
+                        }
+                    }
+                },
+            ]
+        }
+
+        func forget(_ window: NSWindow) {
+            if current === window { current = nil }
+            if previous === window { previous = nil }
+        }
+
+        // AppKit selects a neighbor before removing a window from the group.
+        // Wait until membership settles to decide whether the old selection is still valid.
+        func windowsWillChange() {
+            changingWindows += 1
+        }
+
+        func windowsDidChange(in group: NSWindowTabGroup) {
+            changingWindows -= 1
+            update(in: group)
+        }
+
+        private func update(in group: NSWindowTabGroup) {
+            guard changingWindows == 0 else { return }
+            let windows = group.windows
+            if let current, !windows.contains(current) { self.current = nil }
+            if let previous, !windows.contains(previous) { self.previous = nil }
+            guard let selected = group.selectedWindow, selected !== current else { return }
+            if let current { previous = current }
+            if previous === selected { previous = nil }
+            current = selected
+        }
+    }
+
+    func gotoLastActiveTab() -> Bool {
+        guard let group = window?.tabGroup,
+              let previous = Self.tabSelections.object(forKey: group)?.previous,
+              previous !== group.selectedWindow,
+              group.windows.contains(previous) else { return false }
+        previous.makeKeyAndOrderFront(nil)
+        return true
     }
 }
 
