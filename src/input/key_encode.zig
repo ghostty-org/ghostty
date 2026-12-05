@@ -257,17 +257,27 @@ fn kitty(
             // Break early if this is a control key
             if (isControl(seq.key)) break :alternates;
 
+            // Text can include transformations from Option/AltGr. Prefer the
+            // layout's Shift-only codepoint, including on textless releases.
+            if (seq.mods.shift) {
+                if (event.shifted_codepoint) |cp| {
+                    if (cp != seq.key and !isControl(cp)) seq.alternates[0] = cp;
+                }
+            }
+
             const view = std.unicode.Utf8View.init(event.utf8) catch {
                 // Assume invalid UTF-8 means no UTF-8.
                 break :alternates;
             };
             var it = view.iterator();
 
-            // If we have a codepoint in our UTF-8 sequence, then we can
-            // report the shifted version.
+            // Frontends without a shifted codepoint retain the text fallback.
             if (it.nextCodepoint()) |cp1| {
-                // Set the first alternate (shifted version)
-                if (cp1 != seq.key and seq.mods.shift) seq.alternates[0] = cp1;
+                if (event.shifted_codepoint == null and
+                    cp1 != seq.key and seq.mods.shift)
+                {
+                    seq.alternates[0] = cp1;
+                }
 
                 // We want to know if there are additional codepoints because
                 // our logic below depends on the utf8 being a single codepoint.
@@ -283,8 +293,7 @@ fn kitty(
                     }
                 }
             } else {
-                // No UTF-8 so we can't report a shifted key but we can still
-                // report a base layout key.
+                // No UTF-8, but we can still report a base layout key.
                 if (event.key.codepoint()) |base| {
                     if (base != seq.key) seq.alternates[1] = base;
                 }
@@ -1576,6 +1585,134 @@ test "kitty: text fallback on repeat" {
         },
     });
     try testing.expectEqualStrings("!", writer.buffered());
+}
+
+test "kitty: shifted layout codepoint independent of Option text" {
+    // Captured Finnish macOS Option+Shift input. Keep associated text and
+    // Shift-only identity separate on press, repeat, and release.
+    const cases = .{
+        .{ key.Key.digit_8, '8', '(', "{", .{
+            "\x1b[56:40;4;123u", "\x1b[56:40;4:2;123u", "\x1b[56:40;4:3u",
+        }, .{
+            "\x1b[56:40;4u", "\x1b[56:40;4:2u", "\x1b[56:40;4:3u",
+        } },
+        .{ key.Key.digit_9, '9', ')', "}", .{
+            "\x1b[57:41;4;125u", "\x1b[57:41;4:2;125u", "\x1b[57:41;4:3u",
+        }, .{
+            "\x1b[57:41;4u", "\x1b[57:41;4:2u", "\x1b[57:41;4:3u",
+        } },
+        .{ key.Key.digit_7, '7', '/', "\\", .{
+            "\x1b[55:47;4;92u", "\x1b[55:47;4:2;92u", "\x1b[55:47;4:3u",
+        }, .{
+            "\x1b[55:47;4u", "\x1b[55:47;4:2u", "\x1b[55:47;4:3u",
+        } },
+    };
+    inline for (cases) |case| {
+        inline for (.{ key.Action.press, key.Action.repeat, key.Action.release }, 0..) |action, i| {
+            var buf: [128]u8 = undefined;
+            var writer: std.Io.Writer = .fixed(&buf);
+            try kitty(&writer, .{
+                .action = action,
+                .key = case[0],
+                .unshifted_codepoint = case[1],
+                .shifted_codepoint = case[2],
+                .utf8 = if (action == .release) "" else case[3],
+                .mods = .{ .shift = true, .alt = true },
+            }, .{
+                .kitty_flags = .{
+                    .report_all = true,
+                    .report_events = true,
+                    .report_alternates = true,
+                    .report_associated = true,
+                },
+            });
+            // Both expect the same shifted key. Only macOS includes the Option-generated text.
+            const expected = if (builtin.target.os.tag == .macos) case[4][i] else case[5][i];
+            try testing.expectEqualStrings(expected, writer.buffered());
+        }
+    }
+}
+
+test "kitty: shifted layout codepoint controls" {
+    const Case = struct {
+        event: key.KeyEvent,
+        expected: []const u8,
+    };
+    const cases: []const Case = &.{
+        // Shift+8 produces '(' in the Finnish layout.
+        .{ .event = .{
+            .key = .digit_8,
+            .unshifted_codepoint = '8',
+            .shifted_codepoint = '(',
+            .utf8 = "(",
+            .mods = .{ .shift = true },
+        }, .expected = "\x1b[56:40;2;40u" },
+        // Shift+8 produces '*' in the US layout.
+        .{ .event = .{
+            .key = .digit_8,
+            .unshifted_codepoint = '8',
+            .shifted_codepoint = '*',
+            .utf8 = "*",
+            .mods = .{ .shift = true },
+        }, .expected = "\x1b[56:42;2;42u" },
+        // A textless shortcut still has a shifted identity.
+        .{ .event = .{
+            .key = .key_a,
+            .unshifted_codepoint = 'a',
+            .shifted_codepoint = 'A',
+            .mods = .{ .ctrl = true, .shift = true },
+        }, .expected = "\x1b[97:65;6u" },
+        // Alt+! (Alt+Shift+1 on Finnish) remains a textless shortcut.
+        .{ .event = .{
+            .key = .digit_1,
+            .unshifted_codepoint = '1',
+            .shifted_codepoint = '!',
+            .mods = .{ .alt = true, .shift = true },
+        }, .expected = "\x1b[49:33;4u" },
+        // Do not report Shift alternates unless Shift is held.
+        .{ .event = .{
+            .key = .digit_8,
+            .unshifted_codepoint = '8',
+            .shifted_codepoint = '(',
+            .utf8 = "8",
+        }, .expected = "\x1b[56;;56u" },
+        // An explicit matching codepoint must not fall back to generated text.
+        .{ .event = .{
+            .key = .key_a,
+            .unshifted_codepoint = 'a',
+            .shifted_codepoint = 'a',
+            .utf8 = "A",
+            .mods = .{ .shift = true },
+        }, .expected = "\x1b[97;2;65u" },
+        // The unshifted key is lowercase 'a'. With no shifted codepoint supplied,
+        // the encoder uses the uppercase 'A' from the event text as the shifted key.
+        .{ .event = .{
+            .key = .key_a,
+            .unshifted_codepoint = 'a',
+            .utf8 = "A",
+            .mods = .{ .shift = true },
+        }, .expected = "\x1b[97:65;2;65u" },
+        // Non-ASCII layout keys preserve both alternates.
+        .{ .event = .{
+            .key = .quote,
+            .unshifted_codepoint = 'ä',
+            .shifted_codepoint = 'Ä',
+            .utf8 = "Ä",
+            .mods = .{ .shift = true },
+        }, .expected = "\x1b[228:196:39;2;196u" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try kitty(&writer, case.event, .{
+            .kitty_flags = .{
+                .report_all = true,
+                .report_alternates = true,
+                .report_associated = true,
+            },
+        });
+        try testing.expectEqualStrings(case.expected, writer.buffered());
+    }
 }
 
 test "kitty: shift+a on US keyboard" {
