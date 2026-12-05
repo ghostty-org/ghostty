@@ -2,28 +2,33 @@
 const std = @import("std");
 
 const Config = @import("../config/Config.zig");
+const completion = @import("completion.zig");
 const Action = @import("../cli.zig").ghostty.Action;
 const help_strings = @import("help_strings");
 
 /// A fish completions configuration that contains all the available commands
 /// and options.
-pub const completions = comptimeGenerateCompletions();
+///
+/// Values are only completed for options that apply to the target `os`.
+pub fn completions(comptime os: std.Target.Os.Tag) []const u8 {
+    return comptime comptimeGenerateCompletions(os);
+}
 
-fn comptimeGenerateCompletions() []const u8 {
+fn comptimeGenerateCompletions(comptime os: std.Target.Os.Tag) []const u8 {
     comptime {
         @setEvalBranchQuota(50000);
         var counter: std.Io.Writer.Discarding = .init(&.{});
-        try writeCompletions(&counter.writer);
+        try writeCompletions(&counter.writer, os);
 
         var buf: [counter.count]u8 = undefined;
         var writer: std.Io.Writer = .fixed(&buf);
-        try writeCompletions(&writer);
+        try writeCompletions(&writer, os);
         const final = buf;
         return final[0..writer.end];
     }
 }
 
-fn writeCompletions(writer: *std.Io.Writer) !void {
+fn writeCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !void {
     {
         try writer.writeAll("set -l commands \"");
         var count: usize = 0;
@@ -60,6 +65,14 @@ fn writeCompletions(writer: *std.Io.Writer) !void {
                 .@"enum" => |info| {
                     try writer.writeAll(" -a \"");
                     for (info.field_names, 0..) |f, i| {
+                        if (i > 0) try writer.writeAll(" ");
+                        try writer.writeAll(f);
+                    }
+                    try writer.writeAll("\"");
+                },
+                .@"union" => if (completion.unionValues(field_type, os).len > 0) {
+                    try writer.writeAll(" -a \"");
+                    for (completion.unionValues(field_type, os), 0..) |f, i| {
                         if (i > 0) try writer.writeAll(" ");
                         try writer.writeAll(f);
                     }

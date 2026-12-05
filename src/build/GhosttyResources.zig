@@ -27,6 +27,16 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
 
     deps.help_strings.addImport(build_data_exe);
 
+    // The exe runs on the host but generates data for the target, such
+    // as shell completions that only complete values for the target OS.
+    const build_data_options = b.addOptions();
+    build_data_options.addOption(
+        std.Target.Os.Tag,
+        "target_os",
+        cfg.target.result.os.tag,
+    );
+    build_data_exe.root_module.addOptions("build_data_options", build_data_options);
+
     // Terminfo
     terminfo: {
         const os_tag = cfg.target.result.os.tag;
