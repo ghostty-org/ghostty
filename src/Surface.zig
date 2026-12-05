@@ -184,6 +184,10 @@ command_timer: ?std.Io.Timestamp = null,
 /// Search state
 search: ?Search = null,
 
+/// The URL of the link that was under the pointer when the context menu
+/// was last opened, if there was one. See `contextMenuLink`.
+context_menu_link: ?[:0]const u8 = null,
+
 /// Used to rate limit BEL handling.
 last_bell_time: ?std.Io.Timestamp = null,
 
@@ -829,6 +833,8 @@ pub fn init(
 pub fn deinit(self: *Surface) void {
     // Stop search thread
     if (self.search) |*s| s.deinit();
+
+    if (self.context_menu_link) |v| self.alloc.free(v);
 
     // Stop rendering thread
     {
@@ -2163,6 +2169,78 @@ pub fn hasSelection(self: *const Surface) bool {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
     return self.io.terminal.screens.active.selection != null;
+}
+
+/// Returns the URL of the link that was under the pointer when the
+/// context menu was last opened, or null if there wasn't one. Apprts
+/// use this to offer a "Copy Link" item in the context menu. The
+/// surface owns the value, which is valid until the next right-click.
+///
+/// An OSC 8 hyperlink's URL is its URI, and a link matched by the
+/// `link` configuration is its matched text. Unlike opening a link,
+/// this doesn't require holding any modifiers.
+pub fn contextMenuLink(self: *const Surface) ?[:0]const u8 {
+    return self.context_menu_link;
+}
+
+/// Copies `contextMenuLink` to the standard clipboard. Returns false if
+/// there is no link to copy.
+pub fn copyContextMenuLink(self: *Surface) !bool {
+    const url = self.context_menu_link orelse return false;
+    try self.rt_surface.setClipboard(.standard, &.{.{
+        .mime = "text/plain",
+        .data = url,
+    }}, false);
+    return true;
+}
+
+/// Records the URL of the link at the given pin for `contextMenuLink`.
+///
+/// Requires the renderer state mutex is held.
+fn setContextMenuLink(self: *Surface, pin: terminal.Pin) void {
+    if (self.context_menu_link) |v| self.alloc.free(v);
+    self.context_menu_link = linkURL(
+        self.alloc,
+        self.renderer_state.terminal.screens.active,
+        self.config.links,
+        self.config.link_osc8,
+        pin,
+    ) catch |err| err: {
+        log.warn("error finding link for context menu err={}", .{err});
+        break :err null;
+    };
+}
+
+/// Returns the URL of the link at the given pin on the given screen,
+/// ignoring the modifiers that opening a link requires. An OSC 8
+/// hyperlink (if `osc8` is true) takes precedence over the configured
+/// `links`. The caller owns the returned value.
+fn linkURL(
+    alloc: Allocator,
+    screen: *terminal.Screen,
+    links: []const DerivedConfig.Link,
+    osc8: bool,
+    pin: terminal.Pin,
+) !?[:0]const u8 {
+    if (osc8) hyperlink: {
+        const page = pin.node.page();
+        const cell = pin.rowAndCell().cell;
+        const id = page.lookupHyperlink(cell) orelse break :hyperlink;
+        const entry = page.hyperlink_set.get(page.memory, id);
+        return try alloc.dupeSentinel(u8, entry.uri.slice(page.memory), 0);
+    }
+
+    const link = try findLink(alloc, screen, links, pin, null) orelse return null;
+    return switch (link.action) {
+        .open => try screen.selectionString(
+            alloc,
+            .{ .sel = link.selection, .trim = false },
+        ),
+
+        // Only OSC 8 hyperlinks have this action, and we handled
+        // those above.
+        ._open_osc8 => null,
+    };
 }
 
 /// Returns the selected text. This is allocated.
@@ -4232,6 +4310,10 @@ pub fn mouseButtonCallback(
         switch (self.config.right_click_action) {
             .ignore => {},
             .@"context-menu" => {
+                // Remember any link under the pointer so the context
+                // menu can offer to copy it.
+                self.setContextMenuLink(pin);
+
                 // If we already have a selection and the selection contains
                 // where we clicked then we don't want to modify the selection.
                 if (self.io.terminal.screens.active.selection) |prev_sel| {
@@ -4499,9 +4581,26 @@ fn linkAtPin(
     mouse_pin: terminal.Pin,
     mouse_mods: ?input.Mods,
 ) !?Link {
-    if (self.config.links.len == 0) return null;
+    return findLink(
+        self.alloc,
+        self.renderer_state.terminal.screens.active,
+        self.config.links,
+        mouse_pin,
+        mouse_mods,
+    );
+}
 
-    const screen: *terminal.Screen = self.renderer_state.terminal.screens.active;
+/// Returns the configured link that contains the given pin on the given
+/// screen, if any. See `Surface.linkAtPin`.
+fn findLink(
+    alloc: Allocator,
+    screen: *terminal.Screen,
+    links: []const DerivedConfig.Link,
+    mouse_pin: terminal.Pin,
+    mouse_mods: ?input.Mods,
+) !?Link {
+    if (links.len == 0) return null;
+
     const line = screen.selectLine(.{
         .pin = mouse_pin,
         .whitespace = null,
@@ -4510,13 +4609,13 @@ fn linkAtPin(
         .semantic_prompt_boundary = true,
     }) orelse return null;
 
-    const strmap = try screen.selectionStringMap(self.alloc, .{
+    const strmap = try screen.selectionStringMap(alloc, .{
         .sel = line,
         .trim = false,
     });
-    defer strmap.deinit(self.alloc);
+    defer strmap.deinit(alloc);
 
-    for (self.config.links) |link| {
+    for (links) |link| {
         // Skip highlight/mods check when mouse_mods is null (double-click mode)
         if (mouse_mods) |mods| switch (link.highlight) {
             .always, .hover => {},
@@ -6752,5 +6851,58 @@ test "promptClickRelativeRow" {
             pages.pointFromPin(.viewport, prompt) == null,
         );
         try testing.expectEqual(case.expected, promptClickRelativeRow(&pages, prompt, click));
+    }
+}
+
+test "linkURL" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    try oni.testing.ensureInit();
+
+    // The default configuration has a link for URLs.
+    var config = try configpkg.Config.default(alloc);
+    defer config.deinit();
+    var derived = try DerivedConfig.init(alloc, &config);
+    defer derived.deinit();
+    try testing.expect(derived.links.len > 0);
+
+    var t: terminal.Terminal = try .init(testing.io, alloc, .{ .cols = 40, .rows = 3 });
+    defer t.deinit(alloc);
+    var stream = t.vtStream();
+    defer stream.deinit();
+
+    // An OSC 8 hyperlink whose text isn't its URI, a plain URL, and
+    // plain text.
+    stream.nextSlice("\x1b]8;;https://ghostty.org\x1b\\Click me\x1b]8;;\x1b\\\r\n");
+    stream.nextSlice("see https://example.com/a for more\r\n");
+    stream.nextSlice("nothing here");
+
+    const screen = t.screens.active;
+    const Case = struct {
+        x: u16,
+        y: u16,
+        osc8: bool,
+        expected: ?[]const u8,
+    };
+    const cases = [_]Case{
+        // The OSC 8 URI, not the text it is on.
+        .{ .x = 2, .y = 0, .osc8 = true, .expected = "https://ghostty.org" },
+        // With OSC 8 links disabled, the text matches no link.
+        .{ .x = 2, .y = 0, .osc8 = false, .expected = null },
+        // A URL matched by the configured link.
+        .{ .x = 10, .y = 1, .osc8 = true, .expected = "https://example.com/a" },
+        // No link.
+        .{ .x = 1, .y = 1, .osc8 = true, .expected = null },
+        .{ .x = 3, .y = 2, .osc8 = true, .expected = null },
+    };
+    for (cases) |case| {
+        const pin = screen.pages.pin(.{ .active = .{ .x = case.x, .y = case.y } }).?;
+        const url = try linkURL(alloc, screen, derived.links, case.osc8, pin);
+        defer if (url) |v| alloc.free(v);
+        if (case.expected) |expected| {
+            try testing.expectEqualStrings(expected, url orelse return error.TestExpectedLink);
+        } else {
+            try testing.expect(url == null);
+        }
     }
 }
