@@ -1062,6 +1062,17 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             // If we have a tab group and index, restore the tab to its original position
             if let tabGroup = undoState.tabGroup,
                let tabIndex = undoState.tabIndex {
+                // Our window starts with `tabbingMode = .preferred`, so the
+                // showWindow call above may have already let AppKit add it as
+                // a tab next to the key window. Adding a window that is already
+                // in the group again leaves `tabbedWindows` out of sync with
+                // the visual tab order (wrong goto_tab labels, inline rename
+                // editing the wrong tab), so remove it first. See newTab.
+                if let currentGroup = window.tabGroup,
+                   currentGroup.windows.count > 1 {
+                    currentGroup.removeWindow(window)
+                }
+
                 if tabIndex < tabGroup.windows.count {
                     // Find the window that is currently at that index
                     let currentWindow = tabGroup.windows[tabIndex]
