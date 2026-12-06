@@ -19,6 +19,7 @@ const constraintWidth = cellpkg.constraintWidth;
 const isCovering = cellpkg.isCovering;
 const rowNeverExtendBg = @import("row.zig").neverExtendBg;
 const Overlay = @import("Overlay.zig");
+const SurfaceNotify = @import("SurfaceNotify.zig");
 const imagepkg = @import("image.zig");
 const ImageState = imagepkg.State;
 const shadertoy = @import("shadertoy.zig");
@@ -240,6 +241,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
         /// Health of the most recently completed frame.
         health: std.atomic.Value(Health) = .{ .raw = .healthy },
+
+        /// Notifications for the surface that the main thread hasn't
+        /// taken yet. See `SurfaceNotify` for why these aren't just
+        /// mailbox messages.
+        surface_notify: SurfaceNotify = .{},
 
         /// Health of how well the apprt can present our frames.
         ///
@@ -1058,7 +1064,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// Has no effect for renderers that do not export frames
         /// (i.e. `ExportedFrame == void`).
         pub fn pushFrame(self: *Self, frame: ExportedFrame) void {
-            return self.latest_frame.push(global.io(), frame);
+            if (comptime ExportedFrame == void) return;
+            self.latest_frame.push(global.io(), frame);
+
+            // Tell the surface to draw it.
+            self.surface_notify.post(.redraw, self.surface_mailbox, .redraw);
         }
 
         /// Take the latest completed frame for the apprt to composite.
@@ -2054,9 +2064,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Our health value changed, so we notify the surface so that it
                 // can do something about it.
-                _ = self.surface_mailbox.push(.{
+                self.surface_notify.post(.health, self.surface_mailbox, .{
                     .renderer_health = health,
-                }, .{ .forever = {} });
+                });
             }
 
             // Always release our semaphore. The swap chain is
