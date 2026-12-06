@@ -140,6 +140,11 @@ You can render, resize and feed live pty input to the terminal between calls.
 The decoder borrows your terminal while it restores history, so keep the
 terminal alive until FINISH validates or the decoder is freed.
 
+After a resize, history that hasn't arrived yet is reflowed to the new width
+as each page arrives, and progress reports the rows it took at that width, which
+can differ from the rows it was saved with. The Kitty graphics placements on a
+reflowed page are dropped, because they point at rows that moved.
+
 If a history page can't be applied safely anymore, it's still consumed and
 validated, and progress reports zero rows. Image pixels work the same way, and
 report zero bytes. That happens if live input deleted the image or sent a new
