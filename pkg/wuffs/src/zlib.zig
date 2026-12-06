@@ -2,7 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const c = @import("wuffs_c");
 const Error = @import("error.zig").Error;
-const check = @import("error.zig").check;
+const transform = @import("transform.zig");
 
 const log = std.log.scoped(.wuffs_zlib);
 
@@ -14,60 +14,7 @@ pub fn decode(
     limit: usize,
     size_hint: ?usize,
 ) Error![]u8 {
-    if (limit == 0) return error.Overflow;
-
-    // Wuffs' translated decoder is opaque, so allocate its storage with Zig.
-    // Request alignment explicitly since a byte allocation need not satisfy
-    // the alignment of the underlying C struct.
-    const decoder_buf = try alloc.alignedAlloc(u8, .@"16", c.sizeof__wuffs_zlib__decoder());
-    defer alloc.free(decoder_buf);
-    const decoder: ?*c.wuffs_zlib__decoder = @ptrCast(decoder_buf);
-    {
-        const status = c.wuffs_zlib__decoder__initialize(
-            decoder,
-            c.sizeof__wuffs_zlib__decoder(),
-            c.WUFFS_VERSION,
-            0,
-        );
-        try check(log, &status);
-    }
-
-    var source: c.wuffs_base__io_buffer = .{
-        .data = .{ .ptr = @ptrCast(@constCast(data.ptr)), .len = data.len },
-        .meta = .{ .wi = data.len, .ri = 0, .pos = 0, .closed = true },
-    };
-
-    const initial_size = @max(1, @min(limit, size_hint orelse
-        std.math.mul(usize, data.len, 2) catch limit));
-    var destination = try alloc.alloc(u8, initial_size);
-    errdefer alloc.free(destination);
-
-    var output: c.wuffs_base__io_buffer = .{
-        .data = .{ .ptr = @ptrCast(destination.ptr), .len = destination.len },
-        .meta = .{ .wi = 0, .ri = 0, .pos = 0, .closed = false },
-    };
-    while (true) {
-        const status = c.wuffs_zlib__decoder__transform_io(
-            decoder,
-            &output,
-            &source,
-            c.wuffs_base__empty_slice_u8(),
-        );
-        if (c.wuffs_base__status__is_ok(&status)) {
-            if (source.meta.ri != data.len) return error.WuffsError;
-            return try alloc.realloc(destination, output.meta.wi);
-        }
-        if (status.repr != c.wuffs_base__suspension__short_write) {
-            try check(log, &status);
-            unreachable;
-        }
-        if (output.meta.wi != destination.len) return error.WuffsError;
-        if (destination.len == limit) return error.Overflow;
-
-        const next_size = destination.len + @min(destination.len, limit - destination.len);
-        destination = try alloc.realloc(destination, next_size);
-        output.data = .{ .ptr = @ptrCast(destination.ptr), .len = destination.len };
-    }
+    return transform.decode(.zlib, log, alloc, data, limit, size_hint);
 }
 
 test "zlib decode grows output" {

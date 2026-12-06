@@ -4,6 +4,7 @@ const std = @import("std");
 pub const png = @import("png.zig");
 pub const jpeg = @import("jpeg.zig");
 pub const swizzle = @import("swizzle.zig");
+pub const deflate = @import("deflate.zig");
 pub const zlib = @import("zlib.zig");
 pub const Error = @import("error.zig").Error;
 

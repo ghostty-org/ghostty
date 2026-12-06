@@ -1,0 +1,77 @@
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Error = @import("error.zig").Error;
+const transform = @import("transform.zig");
+
+const log = std.log.scoped(.wuffs_deflate);
+
+/// Decode a complete raw RFC 1951 deflate stream, with no zlib or gzip
+/// wrapper. `size_hint` is the expected output size when known; the
+/// output may grow up to `limit` bytes.
+pub fn decode(
+    alloc: Allocator,
+    data: []const u8,
+    limit: usize,
+    size_hint: ?usize,
+) Error![]u8 {
+    return transform.decode(.deflate, log, alloc, data, limit, size_hint);
+}
+
+/// "hello wuffs", compressed by Python's zlib as raw deflate.
+const hello = [_]u8{
+    0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x28, 0x2f, 0x4d, 0x4b,
+    0x2b, 0x06, 0x00,
+};
+
+test "deflate decode grows output" {
+    const output = try decode(std.testing.allocator, &hello, 64, 1);
+    defer std.testing.allocator.free(output);
+    try std.testing.expectEqualStrings("hello wuffs", output);
+}
+
+test "deflate decode enforces output limit" {
+    try std.testing.expectError(
+        error.Overflow,
+        decode(std.testing.allocator, &hello, 10, null),
+    );
+}
+
+test "deflate decode rejects truncated input and trailing data" {
+    const testing = std.testing;
+    try testing.expectError(
+        error.WuffsError,
+        decode(testing.allocator, hello[0 .. hello.len - 1], 64, null),
+    );
+    try testing.expectError(
+        error.WuffsError,
+        decode(testing.allocator, &(hello ++ [_]u8{0}), 64, null),
+    );
+}
+
+test "deflate decode back-references past the window" {
+    // "ghostty " 10,000 times, compressed by Python's zlib at level 9 as
+    // raw deflate: 80,000 bytes of back-references, more than the 32 KiB
+    // window, from a 143 byte stream.
+    const compressed = [_]u8{
+        0xed, 0xc5, 0x21, 0x01, 0x00, 0x30, 0x08, 0x00, 0xb0, 0x2a,
+        0x6f, 0xc7, 0x1d, 0x02, 0x0c, 0xed, 0xb1, 0x84, 0xd8, 0xcc,
+        0xe2, 0x67, 0x75, 0xcf, 0x0b, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6,
+        0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d,
+        0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb,
+        0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6,
+        0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d,
+        0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb,
+        0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6,
+        0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d,
+        0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb,
+        0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6,
+        0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d,
+        0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb, 0xb6, 0x6d, 0xdb,
+        0xb6, 0xcf, 0x0b,
+    };
+    const output = try decode(std.testing.allocator, &compressed, 1024 * 1024, null);
+    defer std.testing.allocator.free(output);
+    try std.testing.expectEqual(@as(usize, 80_000), output.len);
+    var it = std.mem.window(u8, output, 8, 8);
+    while (it.next()) |chunk| try std.testing.expectEqualStrings("ghostty ", chunk);
+}
