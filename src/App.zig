@@ -168,6 +168,13 @@ pub fn destroy(self: *App) void {
 /// events. This should be called by the application runtime on every loop
 /// tick.
 pub fn tick(self: *App) !void {
+    // Renderer threads never wait for room in our mailbox, so when it
+    // was full some of their messages were dropped. Look at what they
+    // left in their flags, even if draining fails.
+    defer for (self.surfaces.items) |surface| {
+        surface.core().takeRendererNotifications();
+    };
+
     // Drain our mailbox
     try self.drainMailbox();
 }
