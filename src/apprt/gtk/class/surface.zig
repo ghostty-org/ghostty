@@ -737,6 +737,9 @@ pub const Surface = extern struct {
         vscroll_policy: gtk.ScrollablePolicy = .natural,
         vadj_signal_group: ?*gobject.SignalGroup = null,
 
+        scrollbar_pending: ?terminal.Scrollbar = null,
+        scrollbar_tick_id: c_uint = 0,
+
         // Key state tracking for key sequences and tables
         key_sequence: std.ArrayList([:0]const u8) = .empty,
         key_tables: std.ArrayList([:0]const u8) = .empty,
@@ -1049,9 +1052,36 @@ pub const Surface = extern struct {
         return priv.im_context.as(gtk.IMContext).activateOsk(event) != 0;
     }
 
-    /// Set the scrollbar state for this surface. This will setup the
-    /// properties for our Gtk.Scrollable interface properly.
+    /// Coalesce renderer updates to avoid emitting an AT-SPI value change
+    /// for each intermediate scrollbar position.
     pub fn setScrollbar(self: *Self, scrollbar: terminal.Scrollbar) void {
+        const priv = self.private();
+        priv.scrollbar_pending = scrollbar;
+        if (priv.scrollbar_tick_id != 0) return;
+        priv.scrollbar_tick_id = self.as(gtk.Widget).addTickCallback(
+            scrollbarTick,
+            null,
+            null,
+        );
+    }
+
+    fn scrollbarTick(
+        widget: *gtk.Widget,
+        _: *gdk.FrameClock,
+        _: ?*anyopaque,
+    ) callconv(.c) c_int {
+        const self: *Self = gobject.ext.cast(Self, widget) orelse return 0;
+        const priv = self.private();
+        priv.scrollbar_tick_id = 0;
+        if (priv.scrollbar_pending) |scrollbar| {
+            priv.scrollbar_pending = null;
+            self.applyScrollbar(scrollbar);
+        }
+
+        return 0;
+    }
+
+    fn applyScrollbar(self: *Self, scrollbar: terminal.Scrollbar) void {
         // Update existing adjustment in-place. If we don't have an
         // adjustment then we do nothing because we're not part of a
         // scrolled window.
@@ -1071,8 +1101,7 @@ pub const Surface = extern struct {
 
         // If we have a vadjustment we MUST have the signal group since
         // it is setup in the prop handler.
-        const priv = self.private();
-        const group = priv.vadj_signal_group.?;
+        const group = self.private().vadj_signal_group.?;
 
         // During manual scrollbar changes from Ghostty core we don't
         // want to emit value-changed signals so we block them. This would
@@ -1941,6 +1970,11 @@ pub const Surface = extern struct {
             binding.unbind();
             binding.unref();
             priv.is_split_binding = null;
+        }
+
+        if (priv.scrollbar_tick_id != 0) {
+            self.as(gtk.Widget).removeTickCallback(priv.scrollbar_tick_id);
+            priv.scrollbar_tick_id = 0;
         }
 
         if (priv.vadj_signal_group) |group| {
