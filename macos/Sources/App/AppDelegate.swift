@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import UserNotifications
 import OSLog
@@ -51,6 +52,8 @@ class AppDelegate: NSObject,
     @IBOutlet private var menuCloseWindow: NSMenuItem?
     @IBOutlet private var menuCloseAllWindows: NSMenuItem?
 
+    /// Edit Menu for SurfaceView.
+    @IBOutlet private var surfaceViewEditMenu: NSMenuItem?
     @IBOutlet private var menuUndo: NSMenuItem?
     @IBOutlet private var menuRedo: NSMenuItem?
     @IBOutlet private var menuCopy: NSMenuItem?
@@ -64,6 +67,9 @@ class AppDelegate: NSObject,
     @IBOutlet private var menuFindNext: NSMenuItem?
     @IBOutlet private var menuFindPrevious: NSMenuItem?
     @IBOutlet private var menuHideFindBar: NSMenuItem?
+
+    /// Simple Edit Menu for other views.
+    @IBOutlet private var simpleEditMenu: NSMenuItem?
 
     @IBOutlet private var menuToggleVisibility: NSMenuItem?
     @IBOutlet private var menuToggleFullScreen: NSMenuItem?
@@ -188,6 +194,9 @@ class AppDelegate: NSObject,
     private let appIconUpdater = AppIconUpdater()
 
     @MainActor private lazy var menuShortcutManager = Ghostty.MenuShortcutManager()
+
+    /// A observer for resetting edit menu based on firstResponder.
+    private var resetEditMenuObserver: AnyCancellable?
 
     override init() {
 #if DEBUG
@@ -1301,6 +1310,32 @@ extension AppDelegate {
 
         // Dock menu
         reloadDockMenu()
+
+        // The reason we're using publisher here instead of `windowDidBecomeKey`
+        // is that we want to restore menus when all windows are resigned as key window or simply closed.
+        resetEditMenuObserver = NSApp.publisher(for: \.keyWindow, options: [.new, .initial])
+            .flatMap {
+                $0?.publisher(for: \.firstResponder, options: [.new, .initial])
+                    .eraseToAnyPublisher() ??
+                Just(NSResponder?.none).eraseToAnyPublisher()
+            }
+            // When the keyWindow is nil, we use the edit menu for surfaces.
+            .map { $0 == nil || $0 is Ghostty.SurfaceView }
+            .removeDuplicates()
+            .sink { [weak self] isSurfaceFocused in
+                guard let self else { return }
+                surfaceViewEditMenu?.isHidden = !isSurfaceFocused
+                // Use simple edit menu for non terminal responders, like:
+                // 1. About Window
+                // 2. Alert modal
+                // 3. ConfigurationErrors
+                // 4. InlineTitleEditor
+                // 5. SearchOverlay
+                // 6. CommandPalette
+                // 7. Help search
+                simpleEditMenu?.isHidden = isSurfaceFocused
+            }
+
     }
 
     @MainActor private func syncMenuShortcut(_ config: Ghostty.Config, action: String, menuItem: NSMenuItem?) {
