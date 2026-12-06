@@ -2064,9 +2064,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Our health value changed, so we notify the surface so that it
                 // can do something about it.
-                self.surface_notify.post(.health, self.surface_mailbox, .{
-                    .renderer_health = health,
-                });
+                self.surface_notify.post(.health, self.surface_mailbox, .renderer_health);
             }
 
             // Always release our semaphore. The swap chain is
