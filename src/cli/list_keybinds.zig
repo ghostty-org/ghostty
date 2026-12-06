@@ -366,18 +366,12 @@ fn prettyPrint(alloc: Allocator, keybinds: Config.Keybinds) !u8 {
             }
         }
 
-        // Show any flags after the actions, using their config prefix
-        // names without the trailing colon.
-        const flag_names = [_]struct { bool, []const u8 }{
-            .{ bind.flags.all, "all" },
-            .{ bind.flags.global, "global" },
-            .{ !bind.flags.consumed, "unconsumed" },
-            .{ bind.flags.performable, "performable" },
-        };
+        // Show any flags after the actions, by the names of their config
+        // prefixes, which is how `Binding.Flags` formats them.
+        const flags = try alloc.print("{f}", .{bind.flags});
+        var flag_names = std.mem.tokenizeScalar(u8, flags, ':');
         var flag_col = action_col + 2;
-        for (flag_names) |entry| {
-            const set, const name = entry;
-            if (!set) continue;
+        while (flag_names.next()) |name| {
             const flag_result = win.printSegment(
                 .{ .text = name, .style = flag_style },
                 .{ .col_offset = flag_col },
