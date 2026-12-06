@@ -527,30 +527,15 @@ pub const Surface = struct {
         if (opts.working_directory) |c_wd| {
             const wd = std.mem.sliceTo(c_wd, 0);
             if (wd.len > 0) wd: {
-                var dir = std.Io.Dir.openDirAbsolute(global.io(), wd, .{}) catch |err| {
+                // Starting a shell in a directory only needs search
+                // permission, so don't require more than that (#15517).
+                internal_os.checkWorkingDirectory(global.io(), wd) catch |err| {
                     log.warn(
-                        "error opening requested working directory dir={s} err={}",
+                        "cannot use requested working directory dir={s} err={}",
                         .{ wd, err },
                     );
                     break :wd;
                 };
-                defer dir.close(global.io());
-
-                const stat = dir.stat(global.io()) catch |err| {
-                    log.warn(
-                        "failed to stat requested working directory dir={s} err={}",
-                        .{ wd, err },
-                    );
-                    break :wd;
-                };
-
-                if (stat.kind != .directory) {
-                    log.warn(
-                        "requested working directory is not a directory dir={s}",
-                        .{wd},
-                    );
-                    break :wd;
-                }
 
                 var wd_val: configpkg.WorkingDirectory = .{ .path = wd };
                 if (wd_val.finalize(config.arenaAlloc())) |_| {
