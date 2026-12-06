@@ -1787,37 +1787,38 @@ test "snapshot incremental decoder exposes READY and page progress" {
     ));
     try testing.expectEqual(source_total, restored_total);
 
-    var dropped_decoder: Decoder = null;
+    var reflowed_decoder: Decoder = null;
     try testing.expectEqual(Result.success, decoder_new_buf(
         &lib.alloc.test_allocator,
-        &dropped_decoder,
+        &reflowed_decoder,
         encoded.ptr,
         encoded.len,
     ));
-    defer decoder_free(dropped_decoder);
-    var dropped: terminal_c.Terminal = null;
+    defer decoder_free(reflowed_decoder);
+    var reflowed: terminal_c.Terminal = null;
     try testing.expectEqual(Result.success, decoder_ready(
-        dropped_decoder,
-        &dropped,
+        reflowed_decoder,
+        &reflowed,
     ));
-    defer terminal_c.free(dropped);
+    defer terminal_c.free(reflowed);
     try testing.expectEqual(Result.success, terminal_c.resize(
-        dropped,
+        reflowed,
         214,
         2,
         0,
         0,
     ));
-    try testing.expectEqual(Result.success, decoder_next(dropped_decoder));
-    var dropped_rows: usize = 1;
+    try testing.expectEqual(Result.success, decoder_next(reflowed_decoder));
+    var reflowed_rows: usize = 0;
     try testing.expectEqual(Result.success, decoder_get(
-        dropped_decoder,
+        reflowed_decoder,
         .progress_rows,
-        &dropped_rows,
+        &reflowed_rows,
     ));
-    try testing.expectEqual(@as(usize, 0), dropped_rows);
-    while (decoder_next(dropped_decoder) == .success) {}
-    try testing.expectEqual(Result.no_value, decoder_next(dropped_decoder));
+    // One cell per row, so narrowing by a column keeps the row count.
+    try testing.expectEqual(@as(usize, first_page_rows), reflowed_rows);
+    while (decoder_next(reflowed_decoder) == .success) {}
+    try testing.expectEqual(Result.no_value, decoder_next(reflowed_decoder));
 }
 
 const build_options = @import("terminal_options");

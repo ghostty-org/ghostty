@@ -356,10 +356,6 @@ pub const Decoder = struct {
         /// The sequence currently streaming PAGE records.
         current: ?Sequence,
 
-        /// Terminal width at READY. Encoded pages assume this width and are
-        /// dropped rather than mixed into a screen reflowed to another.
-        cols: size.CellCountInt,
-
         /// Options for each history page, taken from `ready`.
         page_options: history.DecodeOptions,
 
@@ -567,7 +563,6 @@ pub const Decoder = struct {
             .routed = .empty,
             .pending = screen_count,
             .current = null,
-            .cols = result.cols,
             .page_options = .{ .compress = options.compress_history },
             .kitty_generations = kitty_generations,
         } };
@@ -668,11 +663,16 @@ pub const Decoder = struct {
     ///
     ///   * its screen was removed, or removed and recreated, since READY
     ///     (detected through ScreenSet generations);
-    ///   * the terminal was resized since READY, since encoded pages assume
-    ///     the encoded width;
     ///   * prepending it would exceed the screen's scrollback limits, e.g.
     ///     because post-cut output already consumed that budget, making
     ///     immediate eviction the only alternative.
+    ///
+    /// If the terminal was resized since READY, a page is reflowed to the
+    /// width it has now, one page at a time. A line that crosses the seam
+    /// between a reflowed page and the page after it stays one line if the
+    /// last reflowed row is full, and is split there if it isn't. Running
+    /// out of memory while reflowing fails the decode, as it does anywhere
+    /// else.
     ///
     /// Once a page in a sequence is dropped, the rest of that sequence is
     /// discarded too: later pages are older, and applying one above a gap
@@ -680,8 +680,8 @@ pub const Decoder = struct {
     /// unaffected.
     ///
     /// The Kitty graphics placements pinned to a page are restored by the
-    /// same call as the page. When a page is dropped, its placements are
-    /// dropped too.
+    /// same call as the page. When a page is dropped, or reflowed because
+    /// the width changed, its placements are dropped too.
     ///
     /// Kitty graphics pixels may come at any point, even between history
     /// pages, one image or frame per call. `next` reports them as
@@ -854,7 +854,6 @@ pub const Decoder = struct {
         // between calls degrade to discarding instead of failing decoding.
         const destination: ?*TerminalScreen = destination: {
             if (!sequence.apply) break :destination null;
-            if (t.cols != state.cols) break :destination null;
             break :destination self.restoredScreen(t, sequence.key);
         };
 
@@ -870,10 +869,11 @@ pub const Decoder = struct {
             // The one-shot history decoder rejects a Screen which already has
             // complete history. This incremental path intentionally bypasses
             // that guard: the terminal has been live since READY and may have
-            // accumulated new history. Generation and width checks above keep
-            // the destination compatible, while per-page finalization enforces
-            // its current scrollback limits.
-            const rows = history.decodePage(
+            // accumulated new history. The generation check above keeps the
+            // destination compatible, while per-page finalization reflows a
+            // page to the screen's width and enforces its current scrollback
+            // limits.
+            const restored_page = history.decodePage(
                 self.source,
                 header,
                 alloc,
@@ -892,7 +892,12 @@ pub const Decoder = struct {
                 },
                 else => |other| return other,
             };
-            break :rows .{ restored, rows };
+            // Placements are in rows of the page as it was saved, and
+            // reflow moves those, so a reflowed page doesn't keep them.
+            break :rows .{
+                if (restored_page.reflowed) null else restored,
+                restored_page.rows,
+            };
         };
 
         const progress: Progress = .{ .page = .{
@@ -2510,7 +2515,7 @@ test "incremental decode discards history for screens changed since READY" {
     }
 }
 
-test "incremental decode discards history after a resize" {
+test "incremental decode reflows history after a resize" {
     const testing = std.testing;
 
     var t = try testHistoryTerminal(2);
@@ -2530,8 +2535,8 @@ test "incremental decode discards history after a resize" {
     var restored = decoded.toOwned();
     defer restored.deinit(testing.allocator);
 
-    // Encoded pages assume the READY width. After a live resize reflows the
-    // restored screen, pending history is consumed but never applied.
+    // Encoded pages are two columns wide. After a live resize the screen
+    // is three wide, and each page arrives reflowed to that.
     try restored.resize(testing.allocator, .{ .cols = 3, .rows = 3 });
     const primary = restored.screens.get(.primary).?;
     const resized_total = primary.pages.scrollbar().total;
@@ -2539,11 +2544,16 @@ test "incremental decode discards history after a resize" {
     var pages: usize = 0;
     while (try decoder.next(testing.allocator, &restored)) |progress| {
         try testing.expectEqual(TerminalScreenKey.primary, progress.page.key);
-        try testing.expectEqual(0, progress.page.rows);
+        try testing.expectEqual(2, progress.page.rows);
         pages += 1;
     }
     try testing.expectEqual(2, pages);
-    try testing.expectEqual(resized_total, primary.pages.scrollbar().total);
+    try testing.expectEqual(resized_total + 4, primary.pages.scrollbar().total);
+    var node = primary.pages.pages.first.?;
+    try testing.expectEqual(@as(u21, 'A'), node.page().getRowAndCell(0, 0).cell.codepoint());
+    try testing.expectEqual(3, node.cols());
+    node = node.next.?.next.?;
+    try testing.expectEqual(@as(u21, 'C'), node.page().getRowAndCell(0, 0).cell.codepoint());
 }
 
 test "decode drops history beyond the declared scrollback limits" {

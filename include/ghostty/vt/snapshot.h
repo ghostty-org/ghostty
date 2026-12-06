@@ -236,7 +236,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
   GHOSTTY_SNAPSHOT_DECODER_DATA_PROGRESS_SCREEN = 5,
 
   /**
-   * Rows prepended by the most recently decoded history page.
+   * Rows prepended by the most recently decoded history page, counted
+   * at the terminal's current width.
    *
    * Zero means the page was consumed and validated but could not be
    * applied to the live terminal. Returns GHOSTTY_NO_VALUE unless the
@@ -659,6 +660,11 @@ GHOSTTY_API GhosttyResult ghostty_snapshot_decoder_ready(
  * @endcode
  *
  * The terminal may be rendered, resized, and fed live PTY input between calls.
+ * After a resize, a history page is reflowed to the width the terminal has
+ * when it arrives, and progress reports the rows it took at that width. A
+ * line that crosses into the next page is split when the reflowed row before
+ * the seam isn't full. The Kitty graphics placements on a reflowed page are
+ * dropped.
  * If a history page can no longer be applied safely, it is still consumed and
  * validated and progress reports zero rows. Image pixels work the same way:
  * if live input deleted the image, or sent a new image with the same ID, the
