@@ -566,6 +566,21 @@ typedef struct {
   size_t len;
 } ghostty_config_color_list_s;
 
+// config.MacAppIcon.Style
+typedef struct {
+  const char* GHOSTTY_NULLABLE frame;
+  bool has_ghost_color;
+  ghostty_config_color_s ghost_color;
+  ghostty_config_color_list_s screen_color;
+} ghostty_config_macos_icon_style_s;
+
+// config.MacAppIcon
+typedef struct {
+  const char* GHOSTTY_NULL_UNSPECIFIED tag;
+  const char* GHOSTTY_NULLABLE path;
+  ghostty_config_macos_icon_style_s style;
+} ghostty_config_macos_icon_s;
+
 // config.RepeatableCommand
 typedef struct {
   const ghostty_command_s* GHOSTTY_NULL_UNSPECIFIED commands;
