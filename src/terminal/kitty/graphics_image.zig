@@ -1263,6 +1263,42 @@ test "image load: rgb, zlib compressed, direct" {
     try testing.expect(img.compression == .none);
 }
 
+// Regression test for #15513. This stream was made by zlib-rs at its
+// fastest level and inflates to more than the 64 KiB deflate window. Zig
+// 0.15's std.compress.flate reached unreachable code in a back-reference
+// once its window was full, which crashed release builds.
+test "image load: rgba, zlib compressed, inflates past the deflate window" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var cmd: command.Command = .{
+        .control = .{ .transmit = .{
+            .format = .rgba,
+            .medium = .direct,
+            .compression = .zlib_deflate,
+            .height = 65,
+            .width = 256,
+            .image_id = 31,
+        } },
+        .data = try alloc.dupe(
+            u8,
+            @embedFile("testdata/image-rgba-zlib_deflate-256x65-2147483647-raw.data"),
+        ),
+    };
+    defer cmd.deinit(alloc);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    defer loading.deinit(alloc);
+    var img = try loading.complete(alloc);
+    defer img.deinit(alloc);
+
+    // Every pixel is opaque white.
+    try testing.expect(img.compression == .none);
+    const bytes = img.data.bytes().?;
+    try testing.expectEqual(@as(usize, 256 * 65 * 4), bytes.len);
+    for (bytes) |b| try testing.expectEqual(@as(u8, 0xFF), b);
+}
+
 test "image load: rgb, not compressed, direct" {
     const testing = std.testing;
     const alloc = testing.allocator;
