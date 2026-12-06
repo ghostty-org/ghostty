@@ -7726,7 +7726,7 @@ pub const Keybinds = struct {
 
             var writer: std.Io.Writer = .fixed(&buf);
             writer.print("{f}", .{k}) catch return error.OutOfMemory;
-            try v.formatEntries(&writer, formatter);
+            try v.formatEntries(&writer, 0, formatter);
         }
 
         // Format table bindings
@@ -7742,7 +7742,7 @@ pub const Keybinds = struct {
 
                 var writer: std.Io.Writer = .fixed(&buf);
                 writer.print("{s}/{f}", .{ table_name, k }) catch return error.OutOfMemory;
-                try v.formatEntries(&writer, formatter);
+                try v.formatEntries(&writer, table_name.len + 1, formatter);
             }
         }
     }
@@ -7828,6 +7828,65 @@ pub const Keybinds = struct {
             \\
         ;
         try std.testing.expectEqualStrings(want, buf.written());
+    }
+
+    test "formatConfig flags" {
+        const testing = std.testing;
+
+        var arena = ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const alloc = arena.allocator();
+
+        // Each case is formatted on its own because the order of the
+        // formatted keybinds isn't stable. The output parses back to the
+        // same output, so the flags survive a round trip.
+        const cases = [_]struct { []const []const u8, []const u8 }{
+            .{
+                &.{"performable:ctrl+c=copy_to_clipboard"},
+                "keybind = performable:ctrl+c=copy_to_clipboard:mixed\n",
+            },
+            .{
+                &.{"performable:unconsumed:global:all:ctrl+a=new_window"},
+                "keybind = all:global:unconsumed:performable:ctrl+a=new_window\n",
+            },
+            .{
+                &.{"unconsumed:ctrl+a>n=new_window"},
+                "keybind = unconsumed:ctrl+a>n=new_window\n",
+            },
+            .{
+                &.{ "performable:ctrl+a=new_window", "chain=new_tab" },
+                "keybind = performable:ctrl+a=new_window\nkeybind = chain=new_tab\n",
+            },
+            .{
+                &.{"foo/performable:ctrl+a=new_window"},
+                "keybind = foo/performable:ctrl+a=new_window\n",
+            },
+        };
+
+        for (cases) |case| {
+            const inputs, const want = case;
+
+            var list: Keybinds = .{};
+            for (inputs) |input| try list.parseCLI(alloc, input);
+
+            var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+            defer buf.deinit();
+            try list.formatEntry(formatterpkg.entryFormatter("keybind", &buf.writer));
+            try testing.expectEqualStrings(want, buf.written());
+
+            // Parse the output back and format it again.
+            var reparsed: Keybinds = .{};
+            var lines = std.mem.splitScalar(u8, buf.written(), '\n');
+            while (lines.next()) |line| {
+                const value = std.mem.cutPrefix(u8, line, "keybind = ") orelse continue;
+                try reparsed.parseCLI(alloc, value);
+            }
+
+            var again: std.Io.Writer.Allocating = .init(testing.allocator);
+            defer again.deinit();
+            try reparsed.formatEntry(formatterpkg.entryFormatter("keybind", &again.writer));
+            try testing.expectEqualStrings(want, again.written());
+        }
     }
 
     test "parseCLI table definition" {
