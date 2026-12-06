@@ -1067,8 +1067,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             if (comptime ExportedFrame == void) return;
             self.latest_frame.push(global.io(), frame);
 
-            // Tell the surface to draw it.
-            self.surface_notify.post(.redraw, self.surface_mailbox, .redraw);
+            // Tell the surface to draw it. Never wait for room in the
+            // mailbox; see `SurfaceNotify`.
+            if (self.surface_notify.mark(.redraw)) {
+                _ = self.surface_mailbox.push(.redraw, .instant);
+            }
         }
 
         /// Take the latest completed frame for the apprt to composite.
@@ -2063,8 +2066,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.health.store(health, .seq_cst);
 
                 // Our health value changed, so we notify the surface so that it
-                // can do something about it.
-                self.surface_notify.post(.health, self.surface_mailbox, .renderer_health);
+                // can do something about it. Never wait for room in the
+                // mailbox; see `SurfaceNotify`.
+                if (self.surface_notify.mark(.health)) {
+                    _ = self.surface_mailbox.push(.renderer_health, .instant);
+                }
             }
 
             // Always release our semaphore. The swap chain is

@@ -24,24 +24,13 @@ health: std.atomic.Value(bool) = .init(false),
 
 pub const Kind = enum { redraw, health };
 
-/// Record a notification and wake the main thread with `msg`, unless an
-/// earlier notification of the same kind hasn't been taken yet. Never
-/// blocks. Called on the renderer thread.
-///
-/// `mailbox` is anything with `push(msg, timeout)`, normally the
-/// renderer's `apprt.surface.Mailbox`.
-pub fn post(
-    self: *SurfaceNotify,
-    comptime kind: Kind,
-    mailbox: anytype,
-    msg: Message(@TypeOf(mailbox)),
-) void {
-    // A message for this kind is already on its way, or it was dropped
-    // and the main thread will find the flag after its next drain.
-    if (self.flag(kind).swap(true, .acq_rel)) return;
-
-    // If the mailbox is full this fails, and that's fine. See above.
-    _ = mailbox.push(msg, .instant);
+/// Record a notification. Returns true if the caller should push a message
+/// to wake the main thread, which is when no earlier notification of this
+/// kind is still waiting to be taken. Push it with `.instant`: if the
+/// mailbox is full the push fails, and the flag is still seen after the
+/// next drain. Called on the renderer thread.
+pub fn mark(self: *SurfaceNotify, kind: Kind) bool {
+    return !self.flag(kind).swap(true, .acq_rel);
 }
 
 /// Take a pending notification. Returns true if there was one. Called on
@@ -55,11 +44,6 @@ pub fn take(self: *SurfaceNotify, kind: Kind) bool {
     return f.swap(false, .acq_rel);
 }
 
-/// The type of message the mailbox's `push` takes.
-fn Message(comptime Mailbox: type) type {
-    return @typeInfo(@TypeOf(Mailbox.push)).@"fn".param_types[1].?;
-}
-
 fn flag(self: *SurfaceNotify, kind: Kind) *std.atomic.Value(bool) {
     return switch (kind) {
         .redraw => &self.redraw,
@@ -67,67 +51,47 @@ fn flag(self: *SurfaceNotify, kind: Kind) *std.atomic.Value(bool) {
     };
 }
 
-const TestMailbox = struct {
-    const Queue = @import("../datastruct/main.zig").BlockingQueue(u8, 2);
-
-    queue: *Queue,
-
-    fn push(self: TestMailbox, msg: u8, timeout: Queue.Timeout) Queue.Size {
-        return self.queue.push(std.testing.io, msg, timeout);
-    }
-};
-
-test "post doesn't block on a full mailbox and take still sees it" {
+test "mark asks for one message until the notification is taken" {
     const testing = std.testing;
-    const alloc = testing.allocator;
 
-    const queue = try TestMailbox.Queue.create(alloc);
-    defer queue.destroy(alloc);
-    const mailbox: TestMailbox = .{ .queue = queue };
-
-    // Fill the mailbox with other messages, as busy surfaces would.
-    _ = mailbox.push(0, .instant);
-    _ = mailbox.push(0, .instant);
-
-    // A `.forever` push would block here until the main thread made
-    // room. post must return, leaving the notification in its flag.
+    // Many frames before the main thread gets to them ask for one
+    // message, so a fast renderer can't fill the mailbox with redraws.
     var notify: SurfaceNotify = .{};
-    notify.post(.redraw, mailbox, 1);
-    notify.post(.health, mailbox, 2);
+    try testing.expect(notify.mark(.redraw));
+    try testing.expect(!notify.mark(.redraw));
+    try testing.expect(!notify.mark(.redraw));
 
-    // The main thread drains the mailbox, which has no message for us...
-    var popped: usize = 0;
-    while (queue.pop(testing.io)) |msg| : (popped += 1) {
-        try testing.expectEqual(@as(u8, 0), msg);
-    }
-    try testing.expectEqual(@as(usize, 2), popped);
+    // Once it's taken, the next frame asks for a message again.
+    try testing.expect(notify.take(.redraw));
+    try testing.expect(notify.mark(.redraw));
+}
 
-    // ...and then finds the dropped notifications, once each.
+test "take sees a notification whose message was dropped, once" {
+    const testing = std.testing;
+
+    // The renderer marked both, but the mailbox was full and both
+    // pushes failed. Marking again doesn't ask for another message...
+    var notify: SurfaceNotify = .{};
+    try testing.expect(notify.mark(.redraw));
+    try testing.expect(notify.mark(.health));
+    try testing.expect(!notify.mark(.redraw));
+    try testing.expect(!notify.mark(.health));
+
+    // ...because the main thread finds them after its next drain.
     try testing.expect(notify.take(.redraw));
     try testing.expect(notify.take(.health));
     try testing.expect(!notify.take(.redraw));
     try testing.expect(!notify.take(.health));
 }
 
-test "post sends one message until the notification is taken" {
+test "kinds are independent" {
     const testing = std.testing;
-    const alloc = testing.allocator;
 
-    const queue = try TestMailbox.Queue.create(alloc);
-    defer queue.destroy(alloc);
-    const mailbox: TestMailbox = .{ .queue = queue };
-
-    // Many frames before the main thread gets to them send one message,
-    // so a fast renderer can't fill the mailbox with redraws.
     var notify: SurfaceNotify = .{};
-    notify.post(.redraw, mailbox, 1);
-    notify.post(.redraw, mailbox, 1);
-    notify.post(.redraw, mailbox, 1);
-    try testing.expectEqual(@as(?u8, 1), queue.pop(testing.io));
-    try testing.expectEqual(@as(?u8, null), queue.pop(testing.io));
-
-    // Once it's taken, the next frame sends a message again.
+    try testing.expect(!notify.take(.health));
+    try testing.expect(notify.mark(.redraw));
+    try testing.expect(!notify.take(.health));
+    try testing.expect(notify.mark(.health));
     try testing.expect(notify.take(.redraw));
-    notify.post(.redraw, mailbox, 1);
-    try testing.expectEqual(@as(?u8, 1), queue.pop(testing.io));
+    try testing.expect(notify.take(.health));
 }
