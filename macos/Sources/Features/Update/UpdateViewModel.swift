@@ -2,8 +2,56 @@ import Foundation
 import SwiftUI
 import Sparkle
 
+extension PillCenter.Category {
+    static let update = Self(name: "update", priority: .high)
+}
+
 class UpdateViewModel: ObservableObject {
-    @Published var state: UpdateState = .idle
+    @Published var state: UpdateState = .idle {
+        didSet { stateDidChange() }
+    }
+
+    /// The pill to show for the current state, or nil if the pill should be hidden.
+    @Published private(set) var pill: PillContent?
+
+    /// Task for auto-dismissing the "No Updates" state
+    private var notFoundDismissTask: Task<Void, Never>?
+
+    private func stateDidChange() {
+        notFoundDismissTask?.cancel()
+        notFoundDismissTask = nil
+        if case .notFound(let notFound) = state {
+            notFoundDismissTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled, case .notFound = state else { return }
+                state = .idle
+                notFound.acknowledgement()
+            }
+        }
+
+        pill = makePill()
+    }
+
+    private func makePill() -> PillContent? {
+        guard !state.isHidden else { return nil }
+
+        var action: (() -> Void)?
+        if case .notFound(let notFound) = state {
+            action = { [weak self] in
+                self?.state = .idle
+                notFound.acknowledgement()
+            }
+        }
+
+        return PillContent(
+            text: text,
+            tint: backgroundColor,
+            foreground: foregroundColor,
+            icon: AnyView(UpdateBadge(model: self)),
+            reservedWidthText: maxWidthText,
+            popover: AnyView(UpdatePopoverView(model: self)),
+            action: action)
+    }
 
     /// The text to display for the current update state.
     /// Returns an empty string for idle state, progress percentages for downloading/extracting,
