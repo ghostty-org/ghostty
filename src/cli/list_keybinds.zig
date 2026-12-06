@@ -43,9 +43,9 @@ pub const Options = struct {
 /// changes to the keybinds it will print out the default ones configured for
 /// Ghostty
 ///
-/// Keybinds with flags, such as `performable:` or `unconsumed:`, show them.
-/// The formatted output lists them after the actions, and the plain output
-/// uses the same prefixes as the `keybind` configuration.
+/// If a keybind has flags, such as `performable:` or `unconsumed:`, they are
+/// listed after its actions. With `--plain` they are written as prefixes, the
+/// same as in the `keybind` configuration, so the output can be loaded back.
 ///
 /// Flags:
 ///
