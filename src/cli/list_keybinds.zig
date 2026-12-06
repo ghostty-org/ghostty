@@ -338,13 +338,18 @@ fn prettyPrint(alloc: Allocator, keybinds: Config.Keybinds) !u8 {
             }
         }
 
+        // A long action wraps onto the next row, so keep track of the row
+        // as well as the column, and start each later print where the
+        // previous one stopped.
+        var action_row: u16 = 0;
         var action_col: u16 = widest_table_prefix + widest_chord + 3;
         for (bind.actions, 0..) |act, i| {
             if (i > 0) {
                 const chain_result = win.printSegment(
                     .{ .text = ", ", .style = .{ .dim = true } },
-                    .{ .col_offset = action_col },
+                    .{ .row_offset = action_row, .col_offset = action_col },
                 );
+                action_row = chain_result.row;
                 action_col = chain_result.col;
             }
 
@@ -355,13 +360,15 @@ fn prettyPrint(alloc: Allocator, keybinds: Config.Keybinds) !u8 {
                     .{ .text = action[0..idx] },
                     .{ .text = action[idx .. idx + 1], .style = .{ .dim = true } },
                     .{ .text = action[idx + 1 ..], .style = .{ .fg = .{ .index = 5 } } },
-                }, .{ .col_offset = action_col });
+                }, .{ .row_offset = action_row, .col_offset = action_col });
+                action_row = print_result.row;
                 action_col = print_result.col;
             } else {
                 const print_result = win.printSegment(
                     .{ .text = action },
-                    .{ .col_offset = action_col },
+                    .{ .row_offset = action_row, .col_offset = action_col },
                 );
+                action_row = print_result.row;
                 action_col = print_result.col;
             }
         }
@@ -370,12 +377,14 @@ fn prettyPrint(alloc: Allocator, keybinds: Config.Keybinds) !u8 {
         // prefixes, which is how `Binding.Flags` formats them.
         const flags = try alloc.print("{f}", .{bind.flags});
         var flag_names = std.mem.tokenizeScalar(u8, flags, ':');
+        var flag_row = action_row;
         var flag_col = action_col + 2;
         while (flag_names.next()) |name| {
             const flag_result = win.printSegment(
                 .{ .text = name, .style = flag_style },
-                .{ .col_offset = flag_col },
+                .{ .row_offset = flag_row, .col_offset = flag_col },
             );
+            flag_row = flag_result.row;
             flag_col = flag_result.col + 1;
         }
 
