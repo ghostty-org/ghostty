@@ -461,7 +461,7 @@ fn discover(self: *SharedGridSet) !?*Discover {
     // If we initialized, use it
     if (self.font_discover) |*v| return v;
 
-    self.font_discover = .init(self.font_lib);
+    self.font_discover = try Discover.init(self.font_lib);
     return &self.font_discover.?;
 }
 

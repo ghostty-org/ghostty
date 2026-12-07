@@ -248,7 +248,7 @@ pub const Descriptor = struct {
 pub const Fontconfig = struct {
     fc_config: *fontconfig.Config,
 
-    pub fn init(lib: Library) Fontconfig {
+    pub fn init(lib: Library) fontconfig.Error!Fontconfig {
         _ = lib;
         // Use the default configuration rather than loading one of our
         // own. Loading a configuration means parsing every config file
@@ -256,7 +256,7 @@ pub const Fontconfig = struct {
         // font), and the default one is loaded anyway when anything else
         // in the process, such as GTK's text rendering through Pango,
         // uses fontconfig.
-        return .{ .fc_config = fontconfig.referenceCurrentConfig() };
+        return .{ .fc_config = try fontconfig.referenceCurrentConfig() };
     }
 
     pub fn deinit(self: *Fontconfig) void {
@@ -371,7 +371,9 @@ pub const Fontconfig = struct {
 };
 
 pub const CoreText = struct {
-    pub fn init(lib: Library) CoreText {
+    /// Never fails, but returns an error union to match the other
+    /// discovery backends, whose init can.
+    pub fn init(lib: Library) error{}!CoreText {
         _ = lib;
         // Required for the "interface" but does nothing for CoreText.
         return .{};
@@ -996,7 +998,9 @@ pub const CoreText = struct {
 pub const Windows = struct {
     lib: Library,
 
-    pub fn init(lib: Library) Windows {
+    /// Never fails, but returns an error union to match the other
+    /// discovery backends, whose init can.
+    pub fn init(lib: Library) error{}!Windows {
         return .{ .lib = lib };
     }
 
@@ -1264,7 +1268,7 @@ test "fontconfig" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var fc = Fontconfig.init(lib);
+    var fc = try Fontconfig.init(lib);
     defer fc.deinit();
     var it = try fc.discover(alloc, .{ .family = "monospace", .size = 12 });
     defer it.deinit();
@@ -1279,7 +1283,7 @@ test "fontconfig codepoint" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var fc = Fontconfig.init(lib);
+    var fc = try Fontconfig.init(lib);
     defer fc.deinit();
     var it = try fc.discover(alloc, .{ .codepoint = 'A', .size = 12 });
     defer it.deinit();
@@ -1304,7 +1308,7 @@ test "coretext" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var ct = CoreText.init(lib);
+    var ct = try CoreText.init(lib);
     defer ct.deinit();
     var it = try ct.discover(alloc, .{ .family = "Monaco", .size = 12 });
     defer it.deinit();
@@ -1325,7 +1329,7 @@ test "coretext codepoint" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var ct = CoreText.init(lib);
+    var ct = try CoreText.init(lib);
     defer ct.deinit();
     var it = try ct.discover(alloc, .{ .codepoint = 'A', .size = 12 });
     defer it.deinit();
@@ -1357,7 +1361,7 @@ test "coretext sorting" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var ct = CoreText.init(lib);
+    var ct = try CoreText.init(lib);
     defer ct.deinit();
 
     // We try to get a Regular, Italic, Bold, & Bold Italic version of SF Pro,
@@ -1433,7 +1437,7 @@ test "windows" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var win = Windows.init(lib);
+    var win = try Windows.init(lib);
     defer win.deinit();
 
     // Arial ships on every stock Windows install.
