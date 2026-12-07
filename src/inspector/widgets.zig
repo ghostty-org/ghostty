@@ -36,6 +36,10 @@ pub const DetachableHeader = struct {
     // Internal state do not touch.
     window_first: bool = true,
 
+    /// The dock node to split for the detached window, waiting for
+    /// `dockWindow`.
+    split_node: cimgui.c.ImGuiID = 0,
+
     pub fn windowEnd(self: *DetachableHeader) void {
         _ = self;
 
@@ -45,6 +49,10 @@ pub const DetachableHeader = struct {
 
     /// Returns null if there is no window created (not detached).
     /// Otherwise returns whether the window is open.
+    ///
+    /// The first time after detaching, this returns null and leaves the
+    /// window to appear on the next frame, once `dockWindow` has made room
+    /// for it.
     pub fn window(
         self: *DetachableHeader,
         label: [:0]const u8,
@@ -63,17 +71,13 @@ pub const DetachableHeader = struct {
             if (!self.dock) break :dock;
             const dock_id = cimgui.c.ImGui_GetWindowDockID();
             if (dock_id == 0) break :dock;
-            var dock_id_right: cimgui.c.ImGuiID = 0;
-            var dock_id_left: cimgui.c.ImGuiID = 0;
-            _ = cimgui.ImGui_DockBuilderSplitNode(
-                dock_id,
-                cimgui.c.ImGuiDir_Right,
-                0.4,
-                &dock_id_right,
-                &dock_id_left,
-            );
-            cimgui.ImGui_DockBuilderDockWindow(label, dock_id_right);
-            cimgui.ImGui_DockBuilderFinish(dock_id);
+
+            // Splitting the node now would move the window being drawn --
+            // the one this header is in -- to a new node between its Begin
+            // and its End, and ImGui asserts in End when that happens. So
+            // the split waits for `dockWindow`, outside the window.
+            self.split_node = dock_id;
+            return null;
         }
 
         return cimgui.c.ImGui_Begin(
@@ -81,6 +85,28 @@ pub const DetachableHeader = struct {
             &self.detached,
             cimgui.c.ImGuiWindowFlags_NoFocusOnAppearing,
         );
+    }
+
+    /// Dock a newly detached window to the right of the window it came
+    /// from. Must be called outside of that window -- before its Begin --
+    /// with the name `window` is given. Does nothing unless a header has
+    /// just been detached.
+    pub fn dockWindow(self: *DetachableHeader, label: [:0]const u8) void {
+        const dock_id = self.split_node;
+        if (dock_id == 0) return;
+        self.split_node = 0;
+
+        var dock_id_right: cimgui.c.ImGuiID = 0;
+        var dock_id_left: cimgui.c.ImGuiID = 0;
+        _ = cimgui.ImGui_DockBuilderSplitNode(
+            dock_id,
+            cimgui.c.ImGuiDir_Right,
+            0.4,
+            &dock_id_right,
+            &dock_id_left,
+        );
+        cimgui.ImGui_DockBuilderDockWindow(label, dock_id_right);
+        cimgui.ImGui_DockBuilderFinish(dock_id);
     }
 
     pub fn header(
