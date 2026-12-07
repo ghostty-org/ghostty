@@ -457,6 +457,21 @@ fn validateWorkingDirectory(io: std.Io, path: [:0]const u8) !void {
         return std.Io.Dir.accessAbsolute(io, path, .{ .execute = true });
     }
 
+    switch (searchPermission(path)) {
+        .SUCCESS => return,
+        .ACCES, .PERM => return error.AccessDenied,
+        else => |err| {
+            log.warn("faccessat failed for working directory dir={s} errno={t}", .{ path, err });
+            return error.Unexpected;
+        },
+    }
+}
+
+/// Check search permission on `path` using effective credentials, as
+/// chdir does, and return the errno. This only makes the syscall: it
+/// doesn't log, allocate, or use `std.Io`, so a test can call it in a
+/// forked child of the multithreaded test runner.
+fn searchPermission(path: [*:0]const u8) std.posix.E {
     const posix = std.posix;
     // Zig's Linux AT constants don't expose AT_EACCESS.
     const eaccess = if (builtin.os.tag == .linux) 0x200 else posix.AT.EACCESS;
@@ -466,13 +481,8 @@ fn validateWorkingDirectory(io: std.Io, path: [:0]const u8) !void {
         posix.X_OK,
         eaccess,
     ))) {
-        .SUCCESS => return,
         .INTR => continue,
-        .ACCES, .PERM => return error.AccessDenied,
-        else => |err| {
-            log.warn("faccessat failed for working directory dir={s} errno={t}", .{ path, err });
-            return error.Unexpected;
-        },
+        else => |err| return err,
     };
 }
 
@@ -538,17 +548,27 @@ test validateWorkingDirectory {
     try testing.expectError(error.NotAbsolute, validateWorkingDirectory(io, "."));
 }
 
-test "validateWorkingDirectory uses effective credentials" {
-    if (comptime builtin.os.tag != .macos) return error.SkipZigTest;
+test "searchPermission uses effective credentials" {
+    switch (comptime builtin.os.tag) {
+        .macos, .linux => {},
+        else => return error.SkipZigTest,
+    }
     if (std.c.geteuid() != 0) return error.SkipZigTest;
 
     const testing = std.testing;
     const io = testing.io;
+    const alloc = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.setPermissions(io, .fromMode(0o700));
-    const path = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
-    defer testing.allocator.free(path);
+    const tmp_path = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(tmp_path);
+
+    // Set the fixture's mode by name: on Linux the tmp dir handle is
+    // opened with O_PATH, which can't be used to change its mode.
+    try tmp.dir.createDir(io, "wd", .fromMode(0o700));
+    try tmp.dir.setFilePermissions(io, "wd", .fromMode(0o700), .{});
+    const path = try std.fs.path.joinZ(alloc, &.{ tmp_path, "wd" });
+    defer alloc.free(path);
 
     const posix = std.posix;
     const pid = std.c.fork();
@@ -558,9 +578,14 @@ test "validateWorkingDirectory uses effective credentials" {
     }
     if (pid == 0) {
         // Only the child changes IDs. Verify that its real UID can't search the fixture.
+        //
+        // The test runner is multithreaded, and the child is a copy of
+        // just this thread, so a lock another thread held at the fork
+        // stays held forever. Use only raw syscalls here: no `std.Io`,
+        // logging, or allocation, all of which can take a lock.
         if (std.c.setreuid(65534, 0) != 0) std.c._exit(1);
         if (posix.errno(std.c.faccessat(posix.AT.FDCWD, path, posix.X_OK, 0)) != .ACCES) std.c._exit(2);
-        validateWorkingDirectory(io, path) catch std.c._exit(3);
+        if (searchPermission(path) != .SUCCESS) std.c._exit(3);
         std.c._exit(0);
     }
 
@@ -576,7 +601,7 @@ test "validateWorkingDirectory uses effective credentials" {
         0 => {},
         1 => return error.SetRealUidFailed,
         2 => return error.RealUidAccessNotDenied,
-        3 => return error.EffectiveUidValidationFailed,
+        3 => return error.EffectiveUidSearchDenied,
         else => unreachable,
     }
 }
