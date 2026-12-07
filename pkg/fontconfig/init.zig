@@ -1,6 +1,7 @@
 const std = @import("std");
 const c = @import("c.zig").c;
 const Config = @import("config.zig").Config;
+const Error = @import("main.zig").Error;
 
 pub fn init() bool {
     return c.FcInit() == c.FcTrue;
@@ -22,8 +23,10 @@ pub fn initLoadConfigAndFonts() *Config {
 /// loading it and its fonts first if nothing has yet. Other fontconfig
 /// users in the process (such as Pango) share this configuration, so
 /// it is only loaded once. Release the reference with `Config.destroy`.
-pub fn referenceCurrentConfig() *Config {
-    return @ptrCast(c.FcConfigReference(null));
+/// Fails if the default configuration can't be loaded.
+pub fn referenceCurrentConfig() Error!*Config {
+    const config: ?*Config = @ptrCast(c.FcConfigReference(null));
+    return config orelse Error.FontconfigFailed;
 }
 
 pub fn version() u32 {
