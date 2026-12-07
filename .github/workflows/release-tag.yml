@@ -216,6 +216,12 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $SPARKLE_KEY_PUB" "macos/build/Release/Ghostty.app/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Delete :SUEnableAutomaticChecks" "macos/build/Release/Ghostty.app/Contents/Info.plist"
 
+      # Finder rewrites accented file names in decomposed Unicode (NFD)
+      # when the app is dragged out of the DMG, which would no longer match
+      # the names sealed by the signature. Store them that way before signing.
+      - name: Decompose resource file names
+        run: .github/scripts/macos-nfd-filenames.sh macos/build/Release/Ghostty.app
+
       - name: Codesign app bundle
         env:
           MACOS_CERTIFICATE: ${{ secrets.PROD_MACOS_CERTIFICATE }}
