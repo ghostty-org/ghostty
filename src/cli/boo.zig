@@ -222,9 +222,9 @@ var frames: []const []const u8 = undefined;
 
 /// Decompress the frames into a slice of individual frames
 fn decompressFrames(gpa: Allocator) !void {
-    // The frames are a raw deflate stream (see src/build/framegen). They
-    // inflate to under 2 MiB, so the limit only guards against a bad build.
-    decompressed_data = try wuffs.deflate.decode(
+    // The frames are a zlib stream (see src/build/framegen). They inflate
+    // to under 2 MiB, so the limit only guards against a bad build.
+    decompressed_data = try wuffs.zlib.decode(
         gpa,
         framedata,
         16 * 1024 * 1024,
