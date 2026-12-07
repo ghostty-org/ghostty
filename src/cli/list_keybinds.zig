@@ -254,7 +254,11 @@ fn prettyPrint(alloc: Allocator, keybinds: Config.Keybinds) !u8 {
         else => try tty.getWinsize(),
     };
     try vx.resize(alloc, writer, winsize);
+    try printBindings(alloc, &vx, writer, keybinds);
+    return 0;
+}
 
+fn printBindings(alloc: Allocator, vx: *vaxis.Vaxis, writer: *std.Io.Writer, keybinds: Config.Keybinds) !void {
     const win = vx.window();
 
     // Collect default bindings, recursively flattening chords
@@ -379,19 +383,34 @@ fn prettyPrint(alloc: Allocator, keybinds: Config.Keybinds) !u8 {
         var flag_names = std.mem.tokenizeScalar(u8, flags, ':');
         var flag_row = action_row;
         var flag_col = action_col + 2;
-        while (flag_names.next()) |name| {
-            const flag_result = win.printSegment(
-                .{ .text = name, .style = flag_style },
-                .{ .row_offset = flag_row, .col_offset = flag_col },
-            );
-            flag_row = flag_result.row;
-            flag_col = flag_result.col + 1;
-        }
+        var remaining = while (flag_names.next()) |name| {
+            const segment: vaxis.Segment = .{ .text = name, .style = flag_style };
+            var opts: vaxis.Window.PrintOptions = .{ .row_offset = flag_row, .col_offset = flag_col, .commit = false };
+            const end = win.printSegment(segment, opts);
+            if (end.overflow) break name;
+            opts.commit = true;
+            _ = win.printSegment(segment, opts);
+            flag_row = end.row;
+            flag_col = end.col + 1;
+        } else null;
 
         try vx.prettyPrint(writer);
+        if (remaining == null) continue;
+
+        // Print the remaining ASCII flags one per line, even if auto-wrap is off.
+        if (!vx.caps.no_color) try writer.print(vaxis.ctlseqs.fg_base, .{flag_style.fg.index});
+        try writer.writeAll(vaxis.ctlseqs.italic_set);
+        const width: usize = @max(1, win.width);
+        while (remaining) |flag| : (remaining = flag_names.next()) {
+            var chunks = std.mem.window(u8, flag, width, width);
+            while (chunks.next()) |chunk| {
+                try writer.writeAll(chunk);
+                try writer.writeAll("\r\n");
+            }
+        }
+        try writer.writeAll(vaxis.ctlseqs.sgr_reset);
     }
     try writer.flush();
-    return 0;
 }
 
 fn iterateBindings(
@@ -467,4 +486,36 @@ fn iterateBindings(
     }
 
     return .{ try bindings.toOwnedSlice(alloc), widest_chord };
+}
+
+test "list-keybinds displays flags at different terminal widths" {
+    const testing = std.testing;
+    var arena = Arena.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var env_map: std.process.Environ.Map = .init(alloc);
+    defer env_map.deinit();
+    var buf: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    var vx = try vaxis.init(testing.io, alloc, &env_map, .{});
+    defer vx.deinit(alloc, &writer);
+    var keybinds: Config.Keybinds = .{};
+    try keybinds.parseCLI(alloc, "all:performable:a=text:a");
+    for ([_]u16{ 48, 10 }) |cols| {
+        writer.end = 0;
+        try vx.resize(alloc, &writer, .{ .rows = 1, .cols = cols, .x_pixel = 0, .y_pixel = 0 });
+        try printBindings(alloc, &vx, &writer, keybinds);
+
+        const output = writer.buffered();
+        var lines = std.mem.splitSequence(u8, output, "\r\n");
+        const first = lines.first();
+        try testing.expect(std.mem.indexOf(u8, first, "text") != null);
+        if (cols == 48) {
+            try testing.expect(std.mem.indexOf(u8, first, "all") != null);
+            try testing.expect(std.mem.indexOf(u8, first, "performable") != null);
+        } else {
+            try testing.expect(std.mem.indexOf(u8, first, "all") == null);
+            try testing.expect(std.mem.indexOf(u8, lines.rest(), "all\r\nperformabl\r\ne\r\n") != null);
+        }
+    }
 }
