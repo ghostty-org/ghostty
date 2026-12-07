@@ -116,7 +116,10 @@ fn runArgs(alloc_gpa: Allocator, argsIter: anytype) !u8 {
         .monospace = config.family == null,
     });
     defer disco_it.deinit();
-    while (try disco_it.next()) |face| {
+    while (try disco_it.next()) |face_| {
+        var face = face_;
+        defer face.deinit();
+
         var buf: [1024]u8 = undefined;
 
         const family_buf = face.familyName(&buf) catch |err| {
