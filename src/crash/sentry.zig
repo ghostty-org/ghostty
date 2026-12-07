@@ -141,15 +141,13 @@ fn initThread(gpa: Allocator, environ_map_: std.process.Environ.Map) !void {
     cache_dir_ = cache_dir;
     errdefer cache_dir_ = null;
 
+    // Neither the transport nor the options are freed on error here.
+    // The options take ownership of the transport, and `sentry_init`
+    // takes ownership of the options, freeing both itself if it fails.
+    // Nothing between here and `sentry_init` can fail, so freeing
+    // either one again would be a double free (#15519).
     const transport = sentry.Transport.init(&Transport.send);
-    // This will crash if the transport was never used so we avoid
-    // that for now. This probably leaks some memory but it'd be very
-    // small and a one time cost. Once this is fixed upstream we can
-    // remove this.
-    //errdefer transport.deinit();
-
     const opts = sentry.c.sentry_options_new();
-    errdefer sentry.c.sentry_options_free(opts);
     sentry.c.sentry_options_set_release_n(
         opts,
         build_config.version_string.ptr,
