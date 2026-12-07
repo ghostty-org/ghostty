@@ -657,26 +657,45 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
     // show up properly in `--help`.
 
     {
-        // These dependencies we want to default false if we're on macOS.
-        // On macOS we don't want to use system libraries because we
-        // generally want a fat binary. This can be overridden with the
-        // `-fsys` flag.
-        for (&[_][]const u8{
-            "freetype",
-            "harfbuzz",
-            "fontconfig",
-            "libpng",
-            "zlib",
-            "oniguruma",
-        }) |dep| {
-            _ = b.systemIntegrationOption(
-                dep,
-                .{
-                    // If we're not on darwin we want to use whatever the
-                    // default is via the system package mode
-                    .default = if (target.result.os.tag.isDarwin()) false else null,
-                },
-            );
+        // GTK's own libraries load the system freetype, harfbuzz,
+        // fontconfig, zlib and libpng (Pango alone uses the first three).
+        // If we also statically linked our own copies, the process would
+        // have two of each: the executable exports the functions of our
+        // copies that the system libraries call, so those calls would go
+        // to our copies and the rest to the system ones, with objects and
+        // global state passed between the two. So with GTK we always use
+        // the system libraries for any of these we link at all.
+        const is_gtk = config.app_runtime == .gtk;
+        for ([_]struct { []const u8, bool }{
+            .{ "freetype", is_gtk },
+            .{ "harfbuzz", is_gtk and config.font_backend.hasHarfbuzz() },
+            .{ "fontconfig", is_gtk and config.font_backend.hasFontconfig() },
+            .{ "zlib", is_gtk },
+            .{ "libpng", is_gtk },
+            .{ "oniguruma", false },
+        }) |entry| {
+            const dep, const gtk_requires_system = entry;
+            const system = b.systemIntegrationOption(dep, .{
+                .default = if (gtk_requires_system)
+                    true
+                else if (target.result.os.tag.isDarwin())
+                    // On macOS we don't want to use system libraries
+                    // because we generally want a fat binary. This can
+                    // be overridden with the `-fsys` flag.
+                    false
+                else
+                    // Otherwise use whatever the default is via the
+                    // system package mode.
+                    null,
+            });
+            if (gtk_requires_system and !system) {
+                std.log.err(
+                    "the GTK application runtime requires the system {s} " ++
+                        "library, which GTK itself uses; remove -fno-sys={s}",
+                    .{ dep, dep },
+                );
+                return error.GtkRequiresSystemLibrary;
+            }
         }
 
         // These default to false because they're rarely available as
