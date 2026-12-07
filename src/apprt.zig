@@ -55,6 +55,7 @@ pub const Surface = runtime.Surface;
 test {
     _ = Runtime;
     _ = runtime;
+    _ = embedded;
     _ = action;
     _ = structs;
 }
