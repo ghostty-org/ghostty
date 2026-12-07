@@ -1313,7 +1313,9 @@ test "coretext" {
     var it = try ct.discover(alloc, .{ .family = "Monaco", .size = 12 });
     defer it.deinit();
     var count: usize = 0;
-    while (try it.next()) |_| {
+    while (try it.next()) |face_| {
+        var face = face_;
+        face.deinit();
         count += 1;
     }
     try testing.expect(count > 0);
@@ -1336,7 +1338,8 @@ test "coretext codepoint" {
 
     // The first result should have the codepoint. Later ones may not
     // because fontconfig returns all fonts sorted.
-    const face = (try it.next()).?;
+    var face = (try it.next()).?;
+    defer face.deinit();
     try testing.expect(face.hasCodepoint('A', null));
 
     // Should have other codepoints too
@@ -1375,7 +1378,8 @@ test "coretext sorting" {
             .size = 12,
         });
         defer it.deinit();
-        const res = (try it.next()).?;
+        var res = (try it.next()).?;
+        defer res.deinit();
         var buf: [1024]u8 = undefined;
         const name = try res.name(&buf);
         try testing.expectEqualStrings("SF Pro Regular", name);
@@ -1392,7 +1396,8 @@ test "coretext sorting" {
             .italic = true,
         });
         defer it.deinit();
-        const res = (try it.next()).?;
+        var res = (try it.next()).?;
+        defer res.deinit();
         var buf: [1024]u8 = undefined;
         const name = try res.name(&buf);
         try testing.expectEqualStrings("SF Pro Regular Italic", name);
@@ -1406,7 +1411,8 @@ test "coretext sorting" {
             .bold = true,
         });
         defer it.deinit();
-        const res = (try it.next()).?;
+        var res = (try it.next()).?;
+        defer res.deinit();
         var buf: [1024]u8 = undefined;
         const name = try res.name(&buf);
         try testing.expectEqualStrings("SF Pro Bold", name);
@@ -1421,7 +1427,8 @@ test "coretext sorting" {
             .italic = true,
         });
         defer it.deinit();
-        const res = (try it.next()).?;
+        var res = (try it.next()).?;
+        defer res.deinit();
         var buf: [1024]u8 = undefined;
         const name = try res.name(&buf);
         try testing.expectEqualStrings("SF Pro Bold Italic", name);

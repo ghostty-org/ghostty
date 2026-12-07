@@ -254,28 +254,38 @@ fn getIndexCodepointOverride(
     const idx_: ?Collection.Index = self.descriptor_cache.get(desc) orelse idx: {
         // Slow path: we have to find this descriptor and load the font
         const discover = self.discover orelse return null;
+
+        // Reserve the cache slot before finding anything. Once a face is in
+        // the collection it can't be taken back out, so a cache insert that
+        // failed afterwards would leave the face there uncached and the next
+        // lookup would discover and add it again.
+        try self.descriptor_cache.ensureUnusedCapacity(alloc, 1);
+
         var disco_it = try discover.discover(alloc, desc);
         defer disco_it.deinit();
 
-        const face = (try disco_it.next()) orelse {
+        var face = (try disco_it.next()) orelse {
             log.warn(
                 "font lookup for codepoint map failed codepoint={} err=FontNotFound",
                 .{cp},
             );
 
             // Add null to the cache so we don't do a lookup again later.
-            try self.descriptor_cache.put(alloc, desc, null);
+            self.descriptor_cache.putAssumeCapacity(desc, null);
             return null;
         };
 
         // Add the font to our list of fonts so we can get an index for it,
         // and ensure the index is stored in the descriptor cache for next time.
-        const idx = try self.collection.addDeferred(alloc, face, .{
+        const idx = self.collection.addDeferred(alloc, face, .{
             .style = .regular,
             .fallback = false,
             .size_adjustment = font.default_fallback_adjustment,
-        });
-        try self.descriptor_cache.put(alloc, desc, idx);
+        }) catch |err| {
+            face.deinit();
+            return err;
+        };
+        self.descriptor_cache.putAssumeCapacity(desc, idx);
 
         break :idx idx;
     };

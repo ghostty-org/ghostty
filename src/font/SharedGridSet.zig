@@ -195,7 +195,10 @@ fn collection(
                 {
                     var disco_it = try disco.discover(self.alloc, desc);
                     defer disco_it.deinit();
-                    if (try disco_it.next()) |face| {
+                    if (try disco_it.next()) |face_| {
+                        var face = face_;
+                        errdefer face.deinit();
+
                         log.info("font {s}: {s}", .{
                             field,
                             try face.name(&name_buf),
@@ -226,7 +229,10 @@ fn collection(
                         break :desc copy;
                     });
                     defer disco_it.deinit();
-                    if (try disco_it.next()) |face| {
+                    if (try disco_it.next()) |face_| {
+                        var face = face_;
+                        errdefer face.deinit();
+
                         log.info("font {s}: {s}", .{
                             field,
                             try face.name(&name_buf),
@@ -347,7 +353,9 @@ fn collection(
         if (@hasDecl(Discover, "discoverExactFamily")) {
             if (try disco.discoverExactFamily(
                 "Apple Color Emoji",
-            )) |face| {
+            )) |face_| {
+                var face = face_;
+                errdefer face.deinit();
                 _ = try c.addDeferred(self.alloc, face, .{
                     .style = .regular,
                     .fallback = true,
@@ -362,7 +370,9 @@ fn collection(
             .family = "Apple Color Emoji",
         });
         defer disco_it.deinit();
-        if (try disco_it.next()) |face| {
+        if (try disco_it.next()) |face_| {
+            var face = face_;
+            errdefer face.deinit();
             _ = try c.addDeferred(self.alloc, face, .{
                 .style = .regular,
                 .fallback = true,
