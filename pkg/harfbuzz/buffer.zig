@@ -283,13 +283,9 @@ pub const ClusterLevel = enum(u2) {
     /// clients, since clusters might appear in any order.
     characters = c.HB_BUFFER_CLUSTER_LEVEL_CHARACTERS,
 
-    /// In `graphemes`, non-base characters are merged into the cluster of the
-    /// base character that precedes them. This is similar to the Unicode
-    /// Grapheme Cluster algorithm, but it is not exactly the same. The output
-    /// is not forced to be monotone. This is useful for clients that want to
-    /// use HarfBuzz as a cheap implementation of the Unicode Grapheme Cluster
-    /// algorithm.
-    graphemes = c.HB_BUFFER_CLUSTER_LEVEL_GRAPHEMES,
+    // HarfBuzz 11.0.0 added HB_BUFFER_CLUSTER_LEVEL_GRAPHEMES. It isn't
+    // listed here because a field referencing it would fail to compile
+    // against an older system HarfBuzz (-fsys=harfbuzz), and nothing uses it.
 };
 
 /// The hb_glyph_info_t is the structure that holds information about the
