@@ -170,10 +170,14 @@ pub fn destroy(self: *App) void {
 pub fn tick(self: *App) !void {
     // Renderer threads never wait for room in our mailbox, so when it
     // was full some of their messages were dropped. Look at what they
-    // left in their flags, even if draining fails.
-    defer for (self.surfaces.items) |surface| {
-        surface.core().takeRendererNotifications();
-    };
+    // left in their flags, even if draining fails. Index the list afresh
+    // each time, since a callback could add or remove a surface.
+    defer {
+        var i: usize = 0;
+        while (i < self.surfaces.items.len) : (i += 1) {
+            self.surfaces.items[i].core().takeRendererNotifications();
+        }
+    }
 
     // Drain our mailbox
     try self.drainMailbox();
