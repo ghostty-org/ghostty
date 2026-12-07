@@ -250,9 +250,13 @@ pub const Fontconfig = struct {
 
     pub fn init(lib: Library) Fontconfig {
         _ = lib;
-        // safe to call multiple times and concurrently
-        _ = fontconfig.init();
-        return .{ .fc_config = fontconfig.initLoadConfigAndFonts() };
+        // Use the default configuration rather than loading one of our
+        // own. Loading a configuration means parsing every config file
+        // and reading every font cache (or, without caches, scanning every
+        // font), and the default one is loaded anyway when anything else
+        // in the process, such as GTK's text rendering through Pango,
+        // uses fontconfig.
+        return .{ .fc_config = fontconfig.referenceCurrentConfig() };
     }
 
     pub fn deinit(self: *Fontconfig) void {

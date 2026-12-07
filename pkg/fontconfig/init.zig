@@ -18,6 +18,14 @@ pub fn initLoadConfigAndFonts() *Config {
     return @ptrCast(c.FcInitLoadConfigAndFonts());
 }
 
+/// Returns a new reference to the process-wide default configuration,
+/// loading it and its fonts first if nothing has yet. Other fontconfig
+/// users in the process (such as Pango) share this configuration, so
+/// it is only loaded once. Release the reference with `Config.destroy`.
+pub fn referenceCurrentConfig() *Config {
+    return @ptrCast(c.FcConfigReference(null));
+}
+
 pub fn version() u32 {
     return @intCast(c.FcGetVersion());
 }

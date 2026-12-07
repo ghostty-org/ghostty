@@ -16,6 +16,7 @@ pub const init = initpkg.init;
 pub const fini = initpkg.fini;
 pub const initLoadConfig = initpkg.initLoadConfig;
 pub const initLoadConfigAndFonts = initpkg.initLoadConfigAndFonts;
+pub const referenceCurrentConfig = initpkg.referenceCurrentConfig;
 pub const version = initpkg.version;
 pub const CharSet = char_set.CharSet;
 pub const Weight = common.Weight;
