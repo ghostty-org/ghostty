@@ -5,6 +5,7 @@ const Action = @import("ghostty.zig").Action;
 const Allocator = std.mem.Allocator;
 const global = @import("../global.zig");
 const vaxis = @import("vaxis");
+const wuffs = @import("wuffs");
 
 const framedata = @import("framedata").compressed;
 
@@ -221,14 +222,14 @@ var frames: []const []const u8 = undefined;
 
 /// Decompress the frames into a slice of individual frames
 fn decompressFrames(gpa: Allocator) !void {
-    var src: std.Io.Reader = .fixed(framedata);
-
-    // var buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var decompress: std.compress.flate.Decompress = .init(&src, .raw, &.{});
-
-    var out: std.Io.Writer.Allocating = .init(gpa);
-    _ = try decompress.reader.streamRemaining(&out.writer);
-    decompressed_data = try out.toOwnedSlice();
+    // The frames are a zlib stream (see src/build/framegen). They inflate
+    // to under 2 MiB, so the limit only guards against a bad build.
+    decompressed_data = try wuffs.zlib.decode(
+        gpa,
+        framedata,
+        16 * 1024 * 1024,
+        null,
+    );
 
     var frame_list: std.ArrayList([]const u8) = try .initCapacity(gpa, 235);
 
@@ -237,4 +238,14 @@ fn decompressFrames(gpa: Allocator) !void {
         try frame_list.append(gpa, frame);
     }
     frames = try frame_list.toOwnedSlice(gpa);
+}
+
+test "boo frames decompress" {
+    const testing = std.testing;
+    try decompressFrames(testing.allocator);
+    defer {
+        testing.allocator.free(frames);
+        testing.allocator.free(decompressed_data);
+    }
+    try testing.expectEqual(@as(usize, 235), frames.len);
 }

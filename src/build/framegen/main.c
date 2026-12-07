@@ -134,8 +134,10 @@ int main(int argc, char **argv) {
     stream.next_out = compressed;
     stream.avail_out = compressed_size;
 
-    // Use -MAX_WBITS for raw DEFLATE (no zlib wrapper)
-    int ret = deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+    // Use MAX_WBITS for a zlib stream. The wrapper adds only a 2-byte
+    // header and a 4-byte Adler-32 checksum to the deflate data, and lets
+    // +boo inflate the frames with the same decoder as Kitty graphics.
+    int ret = deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
     if (ret != Z_OK) {
         fprintf(stderr, "deflateInit2 failed: %d\n", ret);
         return 1;
