@@ -438,8 +438,8 @@ headers 1.0.0, library 1.0.0
 
 | Tier | Meaning                    | Platforms                                                                                                                                         |
 | ---- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Built and tested in CI     | Linux x86_64 and aarch64 (glibc and musl), macOS 13+, iOS 13+, FreeBSD x86_64 and aarch64, Windows x86_64 (gnu ABI), wasm32-freestanding, Android |
-| 2    | Built in CI but not tested | riscv32 and thumb freestanding, Windows aarch64 (gnu ABI)                                                                                         |
+| 1    | Built and tested in CI     | Linux x86_64 and aarch64 (glibc and musl), macOS 14+, iOS 13+, FreeBSD x86_64 and aarch64, Windows x86_64 (gnu ABI), wasm32-freestanding, Android |
+| 2    | Built in CI but not tested | riscv32 and thumb freestanding, Windows aarch64 (gnu ABI), macOS 11 to 13                                                                         |
 | 3    | Best effort, not in CI     | wasm32-wasi, illumos, 32-bit x86                                                                                                                  |
 
 On Windows, the library is built for the gnu ABI, which is what Zig picks
