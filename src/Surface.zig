@@ -3586,7 +3586,64 @@ const ScrollAmount = struct {
     pub fn magnitude(self: ScrollAmount) usize {
         return @abs(self.delta);
     }
+
+    /// Adds `offset` to `pending` and returns the whole cells to scroll,
+    /// rounded towards zero. The fraction of a cell left over stays in
+    /// `pending` for the next event.
+    fn accumulate(pending: *f64, offset: f64, cell_size: f64) ScrollAmount {
+        // The signs of the pending and offset should match so that we move
+        // further away from zero, but we don't assert this because in
+        // theory a user could scroll in the opposite direction and undo a
+        // pending scroll.
+        const total = pending.* + offset;
+        const cells = @trunc(total / cell_size);
+        pending.* = total - cells * cell_size;
+        return .{ .delta = @intFromFloat(cells) };
+    }
 };
+
+test "ScrollAmount.accumulate keeps the fraction of a cell left over" {
+    const testing = std.testing;
+    var pending: f64 = 0;
+
+    // Less than a cell scrolls nothing and is kept.
+    try testing.expectEqual(0, ScrollAmount.accumulate(&pending, 6, 10).delta);
+    try testing.expectApproxEqAbs(6, pending, 0.0001);
+
+    // Crossing a cell scrolls one and keeps what's past it.
+    try testing.expectEqual(1, ScrollAmount.accumulate(&pending, 6, 10).delta);
+    try testing.expectApproxEqAbs(2, pending, 0.0001);
+
+    // Several cells at once, rounded towards zero.
+    try testing.expectEqual(2, ScrollAmount.accumulate(&pending, 25, 10).delta);
+    try testing.expectApproxEqAbs(7, pending, 0.0001);
+}
+
+test "ScrollAmount.accumulate scrolls steadily in small steps" {
+    const testing = std.testing;
+
+    // 3.5 px steps on 10 px cells: 35 px in all is 3 cells, whatever the
+    // order the remainders fall in.
+    var pending: f64 = 0;
+    var total: isize = 0;
+    for (0..10) |_| total += ScrollAmount.accumulate(&pending, 3.5, 10).delta;
+    try testing.expectEqual(3, total);
+    try testing.expectApproxEqAbs(5, pending, 0.0001);
+
+    // And the same in the other direction.
+    pending = 0;
+    total = 0;
+    for (0..10) |_| total += ScrollAmount.accumulate(&pending, -3.5, 10).delta;
+    try testing.expectEqual(-3, total);
+    try testing.expectApproxEqAbs(-5, pending, 0.0001);
+}
+
+test "ScrollAmount.accumulate lets the opposite direction undo pending" {
+    const testing = std.testing;
+    var pending: f64 = 8;
+    try testing.expectEqual(0, ScrollAmount.accumulate(&pending, -5, 10).delta);
+    try testing.expectApproxEqAbs(3, pending, 0.0001);
+}
 
 /// Mouse scroll event. Negative is down, left. Positive is up, right.
 ///
@@ -3639,52 +3696,19 @@ pub fn scrollCallback(
             }
         };
 
-        // Add our previously saved pending amount to the offset to get the
-        // new offset value. The signs of the pending and yoff should match
-        // so that we move further away from zero, but we don't assert
-        // this because in theory a user could scroll in the opposite
-        // direction and undo a pending scroll.
-        const poff: f64 = self.mouse.pending_scroll_y + yoff_adjusted;
-
-        // If the new offset is less than a single unit of scroll, we save
-        // the new pending value and do not scroll yet.
-        if (@abs(poff) < cell_size) {
-            self.mouse.pending_scroll_y = poff;
-            break :y .{};
-        }
-
-        // We scroll by the number of rows in the offset and save the remainder
-        const amount = poff / cell_size;
-        assert(@abs(amount) >= 1);
-        self.mouse.pending_scroll_y = poff - (amount * cell_size);
-
-        // Round towards zero.
-        const delta: isize = @intFromFloat(@trunc(amount));
-        assert(@abs(delta) >= 1);
-
-        break :y .{ .delta = delta };
+        break :y .accumulate(&self.mouse.pending_scroll_y, yoff_adjusted, cell_size);
     };
 
-    // For detailed comments see the y calculation above.
+    // Non-precision horizontal scrolls are whole ticks, so only precision
+    // scrolls accumulate.
     const x: ScrollAmount = if (xoff == 0) .{} else x: {
         if (!scroll_mods.precision) {
             const x_delta_isize: isize = @intFromFloat(@round(xoff));
             break :x .{ .delta = x_delta_isize };
         }
 
-        const poff: f64 = self.mouse.pending_scroll_x + xoff;
         const cell_size: f64 = @floatFromInt(self.size.cell.width);
-        if (@abs(poff) < cell_size) {
-            self.mouse.pending_scroll_x = poff;
-            break :x .{};
-        }
-
-        const amount = poff / cell_size;
-        assert(@abs(amount) >= 1);
-        self.mouse.pending_scroll_x = poff - (amount * cell_size);
-        const delta: isize = @intFromFloat(@trunc(amount));
-        assert(@abs(delta) >= 1);
-        break :x .{ .delta = delta };
+        break :x .accumulate(&self.mouse.pending_scroll_x, xoff, cell_size);
     };
 
     // log.info("SCROLL: delta_y={} delta_x={}", .{ y.delta, x.delta });
