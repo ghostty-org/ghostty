@@ -56,8 +56,10 @@ zig build update-lib-vt-abi -Dtarget=aarch64-macos
 zig build update-lib-vt-abi -Dtarget=wasm32-freestanding
 ```
 
-The macOS target needs a Mac. A new function fails until `symbols.txt`
-lists it, and any target updates that file. Other additions pass without an
+All three run on any host, Linux included. The tool reads the
+cross-compiled library without running it, and the manifest it records
+doesn't depend on the host. A new function fails until `symbols.txt` lists
+it, and any target updates that file. Other additions pass without an
 update, but the check prints a reminder.
 
 ## Sized Structs

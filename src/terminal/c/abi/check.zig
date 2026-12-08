@@ -42,6 +42,9 @@
 //! zig build update-lib-vt-abi -Dtarget=x86_64-linux-gnu
 //! ```
 //!
+//! Any host can update any target's golden, aarch64-macos included,
+//! because the library is read rather than run (see below).
+//!
 //! ## How It Reads the Library
 //!
 //! The check never runs the library, so a cross-compiled target works the
@@ -61,6 +64,14 @@ const wasm_runtime_exports = [_][]const u8{
     "memory",
     "__stack_pointer",
     "__indirect_function_table",
+};
+
+/// Symbols the linker adds to a Mach-O dylib. A dylib cross-compiled from
+/// Linux exports them, though the macOS CI build doesn't report them. They
+/// aren't part of the ABI, so the check never sees them.
+const macho_linker_exports = [_][]const u8{
+    "_mh_dylib_header",
+    "__dso_handle",
 };
 
 /// WebAssembly-only helpers start with this. `symbols.txt` doesn't list them
@@ -659,8 +670,9 @@ fn machoExports(alloc: Allocator, library: []const u8) ![]const []const u8 {
             if (flags & macho.N_TYPE == macho.N_UNDF) continue;
 
             // C symbols have a leading underscore in Mach-O.
-            const name = std.mem.sliceTo(library[symtab.stroff + sym.n_strx ..], 0);
-            try names.append(alloc, name[1..]);
+            const name = std.mem.sliceTo(library[symtab.stroff + sym.n_strx ..], 0)[1..];
+            if (contains(&macho_linker_exports, name)) continue;
+            try names.append(alloc, name);
         }
     }
     return names.items;
@@ -1053,6 +1065,50 @@ test "wasmExports" {
     try std.testing.expectEqual(2, names.len);
     try std.testing.expectEqualStrings("a", names[0]);
     try std.testing.expectEqualStrings("abc", names[1]);
+}
+
+fn testSymbol(strx: u32, n_type: u8) std.macho.nlist_64 {
+    var sym = std.mem.zeroes(std.macho.nlist_64);
+    sym.n_strx = strx;
+    sym.n_type = @bitCast(n_type);
+    sym.n_sect = if (n_type & std.macho.N_TYPE == std.macho.N_SECT) 1 else 0;
+    return sym;
+}
+
+test "machoExports skips the linker's own symbols" {
+    const macho = std.macho;
+    const alloc = std.testing.allocator;
+
+    const strings = "\x00_ghostty_a\x00__mh_dylib_header\x00___dso_handle\x00_undefined\x00";
+    const defined: u8 = macho.N_SECT | macho.N_EXT;
+    const undefined_sym: u8 = macho.N_UNDF | macho.N_EXT;
+    const syms = [_]macho.nlist_64{
+        testSymbol(1, defined),
+        testSymbol(12, defined),
+        testSymbol(30, defined),
+        testSymbol(44, undefined_sym),
+    };
+    const symoff = @sizeOf(macho.mach_header_64) + @sizeOf(macho.symtab_command);
+    const stroff = symoff + @sizeOf(@TypeOf(syms));
+
+    var header = std.mem.zeroes(macho.mach_header_64);
+    header.magic = macho.MH_MAGIC_64;
+    header.ncmds = 1;
+    header.sizeofcmds = @sizeOf(macho.symtab_command);
+    const symtab: macho.symtab_command = .{
+        .symoff = symoff,
+        .nsyms = syms.len,
+        .stroff = stroff,
+        .strsize = strings.len,
+    };
+
+    const library = std.mem.asBytes(&header) ++ std.mem.asBytes(&symtab) ++
+        std.mem.asBytes(&syms) ++ strings;
+    var arena: std.heap.ArenaAllocator = .init(alloc);
+    defer arena.deinit();
+    const names = try libraryExports(arena.allocator(), library);
+    try std.testing.expectEqual(1, names.len);
+    try std.testing.expectEqualStrings("ghostty_a", names[0]);
 }
 
 test "checkSymbols" {
