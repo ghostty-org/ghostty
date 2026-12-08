@@ -304,17 +304,26 @@ pub const Handler = struct {
         /// If this is null, OSC 52 reads are ignored and OSC 5522 reads
         /// are refused with EPERM.
         ///
+        /// OSC 5522 reads are only served while `kitty_clipboard_read` is
+        /// set; otherwise they are refused with EPERM.
+        ///
         /// OSC 5522 requests carry the program's MIME list, name, and
         /// password grant state; a reply that sets `remember` records a
         /// session grant so later requests with the same password arrive
         /// with `granted` set. Kitty itself serves a request for only the
         /// targets listing (`list` with no `mimes`) without prompting.
-        ///
-        /// Installing this also enables Kitty paste events (mode 5522):
-        /// `paste` sends the program an event instead of the text, and
-        /// the program's follow-up read arrives here with `granted` set
-        /// since the user already pasted. See `paste`.
         clipboard_read: ?*const fn (*Handler, clipboard.Read) void,
+
+        /// Serve Kitty clipboard protocol (OSC 5522) reads through
+        /// `clipboard_read`, and enable Kitty paste events (mode 5522):
+        /// `paste` sends the program an event instead of the text, and
+        /// the program's follow-up read arrives at `clipboard_read` with
+        /// `granted` set since the user already pasted. See `paste`.
+        ///
+        /// Clear this to serve OSC 52 reads alone. It does nothing unless
+        /// `clipboard_read` is set. OSC 5522 writes go through
+        /// `clipboard_write` regardless.
+        kitty_clipboard_read: bool = true,
 
         /// Called in response to an XTVERSION query. Returns the version
         /// string to report (e.g. "ghostty 1.2.3"). The returned memory
@@ -607,7 +616,7 @@ pub const Handler = struct {
             .alloc = self.terminal.gpa(),
             // Paste events need the program's follow-up Kitty
             // clipboard read served.
-            .kitty_clipboard = if (self.effects.clipboard_read != null) .{
+            .kitty_clipboard = if (self.kittyClipboardReadEnabled()) .{
                 .grants = &self.kitty_clipboard_grants,
                 .io = self.terminal.io(),
             } else null,
@@ -1237,6 +1246,13 @@ pub const Handler = struct {
         }
     }
 
+    /// Whether Kitty clipboard protocol (OSC 5522) reads, and with them
+    /// Kitty paste events, are served. See `Effects.kitty_clipboard_read`.
+    fn kittyClipboardReadEnabled(self: *const Handler) bool {
+        return self.effects.kitty_clipboard_read and
+            self.effects.clipboard_read != null;
+    }
+
     fn kittyClipboardRead(
         self: *Handler,
         meta: *const kitty_clipboard.Metadata,
@@ -1256,9 +1272,12 @@ pub const Handler = struct {
         defer decoded.deinit(alloc);
         if (!decoded.isValidUtf8()) return;
 
-        // Without a clipboard_read effect nothing can serve the read.
-        // EPERM is the protocol's denial so clients degrade gracefully.
-        const func = self.effects.clipboard_read orelse {
+        // Without a clipboard_read effect nothing can serve the read,
+        // and the embedder may have turned OSC 5522 reads off. EPERM is
+        // the protocol's denial so clients degrade gracefully.
+        const func = if (self.kittyClipboardReadEnabled())
+            self.effects.clipboard_read.?
+        else {
             self.kittyClipboardRespond(&.{
                 .op = .read,
                 .status = .EPERM,
@@ -1992,10 +2011,11 @@ pub const Handler = struct {
     fn requestMode(self: *Handler, mode: modes.Mode) void {
         var report = self.terminal.modes.getReport(.fromMode(mode));
 
-        // Kitty paste events (mode 5522) can't work without a clipboard
-        // read effect, so if that isn't set mark it as unrecognized.
+        // Kitty paste events (mode 5522) can't work without Kitty
+        // clipboard reads, so if those aren't served mark it as
+        // unrecognized.
         if (mode == .kitty_paste_events and
-            self.effects.clipboard_read == null)
+            !self.kittyClipboardReadEnabled())
         {
             report.state = .not_recognized;
         }
@@ -7976,6 +7996,50 @@ test "paste: mode 5522 without clipboard_read pastes text" {
     }));
     try testing.expectEqualStrings("hello", S.written.items);
     try testing.expectEqual(@as(usize, 0), handler.kitty_clipboard_grants.entries.items.len);
+}
+
+test "paste: kitty_clipboard_read off leaves mode 5522 off" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = PasteCapture;
+    S.reset();
+    defer S.deinit();
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+    handler.effects.clipboard_read = &S.clipboardRead;
+    handler.effects.kitty_clipboard_read = false;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // The mode isn't advertised.
+    s.nextSlice("\x1B[?5522$p");
+    try testing.expectEqualStrings("\x1B[?5522;0$y", S.written.items);
+
+    // OSC 5522 reads are refused without reaching the callback.
+    S.reset();
+    s.nextSlice("\x1B]5522;type=read:id=1;dGV4dC9wbGFpbg==\x1B\\");
+    try testing.expectEqualStrings(
+        "\x1B]5522;type=read:status=EPERM:id=1\x1B\\",
+        S.written.items,
+    );
+    try testing.expectEqual(0, S.read_count);
+
+    // A paste stays text even if the program sets the mode.
+    S.reset();
+    t.modes.set(.kitty_paste_events, true);
+    try testing.expect(try s.handler.paste(.{
+        .contents = .{ .memory = &.{.{ .mime = "text/plain", .data = "hello" }} },
+    }));
+    try testing.expectEqualStrings("hello", S.written.items);
+    try testing.expectEqual(@as(usize, 0), s.handler.kitty_clipboard_grants.entries.items.len);
+
+    // OSC 52 reads are still served.
+    S.reset();
+    s.nextSlice("\x1B]52;c;?\x1B\\");
+    try testing.expectEqual(1, S.read_count);
+    try testing.expectEqualStrings("\x1B]52;c;R2hvc3R0eQ==\x1B\\", S.written.items);
 }
 
 test "paste: text source never becomes an event" {
