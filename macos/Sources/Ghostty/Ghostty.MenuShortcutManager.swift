@@ -14,19 +14,9 @@ extension Ghostty {
         /// If multiple items map to the same shortcut, the most recent one wins.
         private var menuItemsByShortcut: [MenuShortcutKey: Weak<NSMenuItem>] = [:]
 
-        /// Reset shortcut index entries. If 'menuItems' is nil, all entries are removed;
-        /// otherwise only the entries for specified menu items are removed.
-        func reset(_ menuItems: [NSMenuItem?]? = nil) {
-            guard let menuItems else {
-                menuItemsByShortcut.removeAll(keepingCapacity: true)
-                return
-            }
-
-            let itemsToRemove = Set(menuItems.compactMap { $0 })
-            menuItemsByShortcut = menuItemsByShortcut.filter { _, weakItem in
-                guard let item = weakItem.value else { return false }
-                return !itemsToRemove.contains(item)
-            }
+        /// Reset our shortcut index since we're about to rebuild all menu bindings.
+        func reset() {
+            menuItemsByShortcut.removeAll(keepingCapacity: true)
         }
 
         /// Syncs a single menu shortcut for the given action. The action string is the same
@@ -83,8 +73,17 @@ extension Ghostty {
 
             // Keep enablement state fresh in case menu validation hasn't run yet.
             parentMenu.update()
-            guard item.isEnabled else {
+            guard item.isEnabled,
+                  let action = item.action,
+                  let target = NSApp.target(forAction: action, to: item.target, from: item) else {
                 return false
+            }
+
+            // performActionForItem bypasses automatic validation when the menu opts out.
+            if let validator = target as? NSMenuItemValidation {
+                guard validator.validateMenuItem(item) else { return false }
+            } else if let validator = target as? NSUserInterfaceValidations {
+                guard validator.validateUserInterfaceItem(item) else { return false }
             }
 
             let index = parentMenu.index(of: item)
