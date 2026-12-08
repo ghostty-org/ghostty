@@ -15,6 +15,7 @@ struct PillHost: View {
                 Pill(content: entry.content, collapsed: entry.id != center.primary?.id)
             }
         }
+        .environmentObject(center)
     }
 }
 
