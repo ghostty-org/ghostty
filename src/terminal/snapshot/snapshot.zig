@@ -1466,6 +1466,34 @@ test "complete snapshot restores a pending wrap away from the last column" {
     }
 }
 
+test "complete snapshot of an open hyperlink no cell uses encodes the same after a restore" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var source = try Terminal.init(testing.io, alloc, .{ .cols = 40, .rows = 3 });
+    defer source.deinit(alloc);
+    var source_stream = source.vtStream();
+    defer source_stream.deinit();
+    const uri: [1500]u8 = @splat('x');
+    source_stream.nextSlice("\x1b]8;;" ++ uri ++ "\x1b\\");
+
+    var first: std.Io.Writer.Allocating = .init(alloc);
+    defer first.deinit();
+    try encode(alloc, &first.writer, &source, test_encode_options);
+
+    var first_reader: std.Io.Reader = .fixed(first.written());
+    var decoded = try decode(alloc, testing.io, &first_reader, test_decode_options);
+    defer decoded.deinit(alloc);
+    var restored = decoded.toOwned();
+    defer restored.deinit(alloc);
+
+    var second: std.Io.Writer.Allocating = .init(alloc);
+    defer second.deinit();
+    try encode(alloc, &second.writer, &restored, test_encode_options);
+
+    try testing.expectEqualSlices(u8, first.written(), second.written());
+}
+
 test "complete snapshot validates continuation before writing" {
     const testing = std.testing;
     var t = try Terminal.init(

@@ -383,6 +383,8 @@ pub fn decode(
 
     // Build the native page list transactionally. Alternate screens never
     // retain scrollback, while primary screens inherit the caller's limits.
+    var kept: std.ArrayList(KeptHyperlink) = .empty;
+    defer kept.deinit(alloc);
     var result: TerminalScreen = result: {
         var builder = try TerminalPageList.Builder.init(alloc, .{
             .cols = options.cols,
@@ -415,7 +417,15 @@ pub fn decode(
                 else
                     capacity,
             );
-            try decoder.decode(native_page, alloc);
+            const kept_id = try decoder.decodeKeeping(
+                native_page,
+                alloc,
+                cursor_hyperlink,
+            );
+            if (kept_id != 0) try kept.append(alloc, .{
+                .page = native_page,
+                .id = kept_id,
+            });
         }
 
         // Finishing validates that the decoded suffix covers the active area
@@ -487,6 +497,13 @@ pub fn decode(
     };
     errdefer result.deinit();
 
+    const cursor_page = result.cursor.page_pin.node.page();
+    for (kept.items) |entry| {
+        if (entry.page == cursor_page and result.cursor.hyperlink == null) {
+            try adoptCursorHyperlink(&result, cursor_hyperlink.?, entry.id);
+        } else entry.page.hyperlink_set.release(entry.page.memory, entry.id);
+    }
+
     // Reinsert the concrete cursor style into its page-local style table. This
     // existing Screen path grows or splits the page when the decoded table is
     // already full.
@@ -496,7 +513,7 @@ pub fn decode(
     // implicit link, temporarily seed the counter with the encoded link ID,
     // then restore the independent next-ID counter from the header.
     if (cursor_hyperlink) |value| {
-        switch (value.id) {
+        if (result.cursor.hyperlink == null) switch (value.id) {
             .explicit => |id| try result.startHyperlink(value.uri, id),
             .implicit => |id| {
                 result.cursor.hyperlink_implicit_id = id;
@@ -504,7 +521,7 @@ pub fn decode(
                 result.cursor.hyperlink_implicit_id =
                     header.hyperlink_implicit_id;
             },
-        }
+        };
     }
 
     // `seen` is derived state. Only resident prompt metadata participates
@@ -1181,6 +1198,23 @@ pub fn decodeCursorHyperlink(
             return null;
         },
     };
+}
+
+const KeptHyperlink = struct {
+    page: *terminal_page.Page,
+    id: terminal_hyperlink.Id,
+};
+
+fn adoptCursorHyperlink(
+    screen: *TerminalScreen,
+    value: TerminalHyperlink,
+    id: terminal_hyperlink.Id,
+) Allocator.Error!void {
+    const link = try screen.alloc.create(TerminalHyperlink);
+    errdefer screen.alloc.destroy(link);
+    link.* = try value.dupe(screen.alloc);
+    screen.cursor.hyperlink = link;
+    screen.cursor.hyperlink_id = id;
 }
 
 const test_header_fixture = test_fixture.parse(@embedFile("testdata/screen-header-v1.hex"));

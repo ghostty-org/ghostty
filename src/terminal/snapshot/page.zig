@@ -249,6 +249,15 @@ pub const Decoder = struct {
         destination: *TerminalPage,
         alloc: Allocator,
     ) DecodeError!void {
+        _ = try self.decodeKeeping(destination, alloc, null);
+    }
+
+    pub fn decodeKeeping(
+        self: *Decoder,
+        destination: *TerminalPage,
+        alloc: Allocator,
+        keep: ?TerminalHyperlink,
+    ) DecodeError!TerminalHyperlinkId {
         var expected = self.capacity();
         if (destination.capacity.rows < expected.rows) {
             return error.InvalidDestinationCapacity;
@@ -267,15 +276,17 @@ pub const Decoder = struct {
         // payload, so this is the byte count of the tables and grid.
         const remaining = self.record_reader.header.payload_len - Header.len;
 
+        var kept: TerminalHyperlinkId = 0;
         if (self.record_reader.payloadReader().bufferedLen() >= remaining) {
             // The complete payload is already buffered, e.g. borrowed from
             // an in-memory snapshot. Parse it in place with no staging
             // copy; `finish` still enforces the CRC and exact exhaustion.
-            try decodePayloadBody(
+            kept = try decodePayloadBody(
                 self.record_reader.payloadReader(),
                 alloc,
                 destination,
                 self.header,
+                keep,
             );
         } else if (remaining <= max_staged_payload) {
             // Stage the payload with one bulk read. The whole payload passes
@@ -288,11 +299,12 @@ pub const Decoder = struct {
             try self.record_reader.payloadReader().readSliceAll(staged);
 
             var staged_reader: std.Io.Reader = .fixed(staged);
-            try decodePayloadBody(
+            kept = try decodePayloadBody(
                 &staged_reader,
                 alloc,
                 destination,
                 self.header,
+                keep,
             );
             if (staged_reader.bufferedLen() != 0) {
                 return error.PayloadNotExhausted;
@@ -301,11 +313,12 @@ pub const Decoder = struct {
             // A payload this large is either hostile or a page far beyond
             // native capacities. Decode it through the streaming payload
             // reader so its declared length cannot force an allocation.
-            try decodePayloadBody(
+            kept = try decodePayloadBody(
                 self.record_reader.payloadReader(),
                 alloc,
                 destination,
                 self.header,
+                keep,
             );
         }
         try self.record_reader.finish();
@@ -318,6 +331,7 @@ pub const Decoder = struct {
         if (comptime build_options.slow_runtime_safety) {
             try destination.verifyIntegrity(alloc);
         }
+        return kept;
     }
 };
 
@@ -392,7 +406,7 @@ fn decodePayload(
     var page = TerminalPage.init(capacity) catch
         return error.OutOfMemory;
     errdefer page.deinit();
-    try decodePayloadBody(reader, alloc, &page, header);
+    _ = try decodePayloadBody(reader, alloc, &page, header, null);
     return page;
 }
 
@@ -404,7 +418,8 @@ fn decodePayloadBody(
     alloc: Allocator,
     page: *TerminalPage,
     header: Header,
-) PayloadDecodeError!void {
+    keep: ?TerminalHyperlink,
+) PayloadDecodeError!TerminalHyperlinkId {
     page.pauseIntegrityChecks(true);
     defer page.pauseIntegrityChecks(false);
 
@@ -505,11 +520,32 @@ fn decodePayloadBody(
     // accepted wire table entry. Release through the encoded-ID remap rather
     // than the native set so duplicate values which deduplicated to the same
     // native ID each surrender their own reference.
+    var kept: TerminalHyperlinkId = 0;
     var hyperlink_it = hyperlink_remap.seen.iterator(.{});
     while (hyperlink_it.next()) |encoded_id| {
         const id = hyperlink_remap.entries[encoded_id];
-        if (id != 0) page.hyperlink_set.release(page.memory, id);
+        if (id == 0) continue;
+        if (kept == 0 and keep != null and isHyperlink(page, id, keep.?)) {
+            kept = id;
+            continue;
+        }
+        page.hyperlink_set.release(page.memory, id);
     }
+    return kept;
+}
+
+fn isHyperlink(
+    page: *const TerminalPage,
+    id: TerminalHyperlinkId,
+    link: TerminalHyperlink,
+) bool {
+    const entry = page.hyperlink_set.get(page.memory, id);
+    if (!std.mem.eql(u8, entry.uri.slice(page.memory), link.uri)) return false;
+    return switch (entry.id) {
+        .implicit => |value| link.id == .implicit and link.id.implicit == value,
+        .explicit => |value| link.id == .explicit and
+            std.mem.eql(u8, value.slice(page.memory), link.id.explicit),
+    };
 }
 
 /// The fixed logical dimensions, table counts, and allocation hints at the
