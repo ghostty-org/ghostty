@@ -288,6 +288,12 @@ pub const Handler = struct {
         resize_window: ?*const fn (*Handler, ResizeWindow) void,
 
         /// Called when the running program writes to a clipboard.
+        ///
+        /// Writes may be answered later: `write.deferReply` returns a
+        /// value that the embedder answers with once the write is done
+        /// or refused (see `replyClipboardWrite`), and the terminal sends
+        /// nothing in the meantime. Only an OSC 5522 write has a reply to
+        /// send; for the others it does nothing.
         clipboard_write: ?*const fn (*Handler, clipboard.Write) void,
 
         /// Called when the running program requests clipboard contents
@@ -1086,6 +1092,7 @@ pub const Handler = struct {
                 .can_remember = false,
                 .reply_ctx = self,
                 .reply_fn = &ignoreWriteReply,
+                .defer_fn = &deferNoWriteReply,
             });
             return;
         }
@@ -1118,6 +1125,7 @@ pub const Handler = struct {
             .can_remember = false,
             .reply_ctx = self,
             .reply_fn = &ignoreWriteReply,
+            .defer_fn = &deferNoWriteReply,
         });
     }
 
@@ -1125,6 +1133,12 @@ pub const Handler = struct {
     /// acknowledgement (OSC 52, OSC 1337 Copy): the reply is accepted
     /// and discarded.
     fn ignoreWriteReply(_: *anyopaque, _: clipboard.Write.Result) void {}
+
+    /// Deferral for the same writes: a reply that writes nothing, so an
+    /// embedder can treat every write alike.
+    fn deferNoWriteReply(_: *anyopaque) ?clipboard.Write.Deferred {
+        return .none;
+    }
 
     fn clipboardRead(
         self: *Handler,
@@ -1608,7 +1622,9 @@ pub const Handler = struct {
 
         var reply_state: KittyClipboardWriteReplyState = .{
             .handler = self,
+            .id = state.id,
             .pw = pw,
+            .terminator = terminator,
         };
         func(self, .{
             .location = committed.loc,
@@ -1618,11 +1634,16 @@ pub const Handler = struct {
             .can_remember = pw.len > 0,
             .reply_ctx = &reply_state,
             .reply_fn = &KittyClipboardWriteReplyState.reply,
+            .defer_fn = &KittyClipboardWriteReplyState.deferReply,
         });
 
+        // A deferred reply is the embedder's to send; the transaction
+        // is over either way.
+        if (reply_state.deferred) return self.kittyClipboardAbort();
+
         // The program is waiting on the commit status, so a callback
-        // that returned without a reply is answered as a denial rather
-        // than silence.
+        // that returned without a reply, and didn't defer it, is
+        // answered as a denial rather than silence.
         self.kittyClipboardFinish(
             state,
             reply_state.status orelse .EPERM,
@@ -1630,49 +1651,94 @@ pub const Handler = struct {
         );
     }
 
-    /// Reply state for one synchronous Kitty clipboard write. This lives
-    /// on the kittyClipboardCommit stack frame, so it is only valid
-    /// during the callback.
+    /// Reply state for one Kitty clipboard write. This lives on the
+    /// kittyClipboardCommit stack frame, so it is only valid during the
+    /// callback. A deferred reply leaves with a copy of what it echoes
+    /// instead.
     const KittyClipboardWriteReplyState = struct {
         handler: *Handler,
 
+        /// The transaction's id, echoed in the commit status.
+        id: []const u8,
+
         /// The effective password, empty when the request had none.
         pw: []const u8,
+
+        terminator: osc.Terminator,
 
         /// The replied commit status, mapped 1:1 from the reply result;
         /// null until the callback replies.
         status: ?kitty_clipboard.Status = null,
 
+        /// The callback took the reply away to give later.
+        deferred: bool = false,
+
         fn reply(ctx: *anyopaque, result: clipboard.Write.Result) void {
             const self: *KittyClipboardWriteReplyState = @ptrCast(@alignCast(ctx));
-            if (self.status != null) {
+            if (self.status != null or self.deferred) {
                 log.warn("clipboard write replied more than once, ignoring", .{});
                 return;
             }
-            self.status = switch (result) {
-                .denied => .EPERM,
-                .unsupported => .ENOSYS,
-                .busy => .EBUSY,
-                .invalid_data => .EINVAL,
-                .io_error => .EIO,
-                .success => |success| status: {
-                    // Remembering is only offered when the request
-                    // carried a usable password.
-                    if (success.remember and self.pw.len > 0) {
-                        self.handler.kitty_clipboard_grants.grant(
-                            self.handler.terminal.gpa(),
-                            self.pw,
-                            .write,
-                            false,
-                        ) catch |err| {
-                            log.warn("error recording clipboard grant err={}", .{err});
-                        };
-                    }
-                    break :status .DONE;
-                },
-            };
+            self.handler.kittyClipboardRememberWrite(self.pw, result);
+            self.status = kitty_clipboard.writeStatus(result);
+        }
+
+        fn deferReply(ctx: *anyopaque) ?clipboard.Write.Deferred {
+            const self: *KittyClipboardWriteReplyState = @ptrCast(@alignCast(ctx));
+            if (self.status != null or self.deferred) return null;
+            self.deferred = true;
+            return .{ .kitty = .init(self.id, self.pw, self.terminator) };
         }
     };
+
+    /// Record the session grant a successful write reply asks to
+    /// remember. Remembering is only offered when the request carried a
+    /// usable password `pw`.
+    fn kittyClipboardRememberWrite(
+        self: *Handler,
+        pw: []const u8,
+        result: clipboard.Write.Result,
+    ) void {
+        switch (result) {
+            .success => |success| if (success.remember and pw.len > 0) {
+                self.kitty_clipboard_grants.grant(
+                    self.terminal.gpa(),
+                    pw,
+                    .write,
+                    false,
+                ) catch |err| {
+                    log.warn("error recording clipboard grant err={}", .{err});
+                };
+            },
+            else => {},
+        }
+    }
+
+    /// Answer a deferred clipboard write (see `clipboard.Write.deferReply`)
+    /// through `write_pty`. For an OSC 5522 write this also records the
+    /// session grant a successful result asks to `remember`, which
+    /// `Deferred.reply` alone can't; for a protocol without a write
+    /// acknowledgement it does nothing.
+    ///
+    /// Call it as the stream is called: on this handler, which must
+    /// still be alive, with whatever lock guards the terminal held.
+    pub fn replyClipboardWrite(
+        self: *Handler,
+        deferred: *const clipboard.Write.Deferred,
+        result: clipboard.Write.Result,
+    ) void {
+        const k = switch (deferred.*) {
+            .none => return,
+            .kitty => |*k| k,
+        };
+        self.kittyClipboardRememberWrite(k.pw(), result);
+        self.kittyClipboardRespond(&.{
+            .op = .write,
+            .status = kitty_clipboard.writeStatus(result),
+            .id = k.id(),
+            .terminator = k.terminator,
+        });
+    }
 
     /// Answer a write transaction with its final status and drop it.
     /// The id echoed is the one from the transaction's opening write
@@ -5130,6 +5196,81 @@ test "kitty clipboard read deferred reply" {
         .data = "hello",
     }} } });
     try testing.expectEqualStrings("\x1B]52;c;aGVsbG8=\x1B\\", S.written.items);
+}
+
+test "kitty clipboard write deferred reply" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var written: std.ArrayList(u8) = .empty;
+        var deferred: ?clipboard.Write.Deferred = null;
+        var granted: bool = false;
+        var reply_after_defer: bool = false;
+
+        fn writePty(_: *Handler, data: []const u8) void {
+            written.appendSlice(testing.allocator, data) catch @panic("OOM");
+        }
+
+        fn clipboardWrite(_: *Handler, write: clipboard.Write) void {
+            granted = write.granted;
+            deferred = write.deferReply();
+            // Already answered, by deferring: ignored.
+            if (reply_after_defer) write.reply(.io_error);
+            // A reply that is sent can't be taken twice. OSC 52's,
+            // which sends nothing, may.
+            if (deferred) |d| if (d == .kitty and write.deferReply() != null) @panic("deferred twice");
+        }
+    };
+    defer S.written.deinit(testing.allocator);
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+    handler.effects.clipboard_write = &S.clipboardWrite;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // A deferred write sends nothing at its commit. Its status, given
+    // later, echoes the transaction's id. pw="secret", name="app".
+    S.reply_after_defer = true;
+    s.nextSlice("\x1B]5522;type=write:id=7:pw=c2VjcmV0:name=YXBw\x07");
+    s.nextSlice("\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGk=\x07");
+    s.nextSlice("\x1B]5522;type=wdata\x07");
+    try testing.expect(!S.granted);
+    try testing.expectEqual(0, S.written.items.len);
+    const first = S.deferred orelse return error.TestUnexpectedResult;
+    S.deferred = null;
+    try testing.expect(first == .kitty);
+    s.handler.replyClipboardWrite(&first, .{ .success = .{ .remember = true } });
+    try testing.expectEqualStrings(
+        "\x1B]5522;type=write:status=DONE:id=7\x07",
+        S.written.items,
+    );
+
+    // It was remembered: the next write with the password is granted,
+    // and a refusal is EPERM.
+    S.reply_after_defer = false;
+    S.written.clearRetainingCapacity();
+    s.nextSlice("\x1B]5522;type=write:id=8:pw=c2VjcmV0:name=YXBw\x1B\\");
+    s.nextSlice("\x1B]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGk=\x1B\\");
+    s.nextSlice("\x1B]5522;type=wdata\x1B\\");
+    try testing.expect(S.granted);
+    const second = S.deferred orelse return error.TestUnexpectedResult;
+    S.deferred = null;
+    try testing.expectEqual(0, S.written.items.len);
+    s.handler.replyClipboardWrite(&second, .denied);
+    try testing.expectEqualStrings(
+        "\x1B]5522;type=write:status=EPERM:id=8\x1B\\",
+        S.written.items,
+    );
+
+    // A deferred OSC 52 write has nothing to answer.
+    S.written.clearRetainingCapacity();
+    s.nextSlice("\x1B]52;c;aGk=\x1B\\");
+    const osc52 = S.deferred orelse return error.TestUnexpectedResult;
+    try testing.expect(osc52 == .none);
+    s.handler.replyClipboardWrite(&osc52, .{ .success = .{} });
+    try testing.expectEqual(0, S.written.items.len);
 }
 
 test "kitty clipboard read without effect is denied with EPERM" {

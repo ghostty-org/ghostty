@@ -362,6 +362,91 @@ pub const DeferredRead = struct {
     }
 };
 
+/// The commit status that answers a write with `result`.
+pub fn writeStatus(result: clipboard.Write.Result) Status {
+    return switch (result) {
+        .denied => .EPERM,
+        .unsupported => .ENOSYS,
+        .busy => .EBUSY,
+        .invalid_data => .EINVAL,
+        .io_error => .EIO,
+        .success => .DONE,
+    };
+}
+
+/// A write transaction whose commit status is given later (see
+/// `clipboard.Write.deferReply`). What the reply echoes is copied into
+/// buffers sized by the protocol's limits, so this owns nothing and may
+/// be kept, copied, and used from any thread.
+pub const DeferredWrite = struct {
+    terminator: Terminator,
+    id_len: u16 = 0,
+    pw_len: u16 = 0,
+    id_buf: [command.max_id_len]u8 = undefined,
+    pw_buf: [command.max_pw_len]u8 = undefined,
+
+    /// Copy the transaction's id and effective password (empty for
+    /// none). Both come from a parsed request, so they fit.
+    pub fn init(id_: []const u8, pw_: []const u8, terminator: Terminator) DeferredWrite {
+        assert(id_.len <= command.max_id_len);
+        assert(pw_.len <= command.max_pw_len);
+        var d: DeferredWrite = .{
+            .terminator = terminator,
+            .id_len = @intCast(id_.len),
+            .pw_len = @intCast(pw_.len),
+        };
+        @memcpy(d.id_buf[0..d.id_len], id_);
+        @memcpy(d.pw_buf[0..d.pw_len], pw_);
+        return d;
+    }
+
+    /// The transaction's id, empty if it had none.
+    pub fn id(self: *const DeferredWrite) []const u8 {
+        return self.id_buf[0..self.id_len];
+    }
+
+    /// The transaction's password, empty if it had none.
+    pub fn pw(self: *const DeferredWrite) []const u8 {
+        return self.pw_buf[0..self.pw_len];
+    }
+
+    /// Encode the commit status that answers the write with `result`.
+    pub fn reply(
+        self: *const DeferredWrite,
+        writer: *std.Io.Writer,
+        result: clipboard.Write.Result,
+    ) std.Io.Writer.Error!void {
+        try (Response{
+            .op = .write,
+            .status = writeStatus(result),
+            .id = self.id(),
+            .terminator = self.terminator,
+        }).encode(writer);
+    }
+};
+
+test "deferred write: status and echoed id" {
+    const testing = std.testing;
+
+    const d: DeferredWrite = .init("42", "secret", .bel);
+    try testing.expectEqualStrings("secret", d.pw());
+
+    var buf: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try d.reply(&writer, .denied);
+    try testing.expectEqualStrings(
+        "\x1b]5522;type=write:status=EPERM:id=42\x07",
+        writer.buffered(),
+    );
+
+    writer = .fixed(&buf);
+    try d.reply(&writer, .{ .success = .{} });
+    try testing.expectEqualStrings(
+        "\x1b]5522;type=write:status=DONE:id=42\x07",
+        writer.buffered(),
+    );
+}
+
 test "response: basic status packet" {
     const testing = std.testing;
 

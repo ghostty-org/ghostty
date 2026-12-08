@@ -79,6 +79,10 @@ pub const MimeReader = struct {
 /// it has an answer; the VT stream waits with it. Protocols without a write
 /// acknowledgement (OSC 52, OSC 1337 Copy) discard the reply.
 ///
+/// Or the request can be deferred with `deferReply`, which takes the
+/// reply out of the terminal's hands so the embedder can ask the user,
+/// or finish the write, without blocking the stream and answer later.
+///
 /// Contents are borrowed and only valid for the duration of the callback.
 /// An empty contents slice clears the destination.
 pub const Write = struct {
@@ -103,11 +107,66 @@ pub const Write = struct {
     reply_ctx: *anyopaque,
     reply_fn: *const fn (*anyopaque, Result) void,
 
+    /// Terminal-owned. Set only for requests that may be answered after
+    /// the callback returns; see `deferReply`.
+    defer_fn: ?*const fn (*anyopaque) ?Deferred = null,
+
     /// Answer the write. May be called at most once; later calls are
     /// ignored.
     pub fn reply(self: Write, result: Result) void {
         self.reply_fn(self.reply_ctx, result);
     }
+
+    /// Answer the write later instead of during the callback. The
+    /// terminal sends nothing for this request, and the returned value
+    /// writes the reply whenever the embedder has one. The contents are
+    /// still borrowed only for the duration of the callback, so an
+    /// embedder that defers copies what it keeps.
+    ///
+    /// Returns null if this request can't be deferred or was already
+    /// answered; the callback must then reply as usual. Counts as the
+    /// one answer `reply` allows.
+    ///
+    /// The program may give up waiting for an OSC 5522 commit status, so
+    /// drop a deferred reply that is no longer wanted rather than sending
+    /// it long after the request.
+    pub fn deferReply(self: Write) ?Deferred {
+        const func = self.defer_fn orelse return null;
+        return func(self.reply_ctx);
+    }
+
+    /// A deferred write reply. This is a plain value that owns nothing,
+    /// so it may be kept for as long as needed, copied, and used from
+    /// any thread. An OSC 5522 program is waiting for the commit status,
+    /// so use it once.
+    ///
+    /// `Handler.replyClipboardWrite` answers it through the terminal,
+    /// which is the way to honor `Result.Success.remember`; `reply`
+    /// writes the same bytes anywhere, and remembers nothing.
+    pub const Deferred = union(enum) {
+        /// A write on a protocol without a write acknowledgement (OSC 52,
+        /// OSC 1337 Copy). Its reply writes nothing, so an embedder can
+        /// treat every write alike.
+        none,
+
+        /// A Kitty clipboard protocol (OSC 5522) write, answered with its
+        /// commit status.
+        kitty: kitty_clipboard.DeferredWrite,
+
+        /// Write the reply to `writer`, which the embedder then delivers
+        /// to the program (e.g. its pty). See
+        /// `kitty_clipboard.DeferredWrite.reply`.
+        pub fn reply(
+            self: *const Deferred,
+            writer: *std.Io.Writer,
+            result: Result,
+        ) std.Io.Writer.Error!void {
+            switch (self.*) {
+                .none => {},
+                .kitty => |*k| try k.reply(writer, result),
+            }
+        }
+    };
 
     /// The status of a clipboard write reply.
     pub const Status = enum(c_int) {
