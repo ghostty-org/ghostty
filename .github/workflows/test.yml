@@ -126,6 +126,7 @@ jobs:
       - test-kaitai
       - test-lib-vt
       - test-lib-vt-freebsd
+      - test-lib-vt-macos-14
       - test-lib-vt-offline
       - test-lib-vt-pkgconfig
       - test-macos
@@ -2261,6 +2262,47 @@ jobs:
 
       - name: Check native ABI
         run: nix develop -c zig build test-lib-vt-abi
+
+  # libghostty-vt is built for macOS 11, but the oldest macOS we can run
+  # in CI is 14. Run the tests there, built for the library's minimum,
+  # so macOS 14 is the oldest release we test.
+  test-lib-vt-macos-14:
+    runs-on: namespace-profile-ghostty-macos-sonoma
+    if: github.repository == 'ghostty-org/ghostty' && needs.skip.outputs.skip != 'true'
+    needs: skip
+    env:
+      ZIG_LOCAL_CACHE_DIR: /Users/runner/zig/local-cache
+      ZIG_GLOBAL_CACHE_DIR: /Users/runner/zig/global-cache
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Cache
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          path: |
+            /Users/runner/zig
+
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          determinate: true
+          extra-conf: |
+            connect-timeout = 60
+            download-attempts = 10
+            accept-flake-config = true
+      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: ghostty
+          authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
+
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
+      - name: Check macOS version
+        run: sw_vers -productVersion | grep -E '^14\.'
+
+      - name: Test
+        run: nix develop -c zig build test-lib-vt -Demit-lib-vt
 
   # Checks that deps/libghostty-vt.txt lists everything a packager needs.
   # It downloads only the packages on that list, then builds and tests the
