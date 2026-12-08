@@ -146,16 +146,24 @@ Full program: @ref c-vt-effects/src/main.c
 Asking the person can take a while, and the stream waits for your callback.
 To answer later instead, call ghostty_clipboard_read_defer() or
 ghostty_clipboard_write_defer() with the request before you return. Nothing is
-sent when the callback returns. Once you have an answer, pass it to
-ghostty_terminal_clipboard_read_reply() or
+sent when the callback returns. A write's contents are only valid until then,
+so copy what you keep.
+
+@snippet c-vt-clipboard-defer/src/main.c clipboard-defer-write
+
+Once you have an answer, pass it to ghostty_terminal_clipboard_read_reply() or
 ghostty_terminal_clipboard_write_reply(), as you would call
-ghostty_terminal_vt_write(), and the terminal sends the reply.
+ghostty_terminal_vt_write(). The terminal sends the reply and frees the
+deferred request.
+
+@snippet c-vt-clipboard-defer/src/main.c clipboard-defer-answer
 
 The program may give up waiting, so don't send an answer long after the
 request. Free one you no longer want with
 ghostty_clipboard_read_deferred_free() or
-ghostty_clipboard_write_deferred_free(). A write's contents are only valid
-until the callback returns, so copy what you keep.
+ghostty_clipboard_write_deferred_free().
+
+Full program: @ref c-vt-clipboard-defer/src/main.c
 
 ### Sequences we don't implement
 
