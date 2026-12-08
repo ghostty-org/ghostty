@@ -2,6 +2,10 @@ ghostty_alloc
 ghostty_build_info
 ghostty_cell_get
 ghostty_cell_get_multi
+ghostty_clipboard_read_defer
+ghostty_clipboard_read_deferred_free
+ghostty_clipboard_write_defer
+ghostty_clipboard_write_deferred_free
 ghostty_color_contrast
 ghostty_color_luminance
 ghostty_color_palette_default
@@ -169,6 +173,8 @@ ghostty_style_default
 ghostty_style_is_default
 ghostty_sys_log_stderr
 ghostty_sys_set
+ghostty_terminal_clipboard_read_reply
+ghostty_terminal_clipboard_write_reply
 ghostty_terminal_compress
 ghostty_terminal_compression_activity
 ghostty_terminal_continuation_alloc

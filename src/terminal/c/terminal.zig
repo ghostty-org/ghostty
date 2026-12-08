@@ -39,7 +39,7 @@ const terminal_mem = @import("../mem.zig");
 const Result = @import("result.zig").Result;
 const assert = @import("../../quirks.zig").inlineAssert;
 
-const Handler = @import("../stream_terminal.zig").Handler;
+pub const Handler = @import("../stream_terminal.zig").Handler;
 
 const max_path_bytes = if (builtin.target.os.tag == .freestanding) 4096 else std.Io.Dir.max_path_bytes;
 
@@ -483,8 +483,11 @@ pub const Effects = struct {
     }
 
     /// Opaque context behind ClipboardWrite.ctx for the reply trampoline.
-    const ClipboardWriteCtx = struct {
+    /// Opaque context behind ClipboardWrite.ctx. The deferral functions
+    /// in clipboard.zig read it too.
+    pub const ClipboardWriteCtx = struct {
         write: clipboard.Write,
+        wrapper: *TerminalWrapper,
     };
 
     fn clipboardWriteTrampoline(handler: *Handler, write: clipboard.Write) void {
@@ -510,7 +513,7 @@ pub const Effects = struct {
             };
         }
 
-        const ctx: ClipboardWriteCtx = .{ .write = write };
+        const ctx: ClipboardWriteCtx = .{ .write = write, .wrapper = wrapper };
         const request: ClipboardWrite = .{
             .location = write.location,
             .contents = if (contents.len > 0) contents.ptr else null,
@@ -529,20 +532,12 @@ pub const Effects = struct {
         reply: *const ClipboardWriteReply,
     ) callconv(lib.calling_conv) void {
         const ctx: *const ClipboardWriteCtx = @ptrCast(@alignCast(request.ctx));
-        const write = ctx.write;
-        if (!lib.sizedCheck(.input, reply)) return write.reply(.unsupported);
-        switch (reply.result) {
-            .success => write.reply(.{ .success = .{ .remember = reply.remember } }),
-            .denied => write.reply(.denied),
-            .busy => write.reply(.busy),
-            .invalid_data => write.reply(.invalid_data),
-            .io_error => write.reply(.io_error),
-            .unsupported, _ => write.reply(.unsupported),
-        }
+        ctx.write.reply(clipboardWriteResult(reply));
     }
 
-    /// Opaque context behind ClipboardRead.ctx for the reply trampoline.
-    const ClipboardReadCtx = struct {
+    /// Opaque context behind ClipboardRead.ctx. The deferral functions in
+    /// clipboard.zig read it too.
+    pub const ClipboardReadCtx = struct {
         read: clipboard.Read,
         wrapper: *TerminalWrapper,
     };
@@ -584,14 +579,44 @@ pub const Effects = struct {
         reply: *const ClipboardReadReply,
     ) callconv(lib.calling_conv) void {
         const ctx: *const ClipboardReadCtx = @ptrCast(@alignCast(request.ctx));
-        const read = ctx.read;
-        if (!lib.sizedCheck(.input, reply)) return read.reply(.unsupported);
+        // On OOM we don't reply and the handler answers with an empty
+        // clipboard.
+        clipboardReadAnswer(ctx.wrapper.terminal.gpa(), reply, ctx.read) catch {
+            log.warn("out of memory converting clipboard read reply", .{});
+        };
+    }
+
+    /// The Zig result for a C write reply. A reply too small to hold
+    /// its result answers as unsupported.
+    pub fn clipboardWriteResult(reply: *const ClipboardWriteReply) clipboard.Write.Result {
+        if (!lib.sizedCheck(.input, reply)) return .unsupported;
+        return switch (reply.result) {
+            .success => .{ .success = .{ .remember = reply.remember } },
+            .denied => .denied,
+            .busy => .busy,
+            .invalid_data => .invalid_data,
+            .io_error => .io_error,
+            .unsupported, _ => .unsupported,
+        };
+    }
+
+    /// Convert a C read reply to the Zig result and pass it to
+    /// `answer.reply`, which may be a `clipboard.Read` or anything else
+    /// with that method. The result borrows the reply's memory. A reply
+    /// too small to hold its result answers as unsupported. On OOM
+    /// nothing is answered.
+    pub fn clipboardReadAnswer(
+        gpa: std.mem.Allocator,
+        reply: *const ClipboardReadReply,
+        answer: anytype,
+    ) std.mem.Allocator.Error!void {
+        if (!lib.sizedCheck(.input, reply)) return answer.reply(.unsupported);
         switch (reply.result) {
             .success => {},
-            .denied => return read.reply(.denied),
-            .busy => return read.reply(.busy),
-            .io_error => return read.reply(.io_error),
-            .unsupported, _ => return read.reply(.unsupported),
+            .denied => return answer.reply(.denied),
+            .busy => return answer.reply(.busy),
+            .io_error => return answer.reply(.io_error),
+            .unsupported, _ => return answer.reply(.unsupported),
         }
 
         const c_contents: []const ClipboardContent = if (reply.contents) |ptr|
@@ -605,15 +630,10 @@ pub const Effects = struct {
 
         // Most replies carry one representation, so keep that path
         // allocation-free while supporting arbitrary multi-MIME replies.
-        // On OOM we don't reply and the handler answers with an empty
-        // clipboard.
         var sfa_buf: [256]u8 = undefined;
-        var sfa: std.heap.BufferFirstAllocator = .init(&sfa_buf, ctx.wrapper.terminal.gpa());
+        var sfa: std.heap.BufferFirstAllocator = .init(&sfa_buf, gpa);
         const alloc = sfa.allocator();
-        const contents = alloc.alloc(clipboard.Content, c_contents.len) catch {
-            log.warn("out of memory converting clipboard read reply", .{});
-            return;
-        };
+        const contents = try alloc.alloc(clipboard.Content, c_contents.len);
         defer alloc.free(contents);
         for (contents, c_contents) |*content, c_content| {
             content.* = .{
@@ -621,16 +641,13 @@ pub const Effects = struct {
                 .data = c_content.data.ptr[0..c_content.data.len],
             };
         }
-        const available = alloc.alloc([]const u8, c_available.len) catch {
-            log.warn("out of memory converting clipboard read reply", .{});
-            return;
-        };
+        const available = try alloc.alloc([]const u8, c_available.len);
         defer alloc.free(available);
         for (available, c_available) |*mime, c_mime| {
             mime.* = c_mime.ptr[0..c_mime.len];
         }
 
-        read.reply(.{ .success = .{
+        answer.reply(.{ .success = .{
             .contents = contents,
             .available = available,
             .remember = reply.remember,

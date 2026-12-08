@@ -141,6 +141,22 @@ clipboard for OSC 52 and `EPERM` for OSC 5522.
 
 Full program: @ref c-vt-effects/src/main.c
 
+### Answering clipboard requests later
+
+Asking the person can take a while, and the stream waits for your callback.
+To answer later instead, call ghostty_clipboard_read_defer() or
+ghostty_clipboard_write_defer() with the request before you return. Nothing is
+sent when the callback returns. Once you have an answer, pass it to
+ghostty_terminal_clipboard_read_reply() or
+ghostty_terminal_clipboard_write_reply(), as you would call
+ghostty_terminal_vt_write(), and the terminal sends the reply.
+
+The program may give up waiting, so don't send an answer long after the
+request. Free one you no longer want with
+ghostty_clipboard_read_deferred_free() or
+ghostty_clipboard_write_deferred_free(). A write's contents are only valid
+until the callback returns, so copy what you keep.
+
 ### Sequences we don't implement
 
 The callback for unknown sequences has more to it than the others, so it has its
