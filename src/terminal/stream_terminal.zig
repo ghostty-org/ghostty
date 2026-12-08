@@ -304,6 +304,11 @@ pub const Handler = struct {
         /// If this is null, OSC 52 reads are ignored and OSC 5522 reads
         /// are refused with EPERM.
         ///
+        /// Reads may instead be answered later: `read.deferReply` returns
+        /// a value that the embedder answers with whenever it has a
+        /// reply (see `replyClipboardRead`), and the terminal sends
+        /// nothing in the meantime.
+        ///
         /// OSC 5522 reads are only served while `kitty_clipboard_read` is
         /// set; otherwise they are refused with EPERM.
         ///
@@ -1130,8 +1135,7 @@ pub const Handler = struct {
 
         var state: ClipboardReadState = .{
             .handler = self,
-            .location = location,
-            .terminator = terminator,
+            .req = .{ .location = location, .terminator = terminator },
         };
         func(self, .{
             .location = location,
@@ -1142,22 +1146,23 @@ pub const Handler = struct {
             .can_remember = false,
             .reply_ctx = &state,
             .reply_fn = &ClipboardReadState.reply,
+            .defer_fn = &ClipboardReadState.deferReply,
         });
 
         // The program is waiting on us, so a callback that returned
-        // without a (successful) reply gets an empty clipboard rather
-        // than silence.
-        if (!state.replied) state.respond("") catch |err| {
+        // without a (successful) reply, and didn't defer it, gets an
+        // empty clipboard rather than silence.
+        if (!state.replied) self.osc52ReplyRead(&state.req, .{ .success = .{} }) catch |err| {
             log.warn("error replying to clipboard read err={}", .{err});
         };
     }
 
-    /// Reply state for one synchronous clipboard read. This lives on the
+    /// Reply state for one OSC 52 clipboard read. This lives on the
     /// clipboardRead stack frame, so it is only valid during the callback.
+    /// A deferred reply leaves with a copy of `req` instead.
     const ClipboardReadState = struct {
         handler: *Handler,
-        location: clipboard.Location,
-        terminator: osc.Terminator,
+        req: clipboard.Read.Deferred.Osc52,
         replied: bool = false,
 
         fn reply(ctx: *anyopaque, result: clipboard.Read.Result) void {
@@ -1167,15 +1172,7 @@ pub const Handler = struct {
                 return;
             }
 
-            // OSC 52 carries a single text value.
-            const data: []const u8 = switch (result) {
-                .denied, .unsupported, .busy, .io_error => "",
-                .success => |s| for (s.contents) |c| {
-                    if (clipboard.isTextMime(c.mime)) break c.data;
-                } else "",
-            };
-
-            self.respond(data) catch |err| {
+            self.handler.osc52ReplyRead(&self.req, result) catch |err| {
                 // Leave replied unset so clipboardRead falls back to the
                 // empty reply.
                 log.warn("error replying to clipboard read err={}", .{err});
@@ -1184,31 +1181,29 @@ pub const Handler = struct {
             self.replied = true;
         }
 
-        fn respond(
-            self: *ClipboardReadState,
-            data: []const u8,
-        ) error{ OutOfMemory, WriteFailed }!void {
-            const handler = self.handler;
-            var stack_buf: [256]u8 = undefined;
-            var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, handler.terminal.gpa());
-            const alloc = stack.allocator();
-
-            var aw: std.Io.Writer.Allocating = .init(alloc);
-            defer aw.deinit();
-            const kind: u8 = switch (self.location) {
-                .selection => 's',
-                .primary => 'p',
-                .standard, _ => 'c',
-            };
-            try aw.writer.print("\x1b]52;{c};", .{kind});
-            try std.base64.standard.Encoder.encodeWriter(&aw.writer, data);
-            try aw.writer.writeAll(self.terminator.string());
-
-            const written = try aw.toOwnedSliceSentinel(0);
-            defer alloc.free(written);
-            handler.writePty(written);
+        fn deferReply(ctx: *anyopaque) ?clipboard.Read.Deferred {
+            const self: *ClipboardReadState = @ptrCast(@alignCast(ctx));
+            if (self.replied) return null;
+            self.replied = true;
+            return .{ .osc52 = self.req };
         }
     };
+
+    /// Answer an OSC 52 read with `result` through `write_pty`.
+    fn osc52ReplyRead(
+        self: *Handler,
+        req: *const clipboard.Read.Deferred.Osc52,
+        result: clipboard.Read.Result,
+    ) error{WriteFailed}!void {
+        // The reply is base64 text, which fits on the stack unless the
+        // clipboard is large.
+        var stack_buf: [256]u8 = undefined;
+        var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.terminal.gpa());
+        var aw: std.Io.Writer.Allocating = .init(stack.allocator());
+        defer aw.deinit();
+        try req.reply(&aw.writer, result);
+        self.writePty(aw.written());
+    }
 
     /// Handle one Kitty clipboard protocol (OSC 5522) packet.
     fn kittyClipboard(
@@ -1320,12 +1315,14 @@ pub const Handler = struct {
 
         var state: KittyClipboardReadState = .{
             .handler = self,
-            .primary = meta.loc == .primary,
-            .id = meta.id,
+            .req = .{
+                .primary = meta.loc == .primary,
+                .id = meta.id,
+                .mimes = mimes,
+                .list = list,
+                .terminator = terminator,
+            },
             .pw = pw,
-            .mimes = mimes,
-            .list = list,
-            .terminator = terminator,
         };
         func(self, .{
             .location = meta.loc,
@@ -1336,28 +1333,25 @@ pub const Handler = struct {
             .can_remember = pw.len > 0,
             .reply_ctx = &state,
             .reply_fn = &KittyClipboardReadState.reply,
+            .defer_fn = &KittyClipboardReadState.deferReply,
         });
 
         // The program is waiting on us, so a callback that returned
-        // without a reply is answered as a denial rather than silence.
+        // without a reply, and didn't defer it, is answered as a denial
+        // rather than silence.
         if (!state.replied) state.respondStatus(.EPERM);
     }
 
-    /// Reply state for one synchronous Kitty clipboard read. This lives
-    /// on the kittyClipboardRead stack frame, so it is only valid during
-    /// the callback.
+    /// Reply state for one Kitty clipboard read. This lives on the
+    /// kittyClipboardRead stack frame, so it is only valid during the
+    /// callback. A deferred reply leaves with a copy of the request
+    /// instead.
     const KittyClipboardReadState = struct {
         handler: *Handler,
-        primary: bool,
-        id: []const u8,
+        req: kitty_clipboard.ReadRequest,
 
         /// The effective password, empty when the request had none.
         pw: []const u8,
-
-        /// The requested types; only these are served from a reply.
-        mimes: []const []const u8,
-        list: bool,
-        terminator: osc.Terminator,
         replied: bool = false,
 
         fn reply(ctx: *anyopaque, result: clipboard.Read.Result) void {
@@ -1367,32 +1361,14 @@ pub const Handler = struct {
                 return;
             }
             self.replied = true;
+            self.handler.kittyClipboardReplyRead(&self.req, self.pw, result);
+        }
 
-            const success = switch (result) {
-                .denied => return self.respondStatus(.EPERM),
-                .unsupported => return self.respondStatus(.ENOSYS),
-                .busy => return self.respondStatus(.EBUSY),
-                .io_error => return self.respondStatus(.EIO),
-                .success => |s| s,
-            };
-
-            // Remembering is only offered when the request carried a
-            // usable password.
-            if (success.remember and self.pw.len > 0) {
-                self.handler.kitty_clipboard_grants.grant(
-                    self.handler.terminal.gpa(),
-                    self.pw,
-                    .read,
-                    false,
-                ) catch |err| {
-                    log.warn("error recording clipboard grant err={}", .{err});
-                };
-            }
-
-            self.respondSuccess(&success) catch |err| {
-                log.warn("error replying to clipboard read err={}", .{err});
-                self.respondStatus(.EIO);
-            };
+        fn deferReply(ctx: *anyopaque) ?clipboard.Read.Deferred {
+            const self: *KittyClipboardReadState = @ptrCast(@alignCast(ctx));
+            if (self.replied) return null;
+            self.replied = true;
+            return .{ .kitty = .init(&self.req, self.pw) };
         }
 
         /// Answer with a single status packet.
@@ -1403,53 +1379,80 @@ pub const Handler = struct {
             self.handler.kittyClipboardRespond(&.{
                 .op = .read,
                 .status = status,
-                .id = self.id,
-                .terminator = self.terminator,
+                .id = self.req.id,
+                .terminator = self.req.terminator,
             });
         }
-
-        /// Answer with the full success sequence (OK, listing, DATA
-        /// chunks, DONE), serving only the requested representations
-        /// in request order.
-        fn respondSuccess(
-            self: *const KittyClipboardReadState,
-            success: *const clipboard.Read.Result.Success,
-        ) error{ OutOfMemory, WriteFailed }!void {
-            const handler = self.handler;
-            if (handler.effects.write_pty == null) return;
-
-            var served_buf: [kitty_clipboard.max_read_mimes]clipboard.Content = undefined;
-            var served_len: usize = 0;
-            for (self.mimes) |mime| {
-                for (success.contents) |content| {
-                    if (!std.mem.eql(u8, content.mime, mime)) continue;
-                    served_buf[served_len] = content;
-                    served_len += 1;
-                    break;
-                }
-            }
-
-            // Status packets fit on the stack; DATA packets carry the
-            // clipboard contents and fall back to the heap.
-            var stack_buf: [1024]u8 = undefined;
-            var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, handler.terminal.gpa());
-            const alloc = stack.allocator();
-            var aw: std.Io.Writer.Allocating = .init(alloc);
-            defer aw.deinit();
-            try (kitty_clipboard.ReadSuccess{
-                .primary = self.primary,
-                .id = self.id,
-                .list = self.list,
-                .available = success.available,
-                .contents = served_buf[0..served_len],
-                .terminator = self.terminator,
-            }).encode(&aw.writer);
-
-            const written = try aw.toOwnedSliceSentinel(0);
-            defer alloc.free(written);
-            handler.writePty(written);
-        }
     };
+
+    /// Answer a deferred clipboard read (see `clipboard.Read.deferReply`)
+    /// through `write_pty`. For an OSC 5522 read this also records the
+    /// session grant a successful result asks to `remember`, which
+    /// `Deferred.reply` alone can't.
+    ///
+    /// Call it as the stream is called: on this handler, which must
+    /// still be alive, with whatever lock guards the terminal held.
+    pub fn replyClipboardRead(
+        self: *Handler,
+        deferred: *const clipboard.Read.Deferred,
+        result: clipboard.Read.Result,
+    ) void {
+        switch (deferred.*) {
+            .osc52 => |*req| self.osc52ReplyRead(req, result) catch |err| {
+                log.warn("error replying to clipboard read err={}", .{err});
+            },
+            .kitty => |*k| {
+                var mimes: [kitty_clipboard.max_read_mimes][]const u8 = undefined;
+                self.kittyClipboardReplyRead(&k.request(&mimes), k.pw(), result);
+            },
+        }
+    }
+
+    /// Answer a Kitty clipboard read with `result`, recording the grant
+    /// it asks to remember when the request carried a password `pw`.
+    fn kittyClipboardReplyRead(
+        self: *Handler,
+        req: *const kitty_clipboard.ReadRequest,
+        pw: []const u8,
+        result: clipboard.Read.Result,
+    ) void {
+        // Remembering is only offered when the request carried a
+        // usable password.
+        switch (result) {
+            .success => |success| if (success.remember and pw.len > 0) {
+                self.kitty_clipboard_grants.grant(
+                    self.terminal.gpa(),
+                    pw,
+                    .read,
+                    false,
+                ) catch |err| {
+                    log.warn("error recording clipboard grant err={}", .{err});
+                };
+            },
+            else => {},
+        }
+
+        if (self.effects.write_pty == null) return;
+
+        // Status packets fit on the stack; DATA packets carry the
+        // clipboard contents and fall back to the heap.
+        var stack_buf: [1024]u8 = undefined;
+        var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.terminal.gpa());
+        const alloc = stack.allocator();
+        var aw: std.Io.Writer.Allocating = .init(alloc);
+        defer aw.deinit();
+        kitty_clipboard.encodeReadReply(&aw.writer, req, result) catch |err| {
+            log.warn("error replying to clipboard read err={}", .{err});
+            self.kittyClipboardRespond(&.{
+                .op = .read,
+                .status = .EIO,
+                .id = req.id,
+                .terminator = req.terminator,
+            });
+            return;
+        };
+        self.writePty(aw.written());
+    }
 
     fn kittyClipboardWriteBegin(
         self: *Handler,
@@ -4969,6 +4972,164 @@ test "kitty clipboard write without clipboard effect responds ENOSYS" {
         "\x1B]5522;type=write:status=ENOSYS:id=x\x1B\\",
         S.responseSlice(),
     );
+}
+
+test "clipboard_read deferred reply" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var written: std.ArrayList(u8) = .empty;
+        var deferred: ?clipboard.Read.Deferred = null;
+        var reply_after_defer: bool = false;
+        var defer_after_reply: bool = false;
+
+        fn writePty(_: *Handler, data: []const u8) void {
+            written.appendSlice(testing.allocator, data) catch @panic("OOM");
+        }
+
+        fn clipboardRead(_: *Handler, read: clipboard.Read) void {
+            if (defer_after_reply) {
+                read.reply(.{ .success = .{ .contents = &.{.{
+                    .mime = "text/plain",
+                    .data = "now",
+                }} } });
+                deferred = read.deferReply();
+                return;
+            }
+
+            deferred = read.deferReply();
+            if (reply_after_defer) read.reply(.{ .success = .{ .contents = &.{.{
+                .mime = "text/plain",
+                .data = "now",
+            }} } });
+        }
+    };
+    defer S.written.deinit(testing.allocator);
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+    handler.effects.clipboard_read = &S.clipboardRead;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+
+    // A deferred read sends nothing while the stream runs, and the
+    // reply written later carries the request's selector and terminator.
+    s.nextSlice("\x1B]52;c;?\x1B\\");
+    try testing.expectEqual(0, S.written.items.len);
+    const st = S.deferred orelse return error.TestUnexpectedResult;
+    try st.reply(&out.writer, .{ .success = .{ .contents = &.{
+        .{ .mime = "image/png", .data = "png" },
+        .{ .mime = "text/plain", .data = "hello" },
+    } } });
+    try testing.expectEqualStrings("\x1B]52;c;aGVsbG8=\x1B\\", out.written());
+
+    out.clearRetainingCapacity();
+    s.nextSlice("\x1B]52;p;?\x07");
+    try testing.expectEqual(0, S.written.items.len);
+    const bel = S.deferred orelse return error.TestUnexpectedResult;
+    try bel.reply(&out.writer, .{ .success = .{ .contents = &.{.{
+        .mime = "text/plain",
+        .data = "hello",
+    }} } });
+    try testing.expectEqualStrings("\x1B]52;p;aGVsbG8=\x07", out.written());
+
+    // Any failure answers with an empty clipboard.
+    out.clearRetainingCapacity();
+    s.nextSlice("\x1B]52;s;?\x1B\\");
+    const denied = S.deferred orelse return error.TestUnexpectedResult;
+    try denied.reply(&out.writer, .denied);
+    try testing.expectEqualStrings("\x1B]52;s;\x1B\\", out.written());
+    try testing.expectEqual(0, S.written.items.len);
+
+    // Deferring is the one answer, so a reply after it is ignored.
+    S.reply_after_defer = true;
+    s.nextSlice("\x1B]52;c;?\x1B\\");
+    try testing.expect(S.deferred != null);
+    try testing.expectEqual(0, S.written.items.len);
+
+    // A read already answered can't be deferred.
+    S.reply_after_defer = false;
+    S.defer_after_reply = true;
+    s.nextSlice("\x1B]52;c;?\x1B\\");
+    try testing.expect(S.deferred == null);
+    try testing.expectEqualStrings("\x1B]52;c;bm93\x1B\\", S.written.items);
+}
+
+test "kitty clipboard read deferred reply" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var written: std.ArrayList(u8) = .empty;
+        var deferred: ?clipboard.Read.Deferred = null;
+        var granted: bool = false;
+
+        fn writePty(_: *Handler, data: []const u8) void {
+            written.appendSlice(testing.allocator, data) catch @panic("OOM");
+        }
+
+        fn clipboardRead(_: *Handler, read: clipboard.Read) void {
+            granted = read.granted;
+            deferred = read.deferReply();
+        }
+    };
+    defer S.written.deinit(testing.allocator);
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+    handler.effects.clipboard_read = &S.clipboardRead;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // A deferred read sends nothing while the stream runs. Its reply,
+    // given later, echoes the request and serves only what it asked
+    // for. pw="secret", name="app".
+    s.nextSlice("\x1B]5522;type=read:loc=primary:id=1:pw=c2VjcmV0:name=YXBw;dGV4dC9wbGFpbg==\x07");
+    try testing.expect(!S.granted);
+    try testing.expectEqual(0, S.written.items.len);
+    const first = S.deferred orelse return error.TestUnexpectedResult;
+    S.deferred = null;
+    try testing.expect(first.kitty.primary);
+    s.handler.replyClipboardRead(&first, .{ .success = .{
+        .contents = &.{
+            .{ .mime = "image/png", .data = "png" },
+            .{ .mime = "text/plain", .data = "hello" },
+        },
+        .remember = true,
+    } });
+    try testing.expectEqualStrings(
+        "\x1B]5522;type=read:status=OK:loc=primary:id=1\x07" ++
+            "\x1B]5522;type=read:status=DATA:id=1:mime=dGV4dC9wbGFpbg==;aGVsbG8=\x07" ++
+            "\x1B]5522;type=read:status=DONE:id=1\x07",
+        S.written.items,
+    );
+
+    // It was remembered: the next request with the password is granted.
+    S.written.clearRetainingCapacity();
+    s.nextSlice("\x1B]5522;type=read:id=2:pw=c2VjcmV0:name=YXBw;dGV4dC9wbGFpbg==\x1B\\");
+    try testing.expect(S.granted);
+    const second = S.deferred orelse return error.TestUnexpectedResult;
+    S.deferred = null;
+    s.handler.replyClipboardRead(&second, .denied);
+    try testing.expectEqualStrings(
+        "\x1B]5522;type=read:status=EPERM:id=2\x1B\\",
+        S.written.items,
+    );
+
+    // A deferred OSC 52 read is answered through the same call.
+    S.written.clearRetainingCapacity();
+    s.nextSlice("\x1B]52;c;?\x1B\\");
+    const osc52 = S.deferred orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(clipboard.Location.standard, osc52.osc52.location);
+    s.handler.replyClipboardRead(&osc52, .{ .success = .{ .contents = &.{.{
+        .mime = "text/plain",
+        .data = "hello",
+    }} } });
+    try testing.expectEqualStrings("\x1B]52;c;aGVsbG8=\x1B\\", S.written.items);
 }
 
 test "kitty clipboard read without effect is denied with EPERM" {

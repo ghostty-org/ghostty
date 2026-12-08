@@ -1,9 +1,11 @@
 //! Kitty clipboard protocol (OSC 5522) response encoding.
 
 const std = @import("std");
+const assert = @import("../../quirks.zig").inlineAssert;
 const clipboard = @import("../clipboard.zig");
 const oscpkg = @import("../osc.zig");
 const protocol = @import("../osc/parsers/kitty_clipboard_protocol.zig");
+const command = @import("clipboard_command.zig");
 
 const b64 = std.base64.standard.Encoder;
 const Content = clipboard.Content;
@@ -212,6 +214,151 @@ pub const PasteEvent = struct {
             .available = self.available,
             .terminator = self.terminator,
         }).encode(writer);
+    }
+};
+
+/// What the reply to one read request echoes and serves: everything
+/// `encodeReadReply` needs besides the result.
+pub const ReadRequest = struct {
+    primary: bool = false,
+    id: []const u8 = "",
+
+    /// The requested types, in request order; only these are served.
+    mimes: []const []const u8 = &.{},
+
+    /// True when the targets ('.') listing was requested.
+    list: bool = false,
+
+    terminator: Terminator = .st,
+};
+
+/// Encode the reply to a read request: for a failure the matching status
+/// packet, and for a success the full sequence (see `ReadSuccess`),
+/// serving only the requested representations in request order.
+pub fn encodeReadReply(
+    writer: *std.Io.Writer,
+    req: *const ReadRequest,
+    result: clipboard.Read.Result,
+) std.Io.Writer.Error!void {
+    const status: Status = switch (result) {
+        .denied => .EPERM,
+        .unsupported => .ENOSYS,
+        .busy => .EBUSY,
+        .io_error => .EIO,
+        .success => |success| {
+            var served_buf: [max_read_mimes]Content = undefined;
+            var served_len: usize = 0;
+            for (req.mimes[0..@min(req.mimes.len, max_read_mimes)]) |mime| {
+                for (success.contents) |content| {
+                    if (!std.mem.eql(u8, content.mime, mime)) continue;
+                    served_buf[served_len] = content;
+                    served_len += 1;
+                    break;
+                }
+            }
+
+            return (ReadSuccess{
+                .primary = req.primary,
+                .id = req.id,
+                .list = req.list,
+                .available = success.available,
+                .contents = served_buf[0..served_len],
+                .terminator = req.terminator,
+            }).encode(writer);
+        },
+    };
+
+    try (Response{
+        .op = .read,
+        .status = status,
+        .id = req.id,
+        .terminator = req.terminator,
+    }).encode(writer);
+}
+
+/// A read request whose reply is given later (see
+/// `clipboard.Read.deferReply`). What the reply echoes is copied into
+/// buffers sized by the protocol's limits, so this owns nothing and may
+/// be kept, copied, and used from any thread.
+pub const DeferredRead = struct {
+    primary: bool,
+    list: bool,
+    terminator: Terminator,
+    id_len: u16 = 0,
+    pw_len: u16 = 0,
+    mimes_len: u8 = 0,
+    mime_lens: [max_read_mimes]u16 = @splat(0),
+    id_buf: [command.max_id_len]u8 = undefined,
+    pw_buf: [command.max_pw_len]u8 = undefined,
+    mime_bufs: [max_read_mimes][command.max_mime_len]u8 = undefined,
+
+    /// Copy `req` and the request's effective password (empty for
+    /// none). The id and password come from a parsed request, so they
+    /// fit. A MIME type that is too long, or beyond `max_read_mimes`, is
+    /// dropped: it is simply never served, which is how the protocol
+    /// reports an unavailable type.
+    pub fn init(req: *const ReadRequest, pw_: []const u8) DeferredRead {
+        assert(req.id.len <= command.max_id_len);
+        assert(pw_.len <= command.max_pw_len);
+        var d: DeferredRead = .{
+            .primary = req.primary,
+            .list = req.list,
+            .terminator = req.terminator,
+            .id_len = @intCast(req.id.len),
+            .pw_len = @intCast(pw_.len),
+        };
+        @memcpy(d.id_buf[0..d.id_len], req.id);
+        @memcpy(d.pw_buf[0..d.pw_len], pw_);
+        for (req.mimes) |m| {
+            if (d.mimes_len == max_read_mimes) break;
+            if (m.len > command.max_mime_len) continue;
+            const i = d.mimes_len;
+            d.mime_lens[i] = @intCast(m.len);
+            @memcpy(d.mime_bufs[i][0..m.len], m);
+            d.mimes_len += 1;
+        }
+        return d;
+    }
+
+    /// The request's id, empty if it had none.
+    pub fn id(self: *const DeferredRead) []const u8 {
+        return self.id_buf[0..self.id_len];
+    }
+
+    /// The request's password, empty if it had none.
+    pub fn pw(self: *const DeferredRead) []const u8 {
+        return self.pw_buf[0..self.pw_len];
+    }
+
+    /// The requested MIME type at `i`, below `mimes_len`.
+    pub fn mime(self: *const DeferredRead, i: usize) []const u8 {
+        return self.mime_bufs[i][0..self.mime_lens[i]];
+    }
+
+    /// The request this was copied from, with its MIME types in
+    /// `mimes_buf`. Valid while both this and `mimes_buf` are.
+    pub fn request(
+        self: *const DeferredRead,
+        mimes_buf: *[max_read_mimes][]const u8,
+    ) ReadRequest {
+        for (0..self.mimes_len) |i| mimes_buf[i] = self.mime(i);
+        return .{
+            .primary = self.primary,
+            .id = self.id(),
+            .mimes = mimes_buf[0..self.mimes_len],
+            .list = self.list,
+            .terminator = self.terminator,
+        };
+    }
+
+    /// Encode the reply to the request. See `encodeReadReply`.
+    pub fn reply(
+        self: *const DeferredRead,
+        writer: *std.Io.Writer,
+        result: clipboard.Read.Result,
+    ) std.Io.Writer.Error!void {
+        var mimes: [max_read_mimes][]const u8 = undefined;
+        try encodeReadReply(writer, &self.request(&mimes), result);
     }
 };
 
@@ -466,4 +613,97 @@ test "paste event: empty listing packet is still sent" {
             "\x1b]5522;type=read:status=DONE:pw=b3Rw\x1b\\",
         writer.buffered(),
     );
+}
+
+test "read reply: failures are status packets" {
+    const testing = std.testing;
+
+    var buf: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    const req: ReadRequest = .{ .id = "a", .mimes = &.{"text/plain"} };
+    try encodeReadReply(&writer, &req, .denied);
+    try encodeReadReply(&writer, &req, .unsupported);
+    try encodeReadReply(&writer, &req, .busy);
+    try encodeReadReply(&writer, &req, .io_error);
+    try testing.expectEqualStrings(
+        "\x1b]5522;type=read:status=EPERM:id=a\x1b\\" ++
+            "\x1b]5522;type=read:status=ENOSYS:id=a\x1b\\" ++
+            "\x1b]5522;type=read:status=EBUSY:id=a\x1b\\" ++
+            "\x1b]5522;type=read:status=EIO:id=a\x1b\\",
+        writer.buffered(),
+    );
+}
+
+test "read reply: serves only what was asked for, in request order" {
+    const testing = std.testing;
+
+    var buf: [512]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try encodeReadReply(&writer, &.{
+        .mimes = &.{ "text/html", "text/plain" },
+    }, .{ .success = .{ .contents = &.{
+        .{ .mime = "text/plain", .data = "hi" },
+        .{ .mime = "image/png", .data = "png" },
+        .{ .mime = "text/html", .data = "<b>" },
+    } } });
+    try testing.expectEqualStrings(
+        "\x1b]5522;type=read:status=OK\x1b\\" ++
+            "\x1b]5522;type=read:status=DATA:mime=dGV4dC9odG1s;PGI+\x1b\\" ++
+            "\x1b]5522;type=read:status=DATA:mime=dGV4dC9wbGFpbg==;aGk=\x1b\\" ++
+            "\x1b]5522;type=read:status=DONE\x1b\\",
+        writer.buffered(),
+    );
+}
+
+test "deferred read: replies as the request it was made from" {
+    const testing = std.testing;
+
+    const req: ReadRequest = .{
+        .primary = true,
+        .id = "x1",
+        .mimes = &.{"text/plain"},
+        .list = true,
+        .terminator = .bel,
+    };
+    const result: clipboard.Read.Result = .{ .success = .{
+        .contents = &.{.{ .mime = "text/plain", .data = "hi" }},
+        .available = &.{"text/plain"},
+    } };
+
+    var want_buf: [512]u8 = undefined;
+    var want: std.Io.Writer = .fixed(&want_buf);
+    try encodeReadReply(&want, &req, result);
+
+    // A copy, taken from the request's memory and then used.
+    const d = d: {
+        var scratch: [2][16]u8 = undefined;
+        @memcpy(scratch[0][0..2], "x1");
+        @memcpy(scratch[1][0..10], "text/plain");
+        break :d DeferredRead.init(&.{
+            .primary = true,
+            .id = scratch[0][0..2],
+            .mimes = &.{scratch[1][0..10]},
+            .list = true,
+            .terminator = .bel,
+        }, "secret");
+    };
+    var got_buf: [512]u8 = undefined;
+    var got: std.Io.Writer = .fixed(&got_buf);
+    try d.reply(&got, result);
+    try testing.expectEqualStrings(want.buffered(), got.buffered());
+    try testing.expectEqualStrings("secret", d.pw());
+}
+
+test "deferred read: drops MIME types past the limits" {
+    const testing = std.testing;
+
+    const long: [command.max_mime_len + 1]u8 = @splat('a');
+    const d: DeferredRead = .init(&.{
+        .mimes = &.{ "a", &long, "b", "c", "d", "e" },
+    }, "");
+    try testing.expectEqual(@as(u8, max_read_mimes), d.mimes_len);
+    try testing.expectEqualStrings("a", d.mime(0));
+    try testing.expectEqualStrings("b", d.mime(1));
+    try testing.expectEqualStrings("d", d.mime(3));
+    try testing.expectEqualStrings("", d.pw());
 }

@@ -1,4 +1,6 @@
 const std = @import("std");
+const osc = @import("osc.zig");
+const kitty_clipboard = @import("kitty/clipboard.zig");
 
 /// The clipboard destination for a write.
 pub const Location = enum(c_int) {
@@ -153,6 +155,10 @@ pub const Write = struct {
 /// before it returns, and the request (including its reply context) is
 /// invalid afterwards. An embedder that needs user consent must block until
 /// it has an answer; the VT stream waits with it.
+///
+/// Or the request can be deferred with `deferReply`, which takes the
+/// reply out of the terminal's hands so the embedder can ask the user
+/// without blocking the stream and answer later.
 pub const Read = struct {
     location: Location,
 
@@ -193,12 +199,95 @@ pub const Read = struct {
     reply_ctx: *anyopaque,
     reply_fn: *const fn (*anyopaque, Result) void,
 
+    /// Terminal-owned. Set only for requests that may be answered after
+    /// the callback returns; see `deferReply`.
+    defer_fn: ?*const fn (*anyopaque) ?Deferred = null,
+
     /// Answer the read. May be called at most once; later calls are
     /// ignored. Result memory is borrowed only for the duration of this
     /// call.
     pub fn reply(self: Read, result: Result) void {
         self.reply_fn(self.reply_ctx, result);
     }
+
+    /// Answer the read later instead of during the callback. The
+    /// terminal sends nothing for this request, and the returned value
+    /// writes the reply whenever the embedder has one.
+    ///
+    /// Returns null if this request can't be deferred or was already
+    /// answered; the callback must then reply as usual. Counts as the
+    /// one answer `reply` allows.
+    ///
+    /// The program may give up waiting, and an OSC 52 reply carries
+    /// nothing that ties it to its request, so a reply sent long after
+    /// the request, or after the program it came from has exited, can
+    /// arrive as input to something else. Drop a deferred reply that is
+    /// no longer wanted rather than sending it late.
+    pub fn deferReply(self: Read) ?Deferred {
+        const func = self.defer_fn orelse return null;
+        return func(self.reply_ctx);
+    }
+
+    /// A deferred read reply. This is a plain value that owns nothing,
+    /// so it may be kept for as long as needed, copied, and used from
+    /// any thread. The program is waiting for the answer, so use it
+    /// once.
+    ///
+    /// `Handler.replyClipboardRead` answers it through the terminal,
+    /// which is the way to honor `Result.Success.remember`; `reply`
+    /// writes the same bytes anywhere, and remembers nothing.
+    pub const Deferred = union(enum) {
+        /// An OSC 52 read.
+        osc52: Osc52,
+
+        /// A Kitty clipboard protocol (OSC 5522) read, answered in that
+        /// protocol with every requested type the result has.
+        kitty: kitty_clipboard.DeferredRead,
+
+        /// What the reply to an OSC 52 read echoes.
+        pub const Osc52 = struct {
+            location: Location,
+            terminator: osc.Terminator,
+
+            /// Write the reply to `writer`. It carries only text: the
+            /// first representation with a text MIME type (see
+            /// `isTextMime`) on success, and an empty clipboard for any
+            /// failure.
+            pub fn reply(
+                self: *const Osc52,
+                writer: *std.Io.Writer,
+                result: Result,
+            ) std.Io.Writer.Error!void {
+                const data: []const u8 = switch (result) {
+                    .denied, .unsupported, .busy, .io_error => "",
+                    .success => |s| for (s.contents) |c| {
+                        if (isTextMime(c.mime)) break c.data;
+                    } else "",
+                };
+                const kind: u8 = switch (self.location) {
+                    .selection => 's',
+                    .primary => 'p',
+                    .standard, _ => 'c',
+                };
+                try writer.print("\x1b]52;{c};", .{kind});
+                try std.base64.standard.Encoder.encodeWriter(writer, data);
+                try writer.writeAll(self.terminator.string());
+            }
+        };
+
+        /// Write the reply to `writer`, which the embedder then delivers
+        /// to the program (e.g. its pty). See `Osc52.reply` and
+        /// `kitty_clipboard.DeferredRead.reply`.
+        pub fn reply(
+            self: *const Deferred,
+            writer: *std.Io.Writer,
+            result: Result,
+        ) std.Io.Writer.Error!void {
+            switch (self.*) {
+                inline else => |*v| try v.reply(writer, result),
+            }
+        }
+    };
 
     /// The status of a clipboard read reply.
     pub const Status = enum(c_int) {
