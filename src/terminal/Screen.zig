@@ -11716,6 +11716,26 @@ test "Screen: cursorSetHyperlink OOM + URI too large for string alloc" {
     try testing.expect(base_string_bytes < s.cursor.page_pin.node.capacity().string_bytes);
 }
 
+test "Screen: startHyperlink URI larger than the string alloc" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try init(io, alloc, .{ .cols = 80, .rows = 24, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+
+    // One byte more than a standard page's strings hold, so the page
+    // has to grow before the URI fits.
+    const uri: [pagepkg.std_capacity.string_bytes + 1]u8 = @splat('a');
+    try s.startHyperlink(&uri, null);
+
+    const page = s.cursor.page_pin.node.page();
+    try testing.expect(page.capacity.string_bytes > pagepkg.std_capacity.string_bytes);
+    try testing.expectEqual(1, page.hyperlink_set.count());
+    const entry = page.hyperlink_set.get(page.memory, s.cursor.hyperlink_id);
+    try testing.expectEqualStrings(&uri, entry.uri.slice(page.memory));
+}
+
 test "Screen: increaseCapacity cursor style ref count preserved" {
     const testing = std.testing;
     const alloc = testing.allocator;

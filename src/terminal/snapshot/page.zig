@@ -2094,3 +2094,62 @@ test "decode ignores empty hyperlink strings" {
         try std.testing.expectEqual(null, decoded.lookupHyperlink(cell));
     }
 }
+
+test "decode ignores a hyperlink URI larger than the string capacity" {
+    const header: Header = .{
+        .columns = 1,
+        .rows = 1,
+        .style_count = 0,
+        .hyperlink_count = 1,
+        .style_capacity = 0,
+        .hyperlink_capacity_bytes = 256,
+        .grapheme_capacity_bytes = 0,
+        .string_capacity_bytes = 2048,
+    };
+
+    // Generate the cell reference through the native grid encoder.
+    var grid_page = try TerminalPage.init(.{
+        .cols = 1,
+        .rows = 1,
+        .hyperlink_bytes = 256,
+        .string_bytes = 16,
+    });
+    defer grid_page.deinit();
+    const encoded_hyperlink_id = try grid_page.insertHyperlink(.{
+        .id = .{ .implicit = 1 },
+        .uri = "uri",
+    });
+    const grid_cell = grid_page.getRowAndCell(0, 0);
+    grid_cell.cell.* = .init('A');
+    try grid_page.setHyperlink(
+        grid_cell.row,
+        grid_cell.cell,
+        encoded_hyperlink_id,
+    );
+    var grid_bytes: [64]u8 = undefined;
+    var grid_writer: std.Io.Writer = .fixed(&grid_bytes);
+    try grid.encode(&grid_page, &grid_writer);
+
+    // An implicit entry whose URI is one byte longer than the capacity.
+    var encoded: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer encoded.deinit();
+    try header.encode(&encoded.writer);
+    try io.writeInt(
+        &encoded.writer,
+        TerminalHyperlinkId,
+        encoded_hyperlink_id,
+    );
+    try encoded.writer.writeAll("\x01\x01\x00\x00\x00");
+    try io.writeInt(&encoded.writer, u32, 2049);
+    try encoded.writer.splatByteAll('a', 2049);
+    try encoded.writer.writeAll(grid_writer.buffered());
+
+    var reader: std.Io.Reader = .fixed(encoded.written());
+    var decoded = try decodePayload(&reader, std.testing.allocator);
+    defer decoded.deinit();
+
+    try std.testing.expectEqual(@as(usize, 0), decoded.hyperlink_set.count());
+    const cell = decoded.getRowAndCell(0, 0).cell;
+    try std.testing.expectEqual(@as(u21, 'A'), cell.codepoint());
+    try std.testing.expect(!cell.hyperlink);
+}
