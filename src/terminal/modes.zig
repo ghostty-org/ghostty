@@ -419,6 +419,11 @@ const entries: []const ModeEntry = &.{
     // one-time password instead of pasting the text.
     // See https://sw.kovidgoyal.net/kitty/clipboard/
     .{ .name = "kitty_paste_events", .value = 5522 },
+    // Win32 input mode. The Windows console host (conhost or OpenConsole)
+    // sets this when it starts, to ask for every key as a full Windows key
+    // event, and resets it when it exits.
+    // See https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md
+    .{ .name = "win32_input", .value = 9001 },
 };
 
 test {
