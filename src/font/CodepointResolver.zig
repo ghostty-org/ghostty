@@ -208,10 +208,7 @@ pub fn getIndex(
                     .style = style,
                     .fallback = true,
                     .size_adjustment = font.default_fallback_adjustment,
-                }) catch {
-                    deferred_face.deinit();
-                    break :discover;
-                };
+                }) catch break :discover;
             }
 
             log.debug("no fallback face found for cp={X}", .{cp});
@@ -264,7 +261,7 @@ fn getIndexCodepointOverride(
         var disco_it = try discover.discover(alloc, desc);
         defer disco_it.deinit();
 
-        var face = (try disco_it.next()) orelse {
+        const face = (try disco_it.next()) orelse {
             log.warn(
                 "font lookup for codepoint map failed codepoint={} err=FontNotFound",
                 .{cp},
@@ -277,14 +274,11 @@ fn getIndexCodepointOverride(
 
         // Add the font to our list of fonts so we can get an index for it,
         // and ensure the index is stored in the descriptor cache for next time.
-        const idx = self.collection.addDeferred(alloc, face, .{
+        const idx = try self.collection.addDeferred(alloc, face, .{
             .style = .regular,
             .fallback = false,
             .size_adjustment = font.default_fallback_adjustment,
-        }) catch |err| {
-            face.deinit();
-            return err;
-        };
+        });
         self.descriptor_cache.putAssumeCapacity(desc, idx);
 
         break :idx idx;

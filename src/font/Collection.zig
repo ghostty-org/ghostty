@@ -161,6 +161,10 @@ pub const AddDeferredError =
 
 /// Add a deferred face to the collection.
 ///
+/// The collection takes ownership of the face whether or not this
+/// succeeds: on error the face has already been deinitialized, so the
+/// caller must not use or free it.
+///
 /// Returns the index for the added face.
 pub fn addDeferred(
     self: *Collection,
@@ -168,6 +172,9 @@ pub fn addDeferred(
     face: DeferredFace,
     opts: AddOptions,
 ) AddDeferredError!Index {
+    var owned_face = face;
+    errdefer owned_face.deinit();
+
     const list = self.faces.getPtr(opts.style);
 
     if (self.load_options == null) return error.DeferredLoadingUnavailable;
@@ -179,7 +186,7 @@ pub fn addDeferred(
 
     try list.append(alloc, .{
         .entry = .{
-            .face = .{ .deferred = face },
+            .face = .{ .deferred = owned_face },
             .fallback = opts.fallback,
             .scale_factor = .{ .adjustment = opts.size_adjustment },
         },
@@ -1000,8 +1007,8 @@ test "add deferred without loading options" {
 
     try testing.expectError(error.DeferredLoadingUnavailable, c.addDeferred(
         alloc,
-        // This can be undefined because it should never be accessed.
-        undefined,
+        // An empty face, since addDeferred frees the face when it fails.
+        .{},
         .{
             .style = .regular,
             .fallback = false,

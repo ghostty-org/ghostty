@@ -195,13 +195,10 @@ fn collection(
                 {
                     var disco_it = try disco.discover(self.alloc, desc);
                     defer disco_it.deinit();
-                    if (try disco_it.next()) |face_| {
-                        var face = face_;
-                        errdefer face.deinit();
-
+                    if (try disco_it.next()) |face| {
                         log.info("font {s}: {s}", .{
                             field,
-                            try face.name(&name_buf),
+                            face.name(&name_buf) catch "<error>",
                         });
 
                         _ = try c.addDeferred(self.alloc, face, .{
@@ -229,13 +226,10 @@ fn collection(
                         break :desc copy;
                     });
                     defer disco_it.deinit();
-                    if (try disco_it.next()) |face_| {
-                        var face = face_;
-                        errdefer face.deinit();
-
+                    if (try disco_it.next()) |face| {
                         log.info("font {s}: {s}", .{
                             field,
-                            try face.name(&name_buf),
+                            face.name(&name_buf) catch "<error>",
                         });
 
                         _ = try c.addDeferred(self.alloc, face, .{
@@ -353,9 +347,7 @@ fn collection(
         if (@hasDecl(Discover, "discoverExactFamily")) {
             if (try disco.discoverExactFamily(
                 "Apple Color Emoji",
-            )) |face_| {
-                var face = face_;
-                errdefer face.deinit();
+            )) |face| {
                 _ = try c.addDeferred(self.alloc, face, .{
                     .style = .regular,
                     .fallback = true,
@@ -370,9 +362,7 @@ fn collection(
             .family = "Apple Color Emoji",
         });
         defer disco_it.deinit();
-        if (try disco_it.next()) |face_| {
-            var face = face_;
-            errdefer face.deinit();
+        if (try disco_it.next()) |face| {
             _ = try c.addDeferred(self.alloc, face, .{
                 .style = .regular,
                 .fallback = true,
