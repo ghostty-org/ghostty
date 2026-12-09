@@ -4,7 +4,7 @@
   "redirects": [{ "source": "/", "destination": "/vt/", "permanent": true }],
   "rewrites": [
     {
-      "source": "/vt-rs",
+      "source": "/vt-rs/",
       "destination": "https://libghostty-rs-docs.vercel.app/"
     },
     {
