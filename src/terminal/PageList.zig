@@ -3226,7 +3226,7 @@ fn resizeWithoutReflowGrowCols(
     // Try to fit our new column size into our existing page capacity.
     // If that doesn't work then use a non-standard page with the
     // given columns.
-    const cap = page.capacity.adjust(
+    var cap = page.capacity.adjust(
         .{ .cols = cols },
     ) catch |err| err: {
         comptime assert(@TypeOf(err) == error{OutOfMemory});
@@ -3352,13 +3352,6 @@ fn resizeWithoutReflowGrowCols(
     while (copied < page.size.rows) {
         const new_node = try self.createPage(.{ .cap = cap });
         const new_page = new_node.page();
-        defer new_page.assertIntegrity();
-
-        // Check the page once when it is full, not after every row.
-        // Defers run in reverse order, so the pause ends before the
-        // check above runs.
-        new_page.pauseIntegrityChecks(true);
-        defer new_page.pauseIntegrityChecks(false);
 
         // The length we can copy into the new page is at most the number
         // of rows in our cap. But if we can finish our source page we use that.
@@ -3368,31 +3361,61 @@ fn resizeWithoutReflowGrowCols(
         const y_start = copied;
         const src_rows = page.rows.ptr(page.memory)[y_start .. copied + len];
         const dst_rows = new_page.rows.ptr(new_page.memory)[0..len];
-        for (dst_rows, src_rows) |*dst_row, *src_row| {
-            new_page.size.rows += 1;
-            if (new_page.cloneRowFrom(
-                page,
-                dst_row,
-                src_row,
-            )) |_| {
+        const clone_err: ?Page.CloneFromError = err: {
+            // Check the page once when it is full, not after every row.
+            new_page.pauseIntegrityChecks(true);
+            defer new_page.pauseIntegrityChecks(false);
+            for (dst_rows, src_rows) |*dst_row, *src_row| {
+                new_page.size.rows += 1;
+                new_page.cloneRowFrom(
+                    page,
+                    dst_row,
+                    src_row,
+                ) catch |err| {
+                    // Undo this row's partial copy and stop. The retired
+                    // row must be left in the default state (see resetRow).
+                    new_page.resetRow(dst_row);
+                    new_page.size.rows -= 1;
+                    break :err err;
+                };
                 copied += 1;
-            } else |err| {
-                // I don't THINK this should be possible, because while our
-                // row count may diminish due to the adjustment, our
-                // prior capacity should have been sufficient to hold all the
-                // managed memory.
-                log.warn(
-                    "unexpected cloneRowFrom failure during resizeWithoutReflowGrowCols: {}",
-                    .{err},
-                );
-
-                // We can actually safely handle this though by exiting
-                // this loop early and cutting our copy short.
-                new_page.size.rows -= 1;
-                break;
             }
-        }
+            break :err null;
+        };
         const y_end = copied;
+
+        // A row can fail to clone even though the new page has the old
+        // page's capacity for everything but rows. Graphemes and hyperlink
+        // strings live in bitmap allocators, where an allocation can't
+        // span two bitmap words. cloneRowFrom allocates them in row order,
+        // which can pack worse than the order the old page allocated them
+        // in.
+        //
+        // If the page took at least one row, we keep it cut short and
+        // the failed row goes first into the next page. If it took none,
+        // another empty page of the same capacity would fail the same
+        // way, so grow the dimension that ran out and try again.
+        if (y_end == y_start) {
+            const err = clone_err.?;
+            self.destroyNode(new_node);
+
+            // The page was empty, so its sets never need a rehash. If
+            // they do, we're in no man's land and can't safely recover.
+            const dim = IncreaseCapacity.forCloneError(err) orelse {
+                log.err("resizeWithoutReflowGrowCols clone failed err={}", .{err});
+                @panic("unexpected clone failure");
+            };
+            log.debug(
+                "resizeWithoutReflowGrowCols clone failed, growing err={} dim={}",
+                .{ err, dim },
+            );
+            cap = grownCapacity(page, cap, dim) catch |e| {
+                comptime assert(@TypeOf(e) == error{OutOfSpace});
+                return error.OutOfMemory;
+            };
+            continue;
+        }
+        new_page.assertIntegrity();
 
         // Insert our new page
         self.pages.insertBefore(chunk.node, new_node);
@@ -23017,6 +23040,129 @@ test "PageList increaseCapacity when graphemes pack worse in row order" {
             u21,
             cps[0..len],
             new_page.lookupGrapheme(rac.cell).?,
+        );
+    }
+}
+
+test "PageList resize (no reflow) more cols when graphemes pack worse in row order" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 10, .rows = 2, .max_size = 0 });
+    defer s.deinit();
+
+    // Room for 128 grapheme chunks: two 64-chunk bitmap words.
+    while (s.pages.first.?.capacity().grapheme_bytes < 2048) {
+        _ = try s.increaseCapacity(s.pages.first.?, .grapheme_bytes);
+    }
+    try testing.expectEqual(2048, s.pages.first.?.capacity().grapheme_bytes);
+
+    // Same layout as "PageList increaseCapacity when graphemes pack
+    // worse in row order": fits as written, not in cell order.
+    const cps: [64]u21 = @splat(0x301);
+    const lens = [9]usize{ 52, 64, 52, 64, 52, 64, 52, 64, 48 };
+    const order = [9]usize{ 1, 3, 5, 7, 0, 2, 4, 6, 8 };
+    {
+        const page = s.pages.first.?.page();
+        for (order) |x| {
+            const rac = page.getRowAndCell(x, 0);
+            rac.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'a' } },
+            };
+            try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
+        }
+    }
+
+    // Wider than the page's column capacity, so every row is cloned
+    // into a new page.
+    try testing.expect(s.pages.first.?.capacity().cols < 300);
+    try s.resize(.{ .cols = 300, .reflow = false });
+    try testing.expectEqual(300, s.cols);
+    try testing.expectEqual(2, s.totalRows());
+
+    // The row doesn't fit an empty page of the old grapheme capacity,
+    // so the new page has more.
+    try testing.expect(s.pages.first == s.pages.last);
+    try testing.expect(s.pages.first.?.capacity().grapheme_bytes > 2048);
+
+    // Every cell kept its graphemes.
+    const new_page = s.pages.first.?.page();
+    for (lens, 0..) |len, x| {
+        const rac = new_page.getRowAndCell(x, 0);
+        try testing.expectEqualSlices(
+            u21,
+            cps[0..len],
+            new_page.lookupGrapheme(rac.cell).?,
+        );
+    }
+}
+
+test "PageList resize (no reflow) more cols when a later row fails to clone" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 10, .rows = 2, .max_size = 0 });
+    defer s.deinit();
+
+    // Room for 128 grapheme chunks: two 64-chunk bitmap words.
+    while (s.pages.first.?.capacity().grapheme_bytes < 2048) {
+        _ = try s.increaseCapacity(s.pages.first.?, .grapheme_bytes);
+    }
+    try testing.expectEqual(2048, s.pages.first.?.capacity().grapheme_bytes);
+
+    // Row 1 holds chunks 13 16 13 16 13 16 13 16, written 16s first so
+    // they fill the first word. Row 0 holds one 12-chunk cell, written
+    // last. That is 128 chunks. Cloned in row order, row 0 fits and the
+    // last cell of row 1 does not.
+    const cps: [64]u21 = @splat(0x301);
+    const lens = [8]usize{ 52, 64, 52, 64, 52, 64, 52, 64 };
+    const order = [8]usize{ 1, 3, 5, 7, 0, 2, 4, 6 };
+    {
+        const page = s.pages.first.?.page();
+        for (order) |x| {
+            const rac = page.getRowAndCell(x, 1);
+            rac.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'a' } },
+            };
+            try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
+        }
+        const rac = page.getRowAndCell(0, 0);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'a' } },
+        };
+        try page.setGraphemes(rac.row, rac.cell, cps[0..48]);
+    }
+
+    try testing.expect(s.pages.first.?.capacity().cols < 300);
+    try s.resize(.{ .cols = 300, .reflow = false });
+    try testing.expectEqual(300, s.cols);
+    try testing.expectEqual(2, s.totalRows());
+
+    // Every cell kept its graphemes, and no page holds graphemes
+    // outside its rows.
+    var graphemes: usize = 0;
+    var node_it = s.pages.first;
+    while (node_it) |node| : (node_it = node.next) {
+        graphemes += node.page().graphemeCount();
+    }
+    try testing.expectEqual(9, graphemes);
+    {
+        const p = s.pin(.{ .active = .{ .x = 0, .y = 0 } }).?;
+        try testing.expectEqualSlices(
+            u21,
+            cps[0..48],
+            p.node.page().lookupGrapheme(p.rowAndCell().cell).?,
+        );
+    }
+    for (lens, 0..) |len, x| {
+        const p = s.pin(.{ .active = .{ .x = @intCast(x), .y = 1 } }).?;
+        try testing.expectEqualSlices(
+            u21,
+            cps[0..len],
+            p.node.page().lookupGrapheme(p.rowAndCell().cell).?,
         );
     }
 }
