@@ -1637,6 +1637,31 @@ fn modsChanged(self: *Surface, mods: input.Mods) void {
     }
 }
 
+/// Call this with the mods a mouse event carries. They only differ from
+/// ours if we missed the key event that changed them: a release can go to
+/// another app after a global hotkey takes focus, or be held back while an
+/// input method is composing. A mouse shape that a modifier key set would
+/// then be stale, so set it again from the mods.
+///
+/// The renderer state mutex MUST NOT be held.
+fn mouseModsChanged(self: *Surface, mods: input.Mods) !void {
+    if (self.mouse.mods.equal(mods.binding())) return;
+    self.modsChanged(mods);
+
+    if ((SurfaceMouse{
+        .physical_key = .unidentified,
+        .mouse_event = self.io.terminal.flags.mouse_event,
+        .mouse_shape = self.io.terminal.mouse_shape,
+        .mods = self.mouse.mods,
+        .over_link = self.mouse.over_link,
+        .hidden = self.mouse.hidden,
+    }).modsToMouseShape()) |shape| _ = try self.rt_app.performAction(
+        .{ .surface = self },
+        .mouse_shape,
+        shape,
+    );
+}
+
 /// Call this whenever the mouse moves or mods changed. The time
 /// at which this is called may matter for the correctness of other
 /// mouse events (see cursorPosCallback) but this is shared logic
@@ -3975,7 +4000,7 @@ pub fn mouseButtonCallback(
     if (self.mouse.hidden) self.showMouse();
 
     // Update our modifiers if they changed
-    self.modsChanged(mods);
+    try self.mouseModsChanged(mods);
 
     // This is set to true if the terminal is allowed to capture the shift
     // modifier. Note we can do this more efficiently probably with less
@@ -4757,7 +4782,7 @@ pub fn cursorPosCallback(
     if (self.mouse.hidden) self.showMouse();
 
     // Update our modifiers if they changed
-    if (mods) |v| self.modsChanged(v);
+    if (mods) |v| try self.mouseModsChanged(v);
 
     // The mouse position in the viewport
     const pos_vp = self.posToViewport(pos.x, pos.y);
