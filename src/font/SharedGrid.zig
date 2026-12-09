@@ -254,6 +254,15 @@ pub fn hasCodepoint(
     );
 }
 
+/// Returns true if the given font index is a fallback face, one that was
+/// found by discovery rather than configured.
+pub fn isFallback(self: *SharedGrid, idx: Collection.Index) bool {
+    self.lock.lockSharedUncancelable(global.io());
+    defer self.lock.unlockShared(global.io());
+    const entry = self.resolver.collection.getEntry(idx) catch return false;
+    return entry.fallback;
+}
+
 pub const Render = struct {
     glyph: Glyph,
     presentation: Presentation,
