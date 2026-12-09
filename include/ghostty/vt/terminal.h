@@ -3088,6 +3088,17 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Output type: GhosttyTerminalMemoryUsage *
    */
   GHOSTTY_TERMINAL_DATA_MEMORY_USAGE = 42,
+
+  /**
+   * Whether the program wants mouse events with shift held, as set by
+   * XTSHIFTESCAPE (CSI > Ps s).
+   *
+   * If false, shift should bypass mouse tracking, for example to select text.
+   * Returns GHOSTTY_NO_VALUE if the program hasn't set it.
+   *
+   * Output type: bool *
+   */
+  GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE = 43,
   GHOSTTY_TERMINAL_DATA_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalData;
 

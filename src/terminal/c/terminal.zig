@@ -1980,6 +1980,7 @@ pub const TerminalData = enum(c_int) {
     clipboard_write_max_bytes = 40,
     mouse_shape = 41,
     memory_usage = 42,
+    mouse_shift_capture = 43,
 
     _,
 
@@ -1991,6 +1992,7 @@ pub const TerminalData = enum(c_int) {
             .cursor_pending_wrap,
             .cursor_visible,
             .mouse_tracking,
+            .mouse_shift_capture,
             .viewport_active,
             .vt_processing_error,
             .vt_ground,
@@ -2095,6 +2097,11 @@ fn getTyped(
             t.modes.get(.mouse_event_button) or
             t.modes.get(.mouse_event_any),
         .mouse_shape => out.* = t.mouse_shape,
+        .mouse_shift_capture => out.* = switch (t.flags.mouse_shift_capture) {
+            .null => return .no_value,
+            .false => false,
+            .true => true,
+        },
         .title => {
             const title = t.getTitle() orelse "";
             out.* = .{ .ptr = title.ptr, .len = title.len };
@@ -8178,4 +8185,19 @@ test "get mouse_shape" {
     vt_write(t, "\x07", 1);
     try testing.expectEqual(Result.success, get(t, .mouse_shape, @ptrCast(&shape)));
     try testing.expectEqual(mouse.Shape.wait, shape);
+}
+
+test "get mouse_shift_capture" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(&lib.alloc.test_allocator, &t, 80, 24));
+    defer free(t);
+
+    var capture: bool = undefined;
+    try testing.expectEqual(Result.no_value, get(t, .mouse_shift_capture, @ptrCast(&capture)));
+
+    inline for (.{ .{ "\x1b[>1s", true }, .{ "\x1b[>0s", false } }) |case| {
+        vt_write(t, case[0], case[0].len);
+        try testing.expectEqual(Result.success, get(t, .mouse_shift_capture, @ptrCast(&capture)));
+        try testing.expectEqual(case[1], capture);
+    }
 }
