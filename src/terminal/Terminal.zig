@@ -19034,6 +19034,28 @@ test "Terminal: resize prompt redraw keeps the previous prompt when reflow joins
     }
 }
 
+test "Terminal: resize reflow doesn't join a prompt onto the row above" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .cols = 12, .rows = 5 });
+    defer t.deinit(alloc);
+
+    // Output wraps, then the shell returns to the start of the wrapped
+    // row and clears it before printing its prompt there.
+    {
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice("0123456789abcdef\r\x1b[K" ++
+            "\x1b]133;A;redraw=0\x07" ++ "$ " ++ "\x1b]133;B\x07" ++ "ls");
+    }
+
+    try t.resize(alloc, .{ .cols = 20, .rows = 5 });
+
+    const str = try t.plainString(alloc);
+    defer alloc.free(str);
+    try testing.expectEqualStrings("0123456789ab\n$ ls", str);
+}
+
 test "Terminal: resize prompt redraw doesn't pile up prompts when zsh redraws" {
     const alloc = testing.allocator;
     const io_impl = testing.io;
