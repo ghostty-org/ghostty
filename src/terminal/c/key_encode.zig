@@ -64,6 +64,8 @@ pub const Option = enum(c_int) {
     /// If `false` (the default), `backspace` emits 0x7f
     /// If `true`, `backspace` emits 0x08
     backarrow_key_mode = 8,
+    /// Encode every key as a win32-input-mode key record.
+    win32_input = 9,
 
     _,
 
@@ -76,6 +78,7 @@ pub const Option = enum(c_int) {
             .alt_esc_prefix,
             .modify_other_keys_state_2,
             .backarrow_key_mode,
+            .win32_input,
             => bool,
             .kitty_flags => u8,
             .macos_option_as_alt => OptionAsAlt,
@@ -129,6 +132,7 @@ fn setTyped(
         .macos_option_as_alt => opts.macos_option_as_alt =
             lib.enumFromPtr(OptionAsAlt, value) orelse return .invalid_value,
         .backarrow_key_mode => opts.backarrow_key_mode = value.*,
+        .win32_input => opts.win32_input = value.*,
         .invalid, _ => comptime unreachable,
     }
 
@@ -394,4 +398,63 @@ test "encode: kitty ctrl release with ctrl mod set" {
     // Expected: ESC[57442;5:3u (ctrl key code with mods and release event)
     const actual = buf[0..written];
     try testing.expectEqualStrings("\x1b[57442;5:3u", actual);
+}
+
+test "encode: win32 input ctrl+enter" {
+    const testing = std.testing;
+
+    var encoder: Encoder = undefined;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &encoder,
+    ));
+    defer free(encoder);
+
+    const on: bool = true;
+    try testing.expectEqual(Result.success, set(encoder, .win32_input, &on));
+    try testing.expect(encoder.?.opts.win32_input);
+
+    var event: key_event.Event = undefined;
+    try testing.expectEqual(Result.success, key_event.new(
+        &lib.alloc.test_allocator,
+        &event,
+    ));
+    defer key_event.free(event);
+    try testing.expectEqual(Result.success, key_event.set_key(event, .enter));
+    try testing.expectEqual(Result.success, key_event.set_mods(event, .{ .ctrl = true }));
+
+    var buf: [128]u8 = undefined;
+    var written: usize = 0;
+    try testing.expectEqual(Result.success, encode(
+        encoder,
+        event,
+        &buf,
+        buf.len,
+        &written,
+    ));
+    try testing.expectEqualStrings("\x1b[13;28;10;1;8;1_", buf[0..written]);
+
+    // The release is a record too.
+    try testing.expectEqual(Result.success, key_event.set_action(event, .release));
+    try testing.expectEqual(Result.success, encode(
+        encoder,
+        event,
+        &buf,
+        buf.len,
+        &written,
+    ));
+    try testing.expectEqualStrings("\x1b[13;28;10;0;8;1_", buf[0..written]);
+
+    // Setting from a terminal turns it off. The embedder must set it again.
+    const terminal_c = @import("terminal.zig");
+    var t: Terminal = undefined;
+    try testing.expectEqual(Result.success, terminal_c.new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer terminal_c.free(t);
+    try testing.expectEqual(Result.success, set_from_terminal(encoder, t));
+    try testing.expect(!encoder.?.opts.win32_input);
 }

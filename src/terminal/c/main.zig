@@ -880,6 +880,7 @@ test "null value resets encoder options to their defaults" {
             .{ key_encode.Option.kitty_flags, &flags },
             .{ key_encode.Option.macos_option_as_alt, &option_as_alt },
             .{ key_encode.Option.backarrow_key_mode, &yes },
+            .{ key_encode.Option.win32_input, &yes },
         };
         // Every option except invalid.
         comptime std.debug.assert(cases.len ==

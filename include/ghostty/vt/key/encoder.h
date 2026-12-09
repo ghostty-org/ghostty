@@ -126,6 +126,28 @@ typedef enum GHOSTTY_ENUM_TYPED {
      */
     GHOSTTY_KEY_ENCODER_OPT_BACKARROW_KEY_MODE = 8,
 
+    /**
+     * win32-input-mode (value: bool, default: false).
+     *
+     * Encode every key event as a Windows key record in the form
+     * `CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _` according to the spec here:
+     * https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md
+     *
+     * Nonzero Kitty keyboard flags take precedence over this option, as
+     * in Windows Terminal. ConPTY keeps mode 9001 set for the life of the
+     * console, so otherwise a program there could never use the Kitty
+     * protocol.
+     *
+     * ghostty_key_encoder_set_from_terminal() never enables this option,
+     * even if the terminal has mode 9001 set, and resets it to false.
+     * This is because Windows consoles unconditionally set mode 9001,
+     * but programs running within the consoles can choose to enable
+     * ENABLE_VIRTUAL_TERMINAL_INPUT on the console which would mean they
+     * want higher fidelity raw input bytes. The terminal state alone can't
+     * know this, so the caller must figure this out.
+     */
+    GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT = 9,
+
     GHOSTTY_KEY_ENCODER_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyKeyEncoderOption;
 
@@ -208,6 +230,8 @@ GHOSTTY_API GhosttyResult ghostty_key_encoder_set(GhosttyKeyEncoder encoder, Gho
  * Note that the `macos_option_as_alt` option cannot be determined from
  * terminal state and is reset to `GHOSTTY_OPTION_AS_ALT_FALSE` by this
  * call. Use ghostty_key_encoder_set() to set it afterward if needed.
+ * The same goes for GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT, which this call
+ * resets to false.
  *
  * @param encoder The encoder handle
  * @param terminal The terminal handle
