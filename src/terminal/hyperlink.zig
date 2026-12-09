@@ -70,6 +70,34 @@ pub const Hyperlink = struct {
 
         return .{ .id = id, .uri = uri };
     }
+
+    pub fn hash(self: *const Hyperlink) u64 {
+        var hasher = Wyhash.init(0);
+        autoHash(&hasher, switch (self.id) {
+            .explicit => std.meta.Tag(PageEntry.Id).explicit,
+            .implicit => std.meta.Tag(PageEntry.Id).implicit,
+        });
+        switch (self.id) {
+            .implicit => |v| autoHash(&hasher, v),
+            .explicit => |v| hashBytes(&hasher, v),
+        }
+        hashBytes(&hasher, self.uri);
+        return hasher.final();
+    }
+
+    pub fn eql(self: Hyperlink, other: Hyperlink) bool {
+        if (std.meta.activeTag(self.id) != std.meta.activeTag(other.id)) return false;
+        switch (self.id) {
+            .implicit => |v| if (v != other.id.implicit) return false,
+            .explicit => |v| if (!std.mem.eql(u8, v, other.id.explicit)) return false,
+        }
+        return std.mem.eql(u8, self.uri, other.uri);
+    }
+
+    fn hashBytes(hasher: *Wyhash, bytes: []const u8) void {
+        hasher.update(bytes);
+        autoHash(hasher, bytes.len);
+    }
 };
 
 /// A hyperlink that has been committed to page memory. This
@@ -139,20 +167,18 @@ pub const PageEntry = struct {
         return copy;
     }
 
-    pub fn hash(self: *const PageEntry, base: anytype) u64 {
-        var hasher = Wyhash.init(0);
-        autoHash(&hasher, std.meta.activeTag(self.id));
-        switch (self.id) {
-            .implicit => |v| autoHash(&hasher, v),
-            .explicit => |slice| hashBytes(&hasher, slice.slice(base)),
-        }
-        hashBytes(&hasher, self.uri.slice(base));
-        return hasher.final();
+    pub fn toHyperlink(self: *const PageEntry, base: anytype) Hyperlink {
+        return .{
+            .id = switch (self.id) {
+                .implicit => |v| .{ .implicit = v },
+                .explicit => |slice| .{ .explicit = slice.slice(base) },
+            },
+            .uri = self.uri.slice(base),
+        };
     }
 
-    fn hashBytes(hasher: *Wyhash, bytes: []const u8) void {
-        hasher.update(bytes);
-        autoHash(hasher, bytes.len);
+    pub fn hash(self: *const PageEntry, base: anytype) u64 {
+        return self.toHyperlink(base).hash();
     }
 
     pub fn eql(
@@ -161,25 +187,7 @@ pub const PageEntry = struct {
         other: *const PageEntry,
         other_base: anytype,
     ) bool {
-        if (std.meta.activeTag(self.id) != std.meta.activeTag(other.id)) return false;
-        switch (self.id) {
-            .implicit => if (self.id.implicit != other.id.implicit) return false,
-            .explicit => {
-                const self_ptr = self.id.explicit.offset.ptr(self_base);
-                const other_ptr = other.id.explicit.offset.ptr(other_base);
-                if (!std.mem.eql(
-                    u8,
-                    self_ptr[0..self.id.explicit.len],
-                    other_ptr[0..other.id.explicit.len],
-                )) return false;
-            },
-        }
-
-        return std.mem.eql(
-            u8,
-            self.uri.slice(self_base),
-            other.uri.slice(other_base),
-        );
+        return self.toHyperlink(self_base).eql(other.toHyperlink(other_base));
     }
 
     /// Free the memory for this entry from its page.
@@ -199,6 +207,20 @@ pub const PageEntry = struct {
             page.memory,
             self.uri.slice(page.memory),
         );
+    }
+};
+
+/// Context for looking up a `Hyperlink` directly in a page's `Set`
+/// without allocating its strings into page memory first.
+pub const LookupContext = struct {
+    page: *const Page,
+
+    pub fn hash(_: *const LookupContext, link: Hyperlink) u64 {
+        return link.hash();
+    }
+
+    pub fn eql(self: *const LookupContext, a: Hyperlink, b: PageEntry) bool {
+        return a.eql(b.toHyperlink(self.page.memory));
     }
 };
 

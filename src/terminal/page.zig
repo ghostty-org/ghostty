@@ -1456,8 +1456,11 @@ pub const Page = struct {
 
     /// Convert a hyperlink into a page entry, returning the ID.
     ///
-    /// This does not de-dupe any strings, so if the URI, explicit ID,
-    /// etc. is already in the strings table this will duplicate it.
+    /// If an identical live hyperlink (same ID and URI) is already present
+    /// in the set, its reference count is incremented without allocating
+    /// duplicate strings. Otherwise, strings are allocated without
+    /// cross-entry deduplication; if the string allocator is out of space,
+    /// dead entries in `hyperlink_set` are reaped first.
     ///
     /// To release the memory associated with the given hyperlink,
     /// release the ID from the `hyperlink_set`. If the refcount reaches
@@ -1467,23 +1470,18 @@ pub const Page = struct {
         self: *Page,
         link: hyperlink.Hyperlink,
     ) InsertHyperlinkError!hyperlink.Id {
-        // Insert our URI into the page strings table.
-        const page_uri: Offset(u8).Slice = uri: {
-            const buf = self.string_alloc.alloc(
-                u8,
-                self.memory,
-                link.uri.len,
-            ) catch |err| switch (err) {
-                error.OutOfMemory => return error.StringsOutOfMemory,
-            };
-            errdefer self.string_alloc.free(self.memory, buf);
-            @memcpy(buf, link.uri);
+        // Reuse an existing live entry without allocating duplicate strings.
+        if (self.hyperlink_set.lookupContextAdapted(
+            self.memory,
+            link,
+            hyperlink.LookupContext{ .page = self },
+        )) |id| {
+            self.hyperlink_set.use(self.memory, id);
+            return id;
+        }
 
-            break :uri .{
-                .offset = size.getOffset(u8, self.memory, &buf[0]),
-                .len = link.uri.len,
-            };
-        };
+        // Insert our URI into the page strings table.
+        const page_uri: Offset(u8).Slice = try self.allocHyperlinkString(link.uri);
         errdefer self.string_alloc.free(
             self.memory,
             page_uri.slice(self.memory),
@@ -1491,25 +1489,7 @@ pub const Page = struct {
 
         // Allocate an ID for our page memory if we have to.
         const page_id: hyperlink.PageEntry.Id = switch (link.id) {
-            .explicit => |id| explicit: {
-                const buf = self.string_alloc.alloc(
-                    u8,
-                    self.memory,
-                    id.len,
-                ) catch |err| switch (err) {
-                    error.OutOfMemory => return error.StringsOutOfMemory,
-                };
-                errdefer self.string_alloc.free(self.memory, buf);
-                @memcpy(buf, id);
-
-                break :explicit .{
-                    .explicit = .{
-                        .offset = size.getOffset(u8, self.memory, &buf[0]),
-                        .len = id.len,
-                    },
-                };
-            },
-
+            .explicit => |id| .{ .explicit = try self.allocHyperlinkString(id) },
             .implicit => |id| .{ .implicit = id },
         };
         errdefer switch (page_id) {
@@ -1538,6 +1518,34 @@ pub const Page = struct {
         errdefer self.hyperlink_set.release(self.memory, id);
 
         return id;
+    }
+
+    fn allocHyperlinkString(
+        self: *Page,
+        bytes: []const u8,
+    ) error{StringsOutOfMemory}!Offset(u8).Slice {
+        const buf = self.string_alloc.alloc(
+            u8,
+            self.memory,
+            bytes.len,
+        ) catch retry: {
+            if (!self.hyperlink_set.reapDeadContext(
+                self.memory,
+                .{ .page = self },
+            )) return error.StringsOutOfMemory;
+
+            break :retry self.string_alloc.alloc(
+                u8,
+                self.memory,
+                bytes.len,
+            ) catch return error.StringsOutOfMemory;
+        };
+        @memcpy(buf, bytes);
+
+        return .{
+            .offset = size.getOffset(u8, self.memory, &buf[0]),
+            .len = bytes.len,
+        };
     }
 
     /// Set the hyperlink for the given cell. If the cell already has a
@@ -4017,6 +4025,61 @@ test "Page insertHyperlink reclaims dead IDs once IDs run out" {
             page.hyperlink_set.get(page.memory, ids[cx]).uri.slice(page.memory),
         );
     };
+}
+
+test "Page insertHyperlink reuses live entry without allocating strings" {
+    var page = try Page.init(.{
+        .cols = 10,
+        .rows = 1,
+        .string_bytes = 256,
+    });
+    defer page.deinit();
+
+    const uri: [200]u8 = @splat('x');
+    const link: hyperlink.Hyperlink = .{
+        .id = .{ .explicit = "id" },
+        .uri = &uri,
+    };
+
+    const first = try page.insertHyperlink(link);
+    const used = page.string_alloc.usedBytes(page.memory);
+
+    // A second copy would not fit in string_alloc, so this must reuse the
+    // existing live entry without allocating.
+    const second = try page.insertHyperlink(link);
+    try testing.expectEqual(first, second);
+    try testing.expectEqual(@as(size.CellCountInt, 2), page.hyperlink_set.refCount(page.memory, first));
+    try testing.expectEqual(used, page.string_alloc.usedBytes(page.memory));
+}
+
+test "Page insertHyperlink reaps dead entries when string_alloc is full" {
+    var page = try Page.init(.{
+        .cols = 10,
+        .rows = 1,
+        .string_bytes = 256,
+    });
+    defer page.deinit();
+
+    const uri_a: [200]u8 = @splat('a');
+    const uri_b: [200]u8 = @splat('b');
+
+    const first = try page.insertHyperlink(.{
+        .id = .{ .implicit = 1 },
+        .uri = &uri_a,
+    });
+    page.hyperlink_set.release(page.memory, first);
+
+    // Dead entry holds 200 bytes in string_alloc; inserting another 200-byte
+    // URI must reap it instead of returning StringsOutOfMemory.
+    const second = try page.insertHyperlink(.{
+        .id = .{ .implicit = 2 },
+        .uri = &uri_b,
+    });
+    try testing.expectEqual(first, second);
+    try testing.expectEqualStrings(
+        &uri_b,
+        page.hyperlink_set.get(page.memory, second).uri.slice(page.memory),
+    );
 }
 
 test "Page cloneFrom graphemes" {
