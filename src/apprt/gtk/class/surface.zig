@@ -3183,113 +3183,104 @@ pub const Surface = extern struct {
         }
     }
 
-    fn ecMouseScrollVerticalPrecisionBegin(
+    fn ecMouseScrollPrecisionBegin(
         _: *gtk.EventControllerScroll,
         self: *Self,
     ) callconv(.c) void {
         self.private().precision_scroll = true;
     }
 
-    fn ecMouseScrollVerticalPrecisionEnd(
+    fn ecMouseScrollPrecisionEnd(
         _: *gtk.EventControllerScroll,
         self: *Self,
     ) callconv(.c) void {
         self.private().precision_scroll = false;
     }
 
-    fn ecMouseScrollVertical(
-        _: *gtk.EventControllerScroll,
+    /// One controller takes both axes of a scroll. With one controller
+    /// per axis, whichever saw an event first claimed all of it, so a
+    /// scroll that was not perfectly straight (a tablet pen panning, say)
+    /// lost its vertical part.
+    fn ecMouseScroll(
+        ec: *gtk.EventControllerScroll,
         x: f64,
         y: f64,
         self: *Self,
     ) callconv(.c) c_int {
         const priv: *Private = self.private();
-        const surface = priv.core_surface orelse return 0;
 
-        // Multiply precision scrolls by 10 to get a better response from
-        // touchpad scrolling
-        const multiplier: f64 = if (priv.precision_scroll) 10.0 else 1.0;
-        const scroll_mods: input.ScrollMods = .{
-            .precision = priv.precision_scroll,
-        };
+        // A horizontal touchpad scroll may switch tabs instead of
+        // reaching the terminal.
+        const tabs = x != 0 and self.scrollTabs(ec, x);
+        const xoff = if (tabs) 0 else x;
 
-        const scaled = self.scaledCoordinates(x, y);
-        surface.scrollCallback(
-            // We invert because we apply natural scrolling to the values.
-            // This behavior has existed for years without Linux users complaining
-            // but I suspect we'll have to make this configurable in the future
-            // or read a system setting.
-            scaled.x * -1 * multiplier,
-            scaled.y * -1 * multiplier,
-            scroll_mods,
-        ) catch |err| {
-            log.warn("error in scroll callback err={}", .{err});
-            return 0;
-        };
+        const surface = priv.core_surface orelse return @intFromBool(tabs);
+        const scaled = self.scaledCoordinates(xoff, y);
+
+        // We invert because we apply natural scrolling to the values.
+        // This behavior has existed for years without Linux users
+        // complaining but I suspect we'll have to make this configurable
+        // in the future or read a system setting.
+
+        if (y != 0) {
+            // Multiply precision scrolls by 10 to get a better response
+            // from touchpad scrolling
+            const multiplier: f64 = if (priv.precision_scroll) 10.0 else 1.0;
+            surface.scrollCallback(
+                0,
+                scaled.y * -1 * multiplier,
+                .{ .precision = priv.precision_scroll },
+            ) catch |err| {
+                log.warn("error in scroll callback err={}", .{err});
+                return @intFromBool(tabs);
+            };
+        }
+
+        // Forward horizontal scroll to the terminal (e.g. for neovim).
+        if (xoff != 0) {
+            surface.scrollCallback(scaled.x * -1, 0, .{}) catch |err| {
+                log.warn("error in scroll callback err={}", .{err});
+                return @intFromBool(tabs or y != 0);
+            };
+        }
 
         return 1;
     }
 
-    fn ecMouseScrollHorizontal(
-        ec: *gtk.EventControllerScroll,
-        x: f64,
-        _: f64,
-        self: *Self,
-    ) callconv(.c) c_int {
+    /// Switch tabs on a horizontal touchpad scroll, if that is enabled.
+    /// Returns true if the scroll was used for that, and so should not
+    /// reach the terminal.
+    fn scrollTabs(self: *Self, ec: *gtk.EventControllerScroll, x: f64) bool {
         const priv: *Private = self.private();
 
-        // Check if horizontal tab scrolling is enabled and this is a
-        // touchpad surface scroll. If not, forward to the terminal.
         const tab_scroll_enabled = if (priv.config) |config|
             config.get().@"gtk-horizontal-tab-scroll"
         else
             true;
+        if (!tab_scroll_enabled or ec.getUnit() != .surface) return false;
 
-        const is_surface_scroll = ec.getUnit() == .surface;
+        priv.pending_horizontal_scroll += x;
 
-        if (tab_scroll_enabled and is_surface_scroll) {
-            priv.pending_horizontal_scroll += x;
-
-            if (@abs(priv.pending_horizontal_scroll) < 120) {
-                if (priv.pending_horizontal_scroll_reset) |v| {
-                    _ = glib.Source.remove(v);
-                    priv.pending_horizontal_scroll_reset = null;
-                }
-                priv.pending_horizontal_scroll_reset = glib.timeoutAdd(500, ecMouseScrollHorizontalReset, self);
-                return @intFromBool(true);
-            }
-
-            _ = self.as(gtk.Widget).activateAction(
-                if (priv.pending_horizontal_scroll < 0.0)
-                    "tab.next-page"
-                else
-                    "tab.previous-page",
-                null,
-            );
-
-            if (priv.pending_horizontal_scroll_reset) |v| {
-                _ = glib.Source.remove(v);
-                priv.pending_horizontal_scroll_reset = null;
-            }
-
-            priv.pending_horizontal_scroll = 0.0;
-
-            return @intFromBool(true);
+        if (priv.pending_horizontal_scroll_reset) |v| {
+            _ = glib.Source.remove(v);
+            priv.pending_horizontal_scroll_reset = null;
         }
 
-        // Forward horizontal scroll to the terminal (e.g. for neovim).
-        const surface = priv.core_surface orelse return @intFromBool(false);
-        const scaled = self.scaledCoordinates(x, 0);
-        surface.scrollCallback(
-            scaled.x * -1,
-            0,
-            .{},
-        ) catch |err| {
-            log.warn("error in scroll callback err={}", .{err});
-            return @intFromBool(false);
-        };
+        if (@abs(priv.pending_horizontal_scroll) < 120) {
+            priv.pending_horizontal_scroll_reset = glib.timeoutAdd(500, ecMouseScrollHorizontalReset, self);
+            return true;
+        }
 
-        return @intFromBool(true);
+        _ = self.as(gtk.Widget).activateAction(
+            if (priv.pending_horizontal_scroll < 0.0)
+                "tab.next-page"
+            else
+                "tab.previous-page",
+            null,
+        );
+        priv.pending_horizontal_scroll = 0.0;
+
+        return true;
     }
 
     fn ecMouseScrollHorizontalReset(ud: ?*anyopaque) callconv(.c) c_int {
@@ -4048,10 +4039,9 @@ pub const Surface = extern struct {
             class.bindTemplateCallback("mouse_up", &gcMouseUp);
             class.bindTemplateCallback("mouse_motion", &ecMouseMotion);
             class.bindTemplateCallback("mouse_leave", &ecMouseLeave);
-            class.bindTemplateCallback("scroll_vertical", &ecMouseScrollVertical);
-            class.bindTemplateCallback("scroll_vertical_begin", &ecMouseScrollVerticalPrecisionBegin);
-            class.bindTemplateCallback("scroll_vertical_end", &ecMouseScrollVerticalPrecisionEnd);
-            class.bindTemplateCallback("scroll_horizontal", &ecMouseScrollHorizontal);
+            class.bindTemplateCallback("scroll", &ecMouseScroll);
+            class.bindTemplateCallback("scroll_begin", &ecMouseScrollPrecisionBegin);
+            class.bindTemplateCallback("scroll_end", &ecMouseScrollPrecisionEnd);
             class.bindTemplateCallback("drop", &dtDrop);
             class.bindTemplateCallback("render_surface_realize", &renderSurfaceRealize);
             class.bindTemplateCallback("render_surface_unrealize", &renderSurfaceUnrealize);
