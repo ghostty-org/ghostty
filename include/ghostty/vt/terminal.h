@@ -3099,6 +3099,29 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Output type: bool *
    */
   GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE = 43,
+
+  /**
+   * Whether the program has turned on xterm's modifyOtherKeys state 2.
+   *
+   * In this state the program expects modified keys that the legacy
+   * encoding can't tell apart, such as Ctrl+Enter, as
+   * `CSI 27 ; mods ; code ~`.
+   * ghostty_key_encoder_set_from_terminal() already copies this state into
+   * GHOSTTY_KEY_ENCODER_OPT_MODIFY_OTHER_KEYS_STATE_2. Read it yourself when
+   * your own choices depend on it, such as whether to set
+   * GHOSTTY_KEY_ENCODER_OPT_WIN32_INPUT.
+   *
+   * It starts off. The program turns it on with `CSI > 4 ; 2 m`. Any of
+   * these turn it off:
+   *
+   * - `CSI > 4 m`, `CSI > 4 ; 0 m` or `CSI > 4 ; 1 m`
+   * - `CSI > m`, `CSI > 0 m`, `CSI > 1 m` or `CSI > 2 m`
+   * - `CSI > n`, with any parameter
+   * - a soft reset (DECSTR) or a full reset (RIS or ghostty_terminal_reset())
+   *
+   * Output type: bool *
+   */
+  GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2 = 44,
   GHOSTTY_TERMINAL_DATA_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalData;
 

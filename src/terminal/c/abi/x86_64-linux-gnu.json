@@ -4324,6 +4324,7 @@
         "MOUSE_SHAPE": 41,
         "MEMORY_USAGE": 42,
         "MOUSE_SHIFT_CAPTURE": 43,
+        "MODIFY_OTHER_KEYS_STATE_2": 44,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4500,6 +4501,10 @@
           "type": "GhosttyTerminalMemoryUsage"
         },
         "MOUSE_SHIFT_CAPTURE": {
+          "direction": "out",
+          "type": "bool"
+        },
+        "MODIFY_OTHER_KEYS_STATE_2": {
           "direction": "out",
           "type": "bool"
         }
