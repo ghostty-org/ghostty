@@ -51,15 +51,10 @@ Overlay terminal_page {
     }
 
     EventControllerScroll {
-      scroll => $scroll_vertical();
-      scroll-begin => $scroll_vertical_begin();
-      scroll-end => $scroll_vertical_end();
-      flags: vertical;
-    }
-
-    EventControllerScroll {
-      scroll => $scroll_horizontal();
-      flags: horizontal;
+      scroll => $scroll();
+      scroll-begin => $scroll_begin();
+      scroll-end => $scroll_end();
+      flags: both_axes;
     }
 
     EventControllerMotion {
