@@ -4323,6 +4323,7 @@
         "CLIPBOARD_WRITE_MAX_BYTES": 40,
         "MOUSE_SHAPE": 41,
         "MEMORY_USAGE": 42,
+        "MOUSE_SHIFT_CAPTURE": 43,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4497,6 +4498,10 @@
         "MEMORY_USAGE": {
           "direction": "out",
           "type": "GhosttyTerminalMemoryUsage"
+        },
+        "MOUSE_SHIFT_CAPTURE": {
+          "direction": "out",
+          "type": "bool"
         }
       }
     },
