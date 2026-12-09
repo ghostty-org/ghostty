@@ -97,6 +97,9 @@ const code_to_key = code_to_key: {
         .{ "Comma", .comma },
         .{ "Period", .period },
         .{ "Slash", .slash },
+        .{ "IntlBackslash", .intl_backslash },
+        .{ "IntlRo", .intl_ro },
+        .{ "IntlYen", .intl_yen },
         .{ "CapsLock", .caps_lock },
         .{ "F1", .f1 },
         .{ "F2", .f2 },
@@ -156,6 +159,17 @@ const code_to_key = code_to_key: {
         .{ "Numpad0", .numpad_0 },
         .{ "NumpadDecimal", .numpad_decimal },
         .{ "NumpadEqual", .numpad_equal },
+        .{ "NumpadComma", .numpad_comma },
+        .{ "NumpadParenLeft", .numpad_paren_left },
+        .{ "NumpadParenRight", .numpad_paren_right },
+        .{ "NumpadBackspace", .numpad_backspace },
+        .{ "NumpadMemoryStore", .numpad_memory_store },
+        .{ "NumpadMemoryRecall", .numpad_memory_recall },
+        .{ "NumpadMemoryClear", .numpad_memory_clear },
+        .{ "NumpadMemoryAdd", .numpad_memory_add },
+        .{ "NumpadMemorySubtract", .numpad_memory_subtract },
+        .{ "NumpadClear", .numpad_clear },
+        .{ "NumpadClearEntry", .numpad_clear_entry },
         .{ "ContextMenu", .context_menu },
         .{ "ControlLeft", .control_left },
         .{ "ShiftLeft", .shift_left },
@@ -165,6 +179,34 @@ const code_to_key = code_to_key: {
         .{ "ShiftRight", .shift_right },
         .{ "AltRight", .alt_right },
         .{ "MetaRight", .meta_right },
+        .{ "Fn", .@"fn" },
+        .{ "FnLock", .fn_lock },
+        .{ "Help", .help },
+        .{ "KanaMode", .kana_mode },
+        .{ "Convert", .convert },
+        .{ "NonConvert", .non_convert },
+        .{ "Power", .power },
+        .{ "Sleep", .sleep },
+        .{ "WakeUp", .wake_up },
+        .{ "AudioVolumeMute", .audio_volume_mute },
+        .{ "AudioVolumeDown", .audio_volume_down },
+        .{ "AudioVolumeUp", .audio_volume_up },
+        .{ "MediaPlayPause", .media_play_pause },
+        .{ "MediaStop", .media_stop },
+        .{ "MediaTrackNext", .media_track_next },
+        .{ "MediaTrackPrevious", .media_track_previous },
+        .{ "MediaSelect", .media_select },
+        .{ "Eject", .eject },
+        .{ "LaunchMail", .launch_mail },
+        .{ "LaunchApp1", .launch_app_1 },
+        .{ "LaunchApp2", .launch_app_2 },
+        .{ "BrowserSearch", .browser_search },
+        .{ "BrowserHome", .browser_home },
+        .{ "BrowserBack", .browser_back },
+        .{ "BrowserForward", .browser_forward },
+        .{ "BrowserStop", .browser_stop },
+        .{ "BrowserRefresh", .browser_refresh },
+        .{ "BrowserFavorites", .browser_favorites },
     });
 };
 
@@ -671,3 +713,22 @@ pub const raw_entries: []const RawEntry = &.{
 };
 
 test {}
+
+test "every key in the raw table maps to its code" {
+    // A code missing from `code_to_key` turns that physical key into
+    // `.unidentified` on every platform. The win32 encoder also finds a
+    // key's raw entry by `Key.w3c`, so both directions must agree.
+    for (std.enums.values(Key)) |k| {
+        const code = k.w3c();
+        for (raw_entries) |raw| {
+            if (!std.mem.eql(u8, raw[5], code)) continue;
+            try std.testing.expectEqual(@as(?Key, k), code_to_key.get(code));
+            break;
+        }
+    }
+
+    for (raw_entries) |raw| {
+        const k = code_to_key.get(raw[5]) orelse continue;
+        try std.testing.expectEqualStrings(raw[5], k.w3c());
+    }
+}

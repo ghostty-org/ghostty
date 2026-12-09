@@ -2592,6 +2592,7 @@
         "KITTY_FLAGS": 6,
         "MACOS_OPTION_AS_ALT": 7,
         "BACKARROW_KEY_MODE": 8,
+        "WIN32_INPUT": 9,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -2624,6 +2625,10 @@
           "type": "GhosttyOptionAsAlt"
         },
         "BACKARROW_KEY_MODE": {
+          "direction": "in",
+          "type": "bool"
+        },
+        "WIN32_INPUT": {
           "direction": "in",
           "type": "bool"
         }
