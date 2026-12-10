@@ -36,6 +36,7 @@ const style = @import("style.zig");
 const PageList = @import("PageList.zig");
 const Screen = @import("Screen.zig");
 const ScreenSet = @import("ScreenSet.zig");
+const TitleStack = @import("TitleStack.zig");
 const Page = pagepkg.Page;
 const Cell = pagepkg.Cell;
 const Row = pagepkg.Row;
@@ -72,6 +73,10 @@ pwd: std.ArrayList(u8),
 
 /// The title of the terminal as set by escape sequences (e.g. OSC 0/2).
 title: std.ArrayList(u8),
+
+/// Titles saved by XTWINOPS push (CSI 22 t) for a later pop (CSI 23 t).
+/// See `TitleStack`. A full reset leaves it alone, as in xterm.
+title_stack: TitleStack = .{},
 
 /// The color state for this terminal.
 colors: Colors,
@@ -402,6 +407,7 @@ pub fn deinit(self: *Terminal, alloc: Allocator) void {
     self.colors.palette.deinit(alloc);
     self.pwd.deinit(alloc);
     self.title.deinit(alloc);
+    self.title_stack.deinit(alloc);
     self.glyph_glossary.deinit(alloc);
     if (self.kitty_dnd) |dnd| dnd.destroy(alloc);
     self.* = undefined;
@@ -5728,6 +5734,126 @@ pub fn setTitle(self: *Terminal, t: []const u8) !void {
 pub fn getTitle(self: *const Terminal) ?[:0]const u8 {
     if (self.title.items.len == 0) return null;
     return self.title.items[0 .. self.title.items.len - 1 :0];
+}
+
+/// Save the current title on the title stack (XTWINOPS
+/// `CSI 22 ; Ps ; n t`). An `n` of 0 pushes it onto the stack, and 1 or
+/// more writes slot `(n - 1) % 10` without moving the top of the stack,
+/// as in xterm. See `TitleStack`.
+pub fn pushTitle(self: *Terminal, n: u16) void {
+    const title = self.getTitle();
+    if (n == 0) {
+        self.title_stack.push(self.gpa(), title);
+    } else {
+        self.title_stack.set(self.gpa(), titleSlot(n), title);
+    }
+}
+
+/// Restore a title from the title stack (XTWINOPS `CSI 23 ; Ps ; n t`).
+/// An `n` of 0 pops the top of the stack, and 1 or more reads slot
+/// `(n - 1) % 10` and leaves it in place, as in xterm. See `TitleStack`.
+///
+/// Returns true if the title was restored, which may have cleared it,
+/// and false if there was nothing to restore.
+pub fn popTitle(self: *Terminal, n: u16) Allocator.Error!bool {
+    if (n == 0) {
+        // A pop gives us the entry, so a title becomes ours without
+        // copying it. It keeps its sentinel as its last item, the same
+        // as `self.title`.
+        switch (self.title_stack.pop()) {
+            .empty => return false,
+            .untitled => self.title.clearRetainingCapacity(),
+            .title => |t| {
+                self.title.deinit(self.gpa());
+                self.title = .fromOwnedSlice(t.ptr[0 .. t.len + 1]);
+            },
+        }
+    } else {
+        // The stack keeps the entry, so a title is copied.
+        switch (self.title_stack.at(titleSlot(n))) {
+            .empty => return false,
+            .untitled => self.title.clearRetainingCapacity(),
+            .title => |t| try self.setTitle(t),
+        }
+    }
+    return true;
+}
+
+/// The title stack slot that XTWINOPS index `n` (1 or more) names.
+fn titleSlot(n: u16) usize {
+    assert(n > 0);
+    return (n - 1) % TitleStack.len;
+}
+
+test "Terminal: popTitle restores the pushed title" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    try t.setTitle("first");
+    t.pushTitle(0);
+    try t.setTitle("second");
+    t.pushTitle(0);
+    try t.setTitle("third");
+
+    try testing.expect(try t.popTitle(0));
+    try testing.expectEqualStrings("second", t.getTitle().?);
+    try testing.expect(try t.popTitle(0));
+    try testing.expectEqualStrings("first", t.getTitle().?);
+
+    // Nothing left to restore, so the title stays.
+    try testing.expect(!try t.popTitle(0));
+    try testing.expectEqualStrings("first", t.getTitle().?);
+}
+
+test "Terminal: popTitle restores no title" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    t.pushTitle(0);
+    try t.setTitle("set");
+    try testing.expect(try t.popTitle(0));
+    try testing.expectEqual(@as(?[:0]const u8, null), t.getTitle());
+}
+
+test "Terminal: popTitle with an index keeps the entry" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    try t.setTitle("saved");
+    t.pushTitle(4);
+    try t.setTitle("changed");
+
+    try testing.expect(try t.popTitle(4));
+    try testing.expectEqualStrings("saved", t.getTitle().?);
+    try t.setTitle("changed");
+    try testing.expect(try t.popTitle(4));
+    try testing.expectEqualStrings("saved", t.getTitle().?);
+
+    // An indexed push doesn't add to the top of the stack.
+    try testing.expect(!try t.popTitle(0));
+
+    // A slot that was never written restores nothing.
+    try testing.expect(!try t.popTitle(5));
+    try testing.expectEqualStrings("saved", t.getTitle().?);
+}
+
+test "Terminal: title stack is shared by both screens and survives reset" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    try t.setTitle("primary");
+    t.pushTitle(0);
+    _ = try t.switchScreen(.alternate);
+    try t.setTitle("alternate");
+    t.pushTitle(0);
+
+    t.fullReset();
+    try testing.expectEqual(@as(?[:0]const u8, null), t.getTitle());
+
+    try testing.expect(try t.popTitle(0));
+    try testing.expectEqualStrings("alternate", t.getTitle().?);
+    try testing.expect(try t.popTitle(0));
+    try testing.expectEqualStrings("primary", t.getTitle().?);
 }
 
 test "Terminal: setTitle preserves a sentinel on allocation failure" {
