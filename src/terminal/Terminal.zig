@@ -2798,6 +2798,14 @@ pub fn semanticPrompt(
 
             const screen: *Screen = self.screens.active;
 
+            // A new prompt starts its own line, so it ends any wrap onto
+            // this row. P doesn't: shells send it at column 0 to repaint
+            // a row of their own wrapped prompt.
+            if (screen.cursor.x == 0 and screen.cursor.page_row.wrap_continuation) {
+                rowClearWrapContinuation(screen.cursor.page_pin.*);
+                if (screen.cursor.page_pin.up(1)) |up| rowClearWrap(up);
+            }
+
             // "Subsequent text (until a OSC "133;B" or OSC "133;I" command)
             // is a prompt string (as if followed by OSC 133;P;k=i\007)."
             screen.cursorSetSemanticContent(.{
@@ -19022,6 +19030,50 @@ test "Terminal: resize reflow doesn't join a prompt onto the row above" {
     const str = try t.plainString(alloc);
     defer alloc.free(str);
     try testing.expectEqualStrings("0123456789ab\n$ ls", str);
+}
+
+test "Terminal: OSC133A at x=0 ends a wide char wrap above it" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .cols = 12, .rows = 5 });
+    defer t.deinit(alloc);
+
+    // The wide char wraps and leaves a spacer head in the last column.
+    {
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice("0123456789a中\r\x1b]133;A\x07");
+    }
+    t.screens.active.cursor.page_pin.node.page().assertIntegrity();
+
+    const pages = &t.screens.active.pages;
+    try testing.expect(!pages.getCell(.{ .active = .{ .x = 0, .y = 0 } }).?.row.wrap);
+    try testing.expect(!pages.getCell(.{ .active = .{ .x = 0, .y = 1 } }).?.row.wrap_continuation);
+    try testing.expectEqual(
+        Cell.Wide.narrow,
+        pages.getCell(.{ .active = .{ .x = 11, .y = 0 } }).?.cell.wide,
+    );
+}
+
+test "Terminal: OSC133P at x=0 keeps a wrapped prompt's wrap" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .cols = 12, .rows = 5 });
+    defer t.deinit(alloc);
+
+    // The shell repaints the prompt's second row, starting with P at x=0.
+    {
+        var s = t.vtStream();
+        defer s.deinit();
+        s.nextSlice("\x1b]133;A;redraw=0\x07" ++ "0123456789abcdef" ++
+            "\r\x1b]133;P;k=i\x07" ++ "cdef");
+    }
+
+    try t.resize(alloc, .{ .cols = 20, .rows = 5 });
+
+    const str = try t.plainString(alloc);
+    defer alloc.free(str);
+    try testing.expectEqualStrings("0123456789abcdef", str);
 }
 
 test "Terminal: resize prompt redraw doesn't pile up prompts when zsh redraws" {
