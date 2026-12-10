@@ -893,6 +893,29 @@ typedef enum {
   GHOSTTY_ACTION_WINDOW_THEME_DARK,
 } ghostty_action_window_theme_e;
 
+// apprt.action.ColorizeTab.Color
+typedef enum {
+  GHOSTTY_ACTION_TAB_COLOR_NONE,
+  GHOSTTY_ACTION_TAB_COLOR_BLUE,
+  GHOSTTY_ACTION_TAB_COLOR_PURPLE,
+  GHOSTTY_ACTION_TAB_COLOR_PINK,
+  GHOSTTY_ACTION_TAB_COLOR_RED,
+  GHOSTTY_ACTION_TAB_COLOR_ORANGE,
+  GHOSTTY_ACTION_TAB_COLOR_YELLOW,
+  GHOSTTY_ACTION_TAB_COLOR_GREEN,
+  GHOSTTY_ACTION_TAB_COLOR_TEAL,
+  GHOSTTY_ACTION_TAB_COLOR_GRAPHITE,
+  GHOSTTY_ACTION_TAB_COLOR_CUSTOM,
+} ghostty_action_tab_color_e;
+
+// apprt.action.ColorizeTab
+typedef struct {
+  ghostty_action_tab_color_e color;
+  uint8_t r;
+  uint8_t g;
+  uint8_t b;
+} ghostty_action_colorize_tab_s;
+
 // apprt.action.OpenUrlKind
 typedef enum {
   GHOSTTY_ACTION_OPEN_URL_KIND_UNKNOWN,
@@ -1041,6 +1064,7 @@ typedef enum {
   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
   GHOSTTY_ACTION_RESIZE_WINDOW,
   GHOSTTY_ACTION_SET_WINDOW_THEME,
+  GHOSTTY_ACTION_COLORIZE_TAB,
 } ghostty_action_tag_e;
 
 typedef union {
@@ -1086,6 +1110,7 @@ typedef union {
   ghostty_action_readonly_e readonly;
   ghostty_action_open_config_e open_config;
   ghostty_action_window_theme_e set_window_theme;
+  ghostty_action_colorize_tab_s colorize_tab;
 } ghostty_action_u;
 
 typedef struct {
