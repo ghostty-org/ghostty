@@ -38,3 +38,9 @@ GHOSTTY_VT_1.0 {
     local:
         *;
 };
+
+GHOSTTY_VT_1.1 {
+    global:
+        ghostty_key_event_get_win32;
+        ghostty_key_event_set_win32;
+} GHOSTTY_VT_1.0;
