@@ -3257,6 +3257,74 @@ test "win32: other layouts" {
     }
 }
 
+test "win32: punctuation on other layouts" {
+    // These records weren't captured in a console. They come from
+    // Windows 11's own layout tables (MapVirtualKeyEx and ToUnicodeEx).
+    // A comment marks each record that is known to be wrong.
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        // German: the "+" key is where "]" is on a US keyboard. Its code
+        // comes from the character it types, and its Ctrl character from
+        // its position.
+        .{ .{ .key = .bracket_right, .utf8 = "+", .unshifted_codepoint = '+' }, "\x1b[187;27;43;1;0;1_" },
+        .{ .{ .key = .bracket_right, .mods = .{ .ctrl = true }, .unshifted_codepoint = '+' }, "\x1b[187;27;29;1;8;1_" },
+        .{ .{
+            .key = .bracket_right,
+            .mods = .{ .ctrl = true, .alt = true, .sides = .{ .alt = .right } },
+            .consumed_mods = .{ .ctrl = true, .alt = true },
+            .utf8 = "~",
+            .unshifted_codepoint = '+',
+        }, "\x1b[187;27;126;1;9;1_" },
+        // German: "-" is on the US slash key, and Ctrl+Shift with it is
+        // 0x1F.
+        .{ .{ .key = .slash, .utf8 = "-", .unshifted_codepoint = '-' }, "\x1b[189;53;45;1;0;1_" },
+        .{ .{ .key = .slash, .mods = .{ .ctrl = true }, .unshifted_codepoint = '-' }, "\x1b[189;53;0;1;8;1_" },
+        .{ .{ .key = .slash, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = '-' }, "\x1b[189;53;31;1;24;1_" },
+        // German: "ß" is on the US minus key.
+        .{ .{ .key = .minus, .utf8 = "ß", .unshifted_codepoint = 'ß' }, "\x1b[219;12;223;1;0;1_" },
+        .{ .{ .key = .minus, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = 'ß' }, "\x1b[219;12;0;1;24;1_" },
+        // German: wrong codes, right control characters. A German
+        // keyboard gives "ü" VK_OEM_1 (186) and "#" VK_OEM_2 (191). A UK
+        // keyboard gives "#" VK_OEM_7 (222), so the character can't
+        // decide.
+        .{ .{ .key = .bracket_left, .mods = .{ .ctrl = true }, .unshifted_codepoint = 'ü' }, "\x1b[219;26;27;1;8;1_" },
+        .{ .{ .key = .backslash, .mods = .{ .ctrl = true }, .unshifted_codepoint = '#' }, "\x1b[220;43;28;1;8;1_" },
+        // German: "z" is where "y" is on a US keyboard. Letters follow
+        // the character, for the code and for Ctrl.
+        .{ .{ .key = .key_y, .mods = .{ .ctrl = true }, .unshifted_codepoint = 'z' }, "\x1b[90;21;26;1;8;1_" },
+
+        // Swedish: "+" is on the US minus key and "å" on the US "[" key.
+        .{ .{ .key = .minus, .utf8 = "+", .unshifted_codepoint = '+' }, "\x1b[187;12;43;1;0;1_" },
+        .{ .{ .key = .minus, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = '+' }, "\x1b[187;12;0;1;24;1_" },
+        .{ .{ .key = .bracket_left, .utf8 = "å", .unshifted_codepoint = 'å' }, "\x1b[221;26;229;1;0;1_" },
+        .{ .{ .key = .bracket_left, .mods = .{ .ctrl = true }, .unshifted_codepoint = 'å' }, "\x1b[221;26;27;1;8;1_" },
+        // Swedish: wrong character. Swedish gives 0x1F for Ctrl with "-"
+        // and nothing with Ctrl+Shift, the reverse of US and German.
+        .{ .{ .key = .slash, .mods = .{ .ctrl = true }, .unshifted_codepoint = '-' }, "\x1b[189;53;0;1;8;1_" },
+
+        // Spanish: "'" is on the US minus key. Its code is wrong, as
+        // Spanish gives it VK_OEM_4 (219), but Ctrl+Shift with it is
+        // rightly nothing.
+        .{ .{ .key = .minus, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = '\'' }, "\x1b[189;12;0;1;24;1_" },
+        // Spanish: "ñ" is on the US semicolon key.
+        .{ .{ .key = .semicolon, .utf8 = "ñ", .unshifted_codepoint = 'ñ' }, "\x1b[192;39;241;1;0;1_" },
+        // French (Standard, AZERTY): "." is on the US M key.
+        .{ .{ .key = .key_m, .utf8 = ".", .unshifted_codepoint = '.' }, "\x1b[190;50;46;1;0;1_" },
+        // Russian: "." is on the US slash key, which keeps VK_OEM_2.
+        .{ .{ .key = .slash, .utf8 = ".", .unshifted_codepoint = '.' }, "\x1b[191;53;46;1;0;1_" },
+        // Dvorak: "-" is on the US quote key.
+        .{ .{ .key = .quote, .utf8 = "-", .unshifted_codepoint = '-' }, "\x1b[189;40;45;1;0;1_" },
+        .{ .{ .key = .quote, .mods = .{ .ctrl = true, .shift = true }, .unshifted_codepoint = '-' }, "\x1b[189;40;31;1;24;1_" },
+        // Czech: the 1 key types "+" and keeps its digit's code.
+        .{ .{ .key = .digit_1, .utf8 = "+", .unshifted_codepoint = '+' }, "\x1b[49;2;43;1;0;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
 test "win32: text that no single key typed" {
     const cases = [_]struct { key.KeyEvent, []const u8 }{
         // Input method text arrives without a key and is written as

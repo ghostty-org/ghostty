@@ -7,6 +7,8 @@
 //! All values in this file were sourced from the real values produced
 //! in a Windows 11 console window on a US layout and from Windows' own
 //! documented tables for that layout (MapVirtualKeyEx and ToUnicodeEx).
+//! The choices for other layouts in `charVirtualKey` and `ctrlChar` come
+//! from the same tables for every layout that ships with Windows 11.
 //!
 //! Note that the US-layout hardcoding only happens in very limited
 //! circumstances, so it's unlikely to affect real programs. I wasn't able
@@ -285,7 +287,12 @@ fn recordChar(
 
     // Ctrl with Alt types nothing on a layout without AltGr.
     if (mods.ctrl and mods.alt) return 0;
-    if (mods.ctrl) return ctrlChar(vk, mods.shift);
+    if (mods.ctrl) return ctrlChar(
+        vk,
+        usVirtualKey(physical),
+        event.unshifted_codepoint,
+        mods.shift,
+    );
 
     return switch (physical) {
         .enter, .numpad_enter => '\r',
@@ -324,19 +331,43 @@ fn textKeyChar(event: key.KeyEvent, physical: key.Key) u21 {
     return if (shifted) us[1] else us[0];
 }
 
-/// The character Ctrl makes with a key, by virtual key code, as Windows
-/// gives it on a US layout. Contour uses Kitty's Ctrl table and xterm.js
-/// handles only the letters, so both differ from Windows for digits,
-/// Enter, Backspace, Space and Ctrl+Shift.
-fn ctrlChar(vk: u8, shift: bool) u21 {
+/// The character Ctrl makes with a key, as Windows gives it. Contour uses
+/// Kitty's Ctrl table and xterm.js handles only the letters, so both
+/// differ from Windows for digits, Enter, Backspace, Space and
+/// Ctrl+Shift.
+///
+/// `vk` is the record's virtual key code, `us_vk` is the code the same
+/// key has on a US layout, and `unshifted` is the character the key
+/// types with no modifiers held.
+///
+/// On a US keyboard, Ctrl with "[", "\" and "]" gives 0x1B (ESC), 0x1C
+/// and 0x1D. Most other Windows layouts give these characters on the
+/// same physical keys, whatever those keys type, so they are chosen by
+/// `us_vk` and not by `vk`. On a German keyboard, for example:
+///
+///   - Ctrl with "ü" gives ESC, because "ü" is where US has "[".
+///   - Ctrl with "+" gives 0x1D, because "+" is where US has "]".
+///   - Ctrl with "#" gives 0x1C, because "#" is where US has "\".
+fn ctrlChar(vk: u8, us_vk: u8, unshifted: u21, shift: bool) u21 {
     if (vk >= 'A' and vk <= 'Z') return vk - 0x40;
+    switch (us_vk) {
+        0xDB => return if (shift) 0 else 0x1B, // [
+        0xDC, 0xE2 => return if (shift) 0 else 0x1C, // \
+        0xDD => return if (shift) 0 else 0x1D, // ]
+        else => {},
+    }
     return switch (vk) {
         0x03 => 0x03, // Break
-        0xDB => if (shift) 0 else 0x1B, // [
-        0xDC, 0xE2 => if (shift) 0 else 0x1C, // \
-        0xDD => if (shift) 0 else 0x1D, // ]
         '6' => if (shift) 0x1E else 0, // ^
-        0xBD => if (shift) 0x1F else 0, // _
+        // On US and German layouts, Ctrl+Shift with the key that types
+        // "-" gives 0x1F. Nordic, Swiss, Spanish and Italian layouts give
+        // it for Ctrl alone instead. The event doesn't say which layout
+        // is in use, so we follow US.
+        //
+        // A key can have VK_OEM_MINUS only because of its US position
+        // while it types something else, such as "'" on Spanish. That key
+        // gives nothing. An unknown character (zero) is treated as "-".
+        0xBD => if (shift and (unshifted == '-' or unshifted == 0)) 0x1F else 0, // _
         0x20 => if (shift) 0 else 0x20, // Space
         0x0D => if (shift) 0 else 0x0A, // Enter
         0x08 => if (shift) 0 else 0x7F, // Backspace
@@ -450,17 +481,96 @@ fn numLockOffVirtualKey(k: key.Key) ?u8 {
     };
 }
 
-/// The virtual key code of a key. A letter or digit comes from the
-/// unshifted codepoint, which Windows maps the same way on every layout.
-/// Every other key gets its code on a US layout. Zero if Windows has no
-/// virtual key for it.
+/// The virtual key code of a key. Zero if Windows has no virtual key for
+/// it. The keyboard layout isn't known, so the code comes from the first
+/// of these that applies:
+///
+///   1. A key that types a letter or digit gets that letter's or digit's
+///      code. Windows does this on every layout.
+///   2. A key on the digit row gets its digit's code.
+///   3. A key that types a character `charVirtualKey` knows gets the
+///      code that character has on almost every layout.
+///   4. Any other key gets the code its position has on a US layout.
+///
+/// For example, the German "+" key sits where a US keyboard has "]". It
+/// gets VK_OEM_PLUS (0xBB) from step 3, as on a real German keyboard,
+/// and not VK_OEM_6 (0xDD), the US code for that position.
 fn virtualKey(k: key.Key, unshifted: u21) u8 {
-    if (usLayoutChars(k) != null and unshifted < 0x80) {
-        const c: u8 = @intCast(unshifted);
-        if (std.ascii.isLower(c)) return std.ascii.toUpper(c);
-        if (std.ascii.isDigit(c)) return c;
+    if (usLayoutChars(k) != null) {
+        if (unshifted < 0x80) {
+            const c: u8 = @intCast(unshifted);
+            if (std.ascii.isLower(c)) return std.ascii.toUpper(c);
+            if (std.ascii.isDigit(c)) return c;
+        }
+
+        // Windows keeps the digit codes on the digit row even where
+        // those keys type something else. The Czech 1 key types "+" and
+        // is still VK_1.
+        if (!isDigitKey(k)) {
+            if (charVirtualKey(k, unshifted)) |vk| return vk;
+        }
     }
 
+    return usVirtualKey(k);
+}
+
+/// The virtual key code Windows gives the punctuation key that types
+/// `unshifted`, or null if the character alone can't decide it. `k` is
+/// the key's physical position.
+///
+/// Windows documents four codes by the character a key types, whatever
+/// the layout: VK_OEM_PLUS for "+", VK_OEM_COMMA for ",", VK_OEM_MINUS
+/// for "-" and VK_OEM_PERIOD for ".". Each layout assigns the other
+/// punctuation codes to keys as it likes. The "#" key, for example, is
+/// VK_OEM_2 on a German keyboard and VK_OEM_7 on a UK one. So "#"
+/// returns null, and the caller uses the US code for the key's position,
+/// which is the guess that is right most often.
+///
+/// "ß", "å" and "ñ" are exceptions that do decide a code. Every Windows
+/// layout that types one of them on a punctuation key gives that key the
+/// same code.
+///
+/// This table was checked against every keyboard layout that ships with
+/// Windows 11. The documented four don't hold everywhere. Romanian
+/// (Legacy) and Estonian, for example, type "+" on VK_OEM_MINUS. They
+/// are still right far more often than the key's position.
+fn charVirtualKey(k: key.Key, unshifted: u21) ?u8 {
+    return switch (unshifted) {
+        '+' => 0xBB, // VK_OEM_PLUS
+        ',' => 0xBC, // VK_OEM_COMMA
+        '-' => 0xBD, // VK_OEM_MINUS
+        // Russian, Ukrainian and similar layouts type "." on the US
+        // slash key and keep that key's US code, VK_OEM_2.
+        '.' => if (k == .slash) null else 0xBE, // VK_OEM_PERIOD
+        'ß' => 0xDB, // VK_OEM_4, German
+        'å' => 0xDD, // VK_OEM_6, Nordic
+        'ñ' => 0xC0, // VK_OEM_3, Spanish
+        else => null,
+    };
+}
+
+/// Whether a key is one of the 0 to 9 keys above the letters. The
+/// numeric keypad doesn't count.
+fn isDigitKey(k: key.Key) bool {
+    return switch (k) {
+        .digit_0,
+        .digit_1,
+        .digit_2,
+        .digit_3,
+        .digit_4,
+        .digit_5,
+        .digit_6,
+        .digit_7,
+        .digit_8,
+        .digit_9,
+        => true,
+        else => false,
+    };
+}
+
+/// The virtual key code a key's position has on a US layout. Zero if
+/// Windows has no virtual key for it.
+fn usVirtualKey(k: key.Key) u8 {
     return switch (k) {
         .key_a,
         .key_b,
