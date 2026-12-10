@@ -224,6 +224,21 @@ fn startPosix(self: *Command, arena: Allocator) !void {
     if (self.os_pre_exec) |f| if (f(self)) |exitcode| posix.system.exit(exitcode);
     if (self.rt_pre_exec) |f| if (f(self)) |exitcode| posix.system.exit(exitcode);
 
+    // The child should get only the std streams set up above. Libraries in
+    // our process (GTK, the GPU driver, ...) may hold fds without CLOEXEC,
+    // and a child that inherits them keeps their resources alive for as long
+    // as it runs. Mark every fd above stderr close-on-exec rather than
+    // closing it, so that exec drops them but they are still there if exec
+    // fails. Best effort.
+    switch (builtin.target.os.tag) {
+        .linux => _ = linux.close_range(
+            posix.STDERR_FILENO + 1,
+            -1,
+            .{ .UNSHARE = false, .CLOEXEC = true },
+        ),
+        else => {},
+    }
+
     const err: posix.E = execve: {
         // This functionality has been taken from Zig stdlib, a simplified
         // version of the exec bits with PATH search so that we can just
@@ -1031,4 +1046,47 @@ fn testingStart(self: *Command) !void {
         }
         return err;
     };
+}
+
+test "Command: posix child does not inherit fds without CLOEXEC" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+
+    var td = try TempDir.init();
+    defer td.deinit();
+    var stdout = try createTestStdout(testing.io, td.dir);
+    defer stdout.close(testing.io);
+
+    // An fd opened the way a library might open one: without CLOEXEC.
+    const rc = linux.open("/dev/null", .{ .ACCMODE = .RDONLY }, 0);
+    try testing.expectEqual(posix.E.SUCCESS, posix.errno(rc));
+    const leaky: posix.fd_t = @intCast(rc);
+    defer _ = posix.system.close(leaky);
+
+    var script_buf: [128]u8 = undefined;
+    const script = try std.fmt.bufPrintSentinel(
+        &script_buf,
+        "if [ -e /dev/fd/{d} ]; then echo leaked; else echo closed; fi",
+        .{leaky},
+        0,
+    );
+
+    var cmd: Command = .{
+        .path = "/bin/sh",
+        .args = &.{ "/bin/sh", "-c", script },
+        .stdout = stdout,
+        .os_pre_exec = null,
+        .rt_pre_exec = null,
+        .rt_post_fork = null,
+        .rt_pre_exec_info = undefined,
+        .rt_post_fork_info = undefined,
+    };
+
+    try cmd.testingStart();
+    const exit = try cmd.wait(true);
+    try testing.expect(exit == .Exited);
+    try testing.expect(exit.Exited == 0);
+
+    var buf: [64]u8 = undefined;
+    const n = try stdout.readPositionalAll(testing.io, &buf, 0);
+    try testing.expectEqualStrings("closed\n", buf[0..n]);
 }
