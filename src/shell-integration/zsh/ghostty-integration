@@ -93,6 +93,36 @@ _entrypoint() {
 _ghostty_deferred_init() {
     builtin emulate -L zsh -o no_warn_create_global -o no_aliases
 
+    # The marks we add to PS1 and PS2. Adding and removing them both use
+    # these, so the two can't drift apart.
+    builtin typeset -g _ghostty_mark1=$'%{\e]133;A;cl=line\a%}'
+    builtin typeset -g _ghostty_mark2=$'%{\e]133;P;k=s\a%}'
+    builtin typeset -g _ghostty_markB=$'%{\e]133;B\a%}'
+
+    # Remove our marks from PS1 and PS2. If nothing has changed them since
+    # we added the marks, put back exactly what they were. Otherwise a
+    # theme rebuilt them from the marked prompt (pure does this when the
+    # line was empty and no preexec ran, or from an async update), so
+    # take our marks back out of whatever it built. Leaving them would
+    # mark the prompt twice, and again on every new prompt.
+    #
+    # A theme can copy one prompt into the other (PS2 built from PS1, say),
+    # so every mark is removed from both. A primary-prompt mark left in PS2
+    # would change how the terminal treats a continuation line.
+    _ghostty_unmark_prompt() {
+        [[ -n ${_ghostty_saved_ps1+x} ]] || builtin return 0
+        if [[ $PS1 == $_ghostty_marked_ps1 ]]; then
+            PS1=$_ghostty_saved_ps1
+        else
+            PS1=${${${PS1//$_ghostty_mark1}//$_ghostty_mark2}//$_ghostty_markB}
+        fi
+        if [[ $PS2 == $_ghostty_marked_ps2 ]]; then
+            PS2=$_ghostty_saved_ps2
+        else
+            PS2=${${${PS2//$_ghostty_mark1}//$_ghostty_mark2}//$_ghostty_markB}
+        fi
+    }
+
     # Enable semantic markup with OSC 133.
     _ghostty_precmd() {
         builtin local -i cmd_status=$?
@@ -121,7 +151,6 @@ _ghostty_deferred_init() {
             fi
         fi
 
-        builtin local mark1=$'%{\e]133;A;cl=line\a%}'
         if [[ -o prompt_percent ]]; then
             builtin typeset -g precmd_functions
             if [[ ${precmd_functions[-1]} == _ghostty_precmd ]]; then
@@ -132,20 +161,13 @@ _ghostty_deferred_init() {
                 # asynchronously from a `zle -F` handler might still remove our
                 # marks. Oh well.
 
-                # Restore PS1/PS2 to their pre-mark state if nothing else has
-                # modified them since we last added marks. This avoids exposing
-                # PS1 with our marks to other hooks (which can break themes like
-                # Pure that use pattern matching to strip/rebuild the prompt).
-                # If PS1 was modified (by a theme, async update, etc.), we
-                # keep the modified version, prioritizing the theme's changes.
+                # Start from PS1/PS2 without our marks. If PS1 was modified
+                # (by a theme, async update, etc.), we keep the modified
+                # version, prioritizing the theme's changes.
                 builtin local ps1_changed=0
                 if [[ -n ${_ghostty_saved_ps1+x} ]]; then
-                    if [[ $PS1 == $_ghostty_marked_ps1 ]]; then
-                        PS1=$_ghostty_saved_ps1
-                        PS2=$_ghostty_saved_ps2
-                    elif [[ $PS1 != $_ghostty_saved_ps1 ]]; then
-                        ps1_changed=1
-                    fi
+                    _ghostty_unmark_prompt
+                    [[ $PS1 == $_ghostty_saved_ps1 ]] || ps1_changed=1
                 fi
 
                 # Save the clean PS1/PS2 before we add marks.
@@ -154,33 +176,38 @@ _ghostty_deferred_init() {
 
                 # Add our marks. Since we always start from a clean PS1
                 # (either restored above or freshly set by a theme), we can
-                # unconditionally add mark1 and markB.
-                builtin local mark2=$'%{\e]133;P;k=s\a%}'
-                builtin local markB=$'%{\e]133;B\a%}'
+                # unconditionally add the A and B marks.
+                #
                 # If PS1 ends with a bare '%', it combines with the '{'
-                # in markB to form a '%{' prompt escape, swallowing the
+                # in the B mark to form a '%{' prompt escape, swallowing the
                 # marker and producing a visible '{'. Fix by doubling the
                 # trailing '%' so it becomes a literal '%%'.
                 [[ $PS1 == *[^%]% || $PS1 == % ]] && PS1=$PS1%
-                PS1=${mark1}${PS1}${markB}
+                PS1=${_ghostty_mark1}${PS1}${_ghostty_markB}
 
                 # Handle multiline prompts by marking newline-separated
-                # continuation lines with k=s (mark2).
+                # continuation lines with k=s.
                 #
                 # We skip this when PS1 changed because injecting marks into
                 # newlines can break pattern matching in themes that
                 # strip/rebuild the prompt dynamically (e.g., Pure).
+                #
+                # A newline followed by %{\r%} keeps the mark after both,
+                # since some themes (e.g., Pure) look for that exact sequence
+                # to find where their first line ends.
                 if (( ! ps1_changed )) && [[ $PS1 == *$'\n'* ]]; then
-                    PS1=${PS1//$'\n'/$'\n'${mark2}}
+                    PS1=${PS1//$'\n'/$'\n'${_ghostty_mark2}}
+                    PS1=${PS1//$'\n'${_ghostty_mark2}'%{'$'\r''%}'/$'\n''%{'$'\r''%}'${_ghostty_mark2}}
                 fi
 
                 # PS2 mark is needed when clearing the prompt on resize
                 [[ $PS2 == *[^%]% || $PS2 == % ]] && PS2=$PS2%
-                PS2=${mark2}${PS2}${markB}
+                PS2=${_ghostty_mark2}${PS2}${_ghostty_markB}
 
-                # Save the marked PS1 so we can detect modifications
+                # Save the marked PS1/PS2 so we can detect modifications
                 # by other hooks in the next cycle.
                 _ghostty_marked_ps1=$PS1
+                _ghostty_marked_ps2=$PS2
                 (( _ghostty_state = 2 ))
             else
                 # If our precmd hook is not the last, we cannot rely on prompt
@@ -196,7 +223,7 @@ _ghostty_deferred_init() {
                 # already have a mark, so the following reset-prompt will write
                 # it. If it doesn't, there is nothing we can do.
                 if ! builtin zle; then
-                    builtin print -rnu $_ghostty_fd -- $mark1[3,-3]
+                    builtin print -rnu $_ghostty_fd -- $_ghostty_mark1[3,-3]
                     (( _ghostty_state = 2 ))
                 fi
             fi
@@ -204,7 +231,7 @@ _ghostty_deferred_init() {
             # Without prompt_percent we cannot patch prompt. Just print the
             # mark, except when we are invoked from zle. In the latter case we
             # cannot do anything.
-            builtin print -rnu $_ghostty_fd -- $mark1[3,-3]
+            builtin print -rnu $_ghostty_fd -- $_ghostty_mark1[3,-3]
             (( _ghostty_state = 2 ))
         fi
     }
@@ -212,14 +239,8 @@ _ghostty_deferred_init() {
     _ghostty_preexec() {
         builtin emulate -L zsh -o no_warn_create_global -o no_aliases
 
-        # Restore the original PS1/PS2 if nothing else has modified them
-        # since our precmd added marks. This ensures other preexec hooks
-        # see a clean PS1 without our marks. If PS1 was modified (e.g.,
-        # by an async theme update), we leave it alone.
-        if [[ -n ${_ghostty_saved_ps1+x} && $PS1 == $_ghostty_marked_ps1 ]]; then
-            PS1=$_ghostty_saved_ps1
-            PS2=$_ghostty_saved_ps2
-        fi
+        # Remove our marks so that other preexec hooks see a clean PS1.
+        _ghostty_unmark_prompt
 
         # This will work incorrectly in the presence of a preexec hook that
         # prints. For example, if MichaelAquilina/zsh-you-should-use installs
