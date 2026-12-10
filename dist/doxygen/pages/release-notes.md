@@ -90,7 +90,7 @@ Released December 10, 2026.
   wait for one no longer time out.
 - HTML output now percent-encodes bytes outside printable ASCII in OSC 8
   hyperlink URIs. Previously each byte became its own character reference, so
-  a link to `café` pointed at `cafÃ©`.
+  a link to `über` pointed at `Ã¼ber`.
 
 ### Packaging {#release-notes-1-1-0-packaging}
 
