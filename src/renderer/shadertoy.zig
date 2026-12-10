@@ -32,6 +32,8 @@ pub const Uniforms = extern struct {
     cursor_change_time: f32 align(4),
     time_focus: f32 align(4),
     focus: i32 align(4),
+    time_since_cursor_change: f32 align(4),
+    time_since_focus: f32 align(4),
     palette: [256][4]f32 align(16),
     background_color: [4]f32 align(16),
     foreground_color: [4]f32 align(16),
@@ -40,6 +42,45 @@ pub const Uniforms = extern struct {
     selection_foreground_color: [4]f32 align(16),
     selection_background_color: [4]f32 align(16),
 };
+
+/// The time from `from` to `to` in seconds, negative if `to` is before
+/// `from`, for the custom shader time uniforms.
+///
+/// The uniforms are `f32`, which keeps 24 bits of precision, so a time
+/// measured from the first frame, such as `iTime`, grows coarser the
+/// longer a surface is open: past 18 hours it moves in steps of about
+/// 8 ms, and past 6 days in steps of 62.5 ms. Subtracting two such times
+/// in a shader, as in `iTime - iTimeCursorChange`, is no more precise.
+/// The duration here is computed in `f64` before it is narrowed, so a
+/// short time between two late timestamps, such as the time since a
+/// cursor change, stays precise however long the surface has been open.
+pub fn seconds(from: std.Io.Timestamp, to: std.Io.Timestamp) f32 {
+    const ns: f64 = @floatFromInt(from.durationTo(to).nanoseconds);
+    return @floatCast(ns / std.time.ns_per_s);
+}
+
+test "seconds stays precise between late timestamps" {
+    const testing = std.testing;
+    const start: std.Io.Timestamp = .fromNanoseconds(1_000_000_000);
+
+    // A week after the first frame, a cursor change and a frame 1 ms
+    // after it.
+    const week: std.Io.Duration = .fromSeconds(7 * 24 * 60 * 60);
+    const change = start.addDuration(week);
+    const frame = change.addDuration(.fromMilliseconds(1));
+    try testing.expectApproxEqAbs(0.001, seconds(change, frame), 0.00001);
+
+    // The same difference taken from two times measured from the first
+    // frame is lost entirely, which is why the time since an event is
+    // computed here rather than in the shader.
+    try testing.expectEqual(
+        @as(f32, 0),
+        seconds(start, frame) - seconds(start, change),
+    );
+
+    // A time before `from` is negative.
+    try testing.expectApproxEqAbs(-0.001, seconds(frame, change), 0.00001);
+}
 
 /// The target to load shaders for.
 pub const Target = enum { glsl, msl };
@@ -354,7 +395,7 @@ fn testGlslZ(alloc: Allocator, src: []const u8) ![:0]const u8 {
     return try buf.toOwnedSliceSentinel(0);
 }
 
-test "custom shader selection uniform layout matches compiled GLSL" {
+test "custom shader uniform layout matches compiled GLSL" {
     const testing = std.testing;
     const c = spvcross.c;
     const src = try testGlslZ(testing.allocator,
@@ -401,6 +442,10 @@ test "custom shader selection uniform layout matches compiled GLSL" {
     const typ = c.spvc_compiler_get_type_handle(compiler, id);
 
     inline for (.{
+        .{ "focus", "iFocus" },
+        .{ "time_since_cursor_change", "iTimeSinceCursorChange" },
+        .{ "time_since_focus", "iTimeSinceFocus" },
+        .{ "palette", "iPalette" },
         .{ "selection_foreground_color", "iSelectionForegroundColor" },
         .{ "selection_background_color", "iSelectionBackgroundColor" },
     }) |field| {
