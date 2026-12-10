@@ -15,6 +15,7 @@ struct PillHost: View {
                 Pill(content: entry.content, collapsed: entry.id != center.primary?.id)
             }
         }
+        .environmentObject(center)
     }
 }
 
@@ -56,7 +57,7 @@ struct Pill: View {
     private var expanded: some View {
         HStack(spacing: 6) {
             if let icon = content.icon {
-                icon.frame(width: 14, height: 14)
+                icon
             }
 
             Text(content.text)
@@ -82,7 +83,7 @@ struct Pill: View {
                 icon
             }
         }
-        .frame(width: 14, height: 14)
+        .frame(height: 14)
         .padding(4)
         .background(
             Capsule()
