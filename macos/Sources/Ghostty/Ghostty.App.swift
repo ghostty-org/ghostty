@@ -1293,6 +1293,12 @@ extension Ghostty {
                     guard let surface = target.target.surface else { return false }
                     guard let surfaceView = self.surfaceView(from: surface) else { return false }
 
+                    // The quick terminal has no tabs. Treat its contents as one tab
+                    // and move them, leaving a fresh terminal behind.
+                    if let controller = surfaceView.window?.windowController as? QuickTerminalController {
+                        return controller.moveSurfaceTreeToNewWindow()
+                    }
+
                     // See gotoTab for notes on this check. A lone tab is already
                     // a window of its own, so there is nothing to move.
                     guard (surfaceView.window?.tabGroup?.windows.count ?? 0) > 1 else { return false }

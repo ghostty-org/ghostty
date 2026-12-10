@@ -323,6 +323,63 @@ class QuickTerminalController: BaseTerminalController {
 
     // MARK: Methods
 
+    /// Move everything in the quick terminal into a new window and put a fresh
+    /// terminal in its place, so long-running work can keep going elsewhere.
+    ///
+    /// Returns false if there was nothing to move. A hidden quick terminal is
+    /// left alone because swapping its tree would animate it back in.
+    func moveSurfaceTreeToNewWindow() -> Bool {
+        guard visible, !surfaceTree.isEmpty, let ghostty_app = ghostty.app else { return false }
+
+        // Focus is going to the new window, so hiding the quick terminal
+        // must not hand it back to the app that was active before.
+        previousApp = nil
+
+        let movedTree = surfaceTree
+        let movedFocus = focusedSurface
+        let view = newQuickTerminalSurface(ghostty_app)
+
+        // Treat our undo below as a full group.
+        undoManager?.beginUndoGrouping()
+        undoManager?.setActionName("Move to New Window")
+        defer {
+            undoManager?.endUndoGrouping()
+        }
+
+        // Moving focus here would resign the moved surface after it is already
+        // first responder in its new window, so only record the new focus.
+        replaceSurfaceTree(SplitTree(view: view), moveFocusFrom: movedFocus)
+        focusedSurface = view
+
+        _ = TerminalController.newWindow(
+            ghostty,
+            tree: movedTree,
+            // The quick terminal's shape makes no sense for a regular window.
+            matchTreeSize: false,
+            confirmUndo: false,
+            inheritBackgroundOpacity: isBackgroundOpaque)
+
+        DispatchQueue.main.async {
+            // The quick terminal can be shown over another app, and the new
+            // window would otherwise open behind that app.
+            NSApp.activate(ignoringOtherApps: true)
+
+            // A new window only picks a focused surface on its own when it has a
+            // single split, so keep focus on whatever the user was typing in.
+            if let movedFocus {
+                Ghostty.moveFocus(to: movedFocus)
+            }
+        }
+
+        return true
+    }
+
+    private func newQuickTerminalSurface(_ app: ghostty_app_t) -> Ghostty.SurfaceView {
+        var config = Ghostty.SurfaceConfiguration()
+        config.environmentVariables["GHOSTTY_QUICK_TERMINAL"] = "1"
+        return Ghostty.SurfaceView(app, baseConfig: config)
+    }
+
     func toggle() {
         if visible {
             animateOut()
@@ -375,10 +432,7 @@ class QuickTerminalController: BaseTerminalController {
                     }
                 }
             } else {
-                var config = Ghostty.SurfaceConfiguration()
-                config.environmentVariables["GHOSTTY_QUICK_TERMINAL"] = "1"
-
-                let view = Ghostty.SurfaceView(ghostty_app, baseConfig: config)
+                let view = newQuickTerminalSurface(ghostty_app)
                 surfaceTree = SplitTree(view: view)
                 focusedSurface = view
             }
