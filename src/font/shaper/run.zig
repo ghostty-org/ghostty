@@ -155,39 +155,6 @@ pub const RunIterator = struct {
                 if (!c1.eql(c2)) break;
             }
 
-            // Text runs break when font styles change so we need to get
-            // the proper style.
-            const font_style: font.Style = style: {
-                if (style.flags.bold) {
-                    if (style.flags.italic) break :style .bold_italic;
-                    break :style .bold;
-                }
-
-                if (style.flags.italic) break :style .italic;
-                break :style .regular;
-            };
-
-            // Determine the presentation format for this glyph.
-            const presentation: ?font.Presentation = if (cell.hasGrapheme()) p: {
-                // We only check the FIRST codepoint because I believe the
-                // presentation format must be directly adjacent to the codepoint.
-                const cps = graphemes[j];
-                assert(cps.len > 0);
-                if (cps[0] == 0xFE0E) break :p .text;
-                if (cps[0] == 0xFE0F) break :p .emoji;
-
-                // A skin tone modifier implies emoji presentation for its
-                // base (UTS #51, section 2.4).
-                if (cps[0] >= 0x1F3FB and cps[0] <= 0x1F3FF) break :p .emoji;
-                break :p null;
-            } else emoji: {
-                // If we're not a grapheme, our individual char could be
-                // an emoji so we want to check if we expect emoji presentation.
-                // The font grid indexForCodepoint we use below will do this
-                // automatically.
-                break :emoji null;
-            };
-
             // If our cursor is on this line then we break the run around the
             // cursor. This means that any row with a cursor has at least
             // three breaks: before, exactly the cursor, and after.
@@ -221,45 +188,13 @@ pub const RunIterator = struct {
                 }
             }
 
-            // We need to find a font that supports this character. If
-            // there are additional zero-width codepoints (to form a single
-            // grapheme, i.e. combining characters), we need to find a font
-            // that supports all of them.
-            const font_info: struct {
-                idx: font.Collection.Index,
-                fallback: ?u32 = null,
-            } = font_info: {
-                // If we find a font that supports this entire grapheme
-                // then we use that.
-                if (try self.indexForCell(
-                    alloc,
-                    cell,
-                    graphemes[j],
-                    font_style,
-                    presentation,
-                )) |idx| break :font_info .{ .idx = idx };
-
-                // Otherwise we need a fallback character. Prefer the
-                // official replacement character.
-                if (try self.opts.grid.getIndex(
-                    alloc,
-                    0xFFFD, // replacement char
-                    font_style,
-                    presentation,
-                )) |idx| break :font_info .{ .idx = idx, .fallback = 0xFFFD };
-
-                // Fallback to space
-                if (try self.opts.grid.getIndex(
-                    alloc,
-                    ' ',
-                    font_style,
-                    presentation,
-                )) |idx| break :font_info .{ .idx = idx, .fallback = ' ' };
-
-                // We can't render at all. This is a bug, we should always
-                // have a font that can render a space.
-                unreachable;
-            };
+            const font_info = try cellFont(
+                self.opts.grid,
+                alloc,
+                cell,
+                graphemes[j],
+                style,
+            );
 
             //log.warn("char={x} info={}", .{ cell.char, font_info });
             if (j == self.i) current_font = font_info.idx;
@@ -321,97 +256,178 @@ pub const RunIterator = struct {
         autoHash(hasher, cluster);
         try self.hooks.addCodepoint(cp, cluster);
     }
+};
 
-    /// Find a font index that supports the grapheme for the given cell,
-    /// or null if no such font exists.
-    ///
-    /// This is used to find a font that supports the entire grapheme.
-    /// We look for fonts that support each individual codepoint and then
-    /// find the common font amongst all candidates.
-    ///
-    /// Emoji presentation implied by a skin tone modifier is only a
-    /// preference: if no font supports it, we search again without one.
-    fn indexForCell(
-        self: *RunIterator,
-        alloc: Allocator,
-        cell: *const terminal.Cell,
-        graphemes: []const u21,
-        style: font.Style,
-        presentation: ?font.Presentation,
-    ) !?font.Collection.Index {
-        if (cell.isEmpty() or
-            cell.codepoint() == 0 or
-            cell.codepoint() == terminal.kitty.graphics.unicode.placeholder)
-        {
-            return try self.opts.grid.getIndex(
-                alloc,
-                ' ',
-                style,
-                presentation,
-            );
+/// The font chosen for a cell, and the codepoint drawn in place of the
+/// cell's own codepoints, if any.
+pub const CellFont = struct {
+    idx: font.Collection.Index,
+
+    /// If set, this codepoint is drawn instead of the cell's grapheme:
+    /// the replacement character or a space when no font supports the
+    /// grapheme.
+    fallback: ?u32 = null,
+};
+
+/// Find the font for one cell, given the style of the run it is in. If
+/// there are additional zero-width codepoints (to form a single grapheme,
+/// i.e. combining characters), the font must support all of them.
+pub fn cellFont(
+    grid: *font.SharedGrid,
+    alloc: Allocator,
+    cell: *const terminal.page.Cell,
+    graphemes: []const u21,
+    style: terminal.Style,
+) !CellFont {
+    const font_style: font.Style = style: {
+        if (style.flags.bold) {
+            if (style.flags.italic) break :style .bold_italic;
+            break :style .bold;
         }
 
-        // Get the font index for the primary codepoint.
-        const primary_cp: u32 = cell.codepoint();
-        const primary = try self.opts.grid.getIndex(
+        if (style.flags.italic) break :style .italic;
+        break :style .regular;
+    };
+
+    // Determine the presentation format for this glyph. If we're not a
+    // grapheme, our individual char could be an emoji, which the font
+    // grid's getIndex checks for automatically.
+    const presentation: ?font.Presentation = if (cell.hasGrapheme()) p: {
+        // We only check the FIRST codepoint because I believe the
+        // presentation format must be directly adjacent to the codepoint.
+        assert(graphemes.len > 0);
+        if (graphemes[0] == 0xFE0E) break :p .text;
+        if (graphemes[0] == 0xFE0F) break :p .emoji;
+
+        // A skin tone modifier implies emoji presentation for its
+        // base (UTS #51, section 2.4).
+        if (graphemes[0] >= 0x1F3FB and graphemes[0] <= 0x1F3FF) break :p .emoji;
+        break :p null;
+    } else null;
+
+    // If we find a font that supports this entire grapheme then we use that.
+    const grapheme_idx = try indexForCell(
+        grid,
+        alloc,
+        cell,
+        graphemes,
+        font_style,
+        presentation,
+    );
+
+    if (grapheme_idx) |idx| return .{ .idx = idx };
+
+    // Otherwise we need a fallback character. Prefer the
+    // official replacement character.
+    if (try grid.getIndex(
+        alloc,
+        0xFFFD, // replacement char
+        font_style,
+        presentation,
+    )) |idx| return .{ .idx = idx, .fallback = 0xFFFD };
+
+    // Fallback to space
+    if (try grid.getIndex(
+        alloc,
+        ' ',
+        font_style,
+        presentation,
+    )) |idx| return .{ .idx = idx, .fallback = ' ' };
+
+    // We can't render at all. This is a bug, we should always
+    // have a font that can render a space.
+    unreachable;
+}
+
+/// Find a font index that supports the grapheme for the given cell,
+/// or null if no such font exists.
+///
+/// This is used to find a font that supports the entire grapheme.
+/// We look for fonts that support each individual codepoint and then
+/// find the common font amongst all candidates.
+///
+/// Emoji presentation implied by a skin tone modifier is only a
+/// preference: if no font supports it, we search again without one.
+fn indexForCell(
+    grid: *font.SharedGrid,
+    alloc: Allocator,
+    cell: *const terminal.Cell,
+    graphemes: []const u21,
+    style: font.Style,
+    presentation: ?font.Presentation,
+) !?font.Collection.Index {
+    if (cell.isEmpty() or
+        cell.codepoint() == 0 or
+        cell.codepoint() == terminal.kitty.graphics.unicode.placeholder)
+    {
+        return try grid.getIndex(
+            alloc,
+            ' ',
+            style,
+            presentation,
+        );
+    }
+
+    // Get the font index for the primary codepoint.
+    const primary_cp: u32 = cell.codepoint();
+    const primary = try grid.getIndex(
+        alloc,
+        primary_cp,
+        style,
+        presentation,
+    ) orelse return null;
+
+    // Easy, and common: we aren't a multi-codepoint grapheme, so
+    // we just return whatever index for the cell codepoint.
+    if (!cell.hasGrapheme()) return primary;
+
+    // Try the primary font followed by the font selected for each
+    // additional codepoint until one supports the entire grapheme.
+    var search_presentation = presentation;
+    var search_primary = primary;
+    search: while (true) {
+        candidate: for (0..graphemes.len + 1) |i| {
+            const idx = if (i == 0) search_primary else idx: {
+                const cp = graphemes[i - 1];
+
+                // Ignore Emoji ZWJs
+                if (cp == 0xFE0E or cp == 0xFE0F or cp == 0x200D) continue :candidate;
+
+                // We explicitly do not require the additional grapheme components
+                // to support the base presentation, since it is common for emoji
+                // fonts to support the base emoji with emoji presentation but not
+                // certain ZWJ-combined characters like the male and female signs.
+                break :idx try grid.getIndex(
+                    alloc,
+                    cp,
+                    style,
+                    null,
+                ) orelse return null;
+            };
+
+            if (!grid.hasCodepoint(idx, primary_cp, search_presentation)) continue;
+            for (graphemes) |cp| {
+                // Ignore Emoji ZWJs
+                if (cp == 0xFE0E or cp == 0xFE0F or cp == 0x200D) continue;
+                if (!grid.hasCodepoint(idx, cp, null)) continue :candidate;
+            }
+            return idx;
+        }
+
+        // Retry a modifier's implied emoji presentation with no
+        // preference. This is a loop, not a second call, so that
+        // indexForCell stays inlined into cellFont.
+        if (search_presentation != .emoji or graphemes[0] == 0xFE0F) return null;
+        search_presentation = null;
+        search_primary = try grid.getIndex(
             alloc,
             primary_cp,
             style,
-            presentation,
+            null,
         ) orelse return null;
-
-        // Easy, and common: we aren't a multi-codepoint grapheme, so
-        // we just return whatever index for the cell codepoint.
-        if (!cell.hasGrapheme()) return primary;
-
-        // Try the primary font followed by the font selected for each
-        // additional codepoint until one supports the entire grapheme.
-        var search_presentation = presentation;
-        var search_primary = primary;
-        search: while (true) {
-            candidate: for (0..graphemes.len + 1) |i| {
-                const idx = if (i == 0) search_primary else idx: {
-                    const cp = graphemes[i - 1];
-
-                    // Ignore Emoji ZWJs
-                    if (cp == 0xFE0E or cp == 0xFE0F or cp == 0x200D) continue :candidate;
-
-                    // We explicitly do not require the additional grapheme components
-                    // to support the base presentation, since it is common for emoji
-                    // fonts to support the base emoji with emoji presentation but not
-                    // certain ZWJ-combined characters like the male and female signs.
-                    break :idx try self.opts.grid.getIndex(
-                        alloc,
-                        cp,
-                        style,
-                        null,
-                    ) orelse return null;
-                };
-
-                if (!self.opts.grid.hasCodepoint(idx, primary_cp, search_presentation)) continue;
-                for (graphemes) |cp| {
-                    // Ignore Emoji ZWJs
-                    if (cp == 0xFE0E or cp == 0xFE0F or cp == 0x200D) continue;
-                    if (!self.opts.grid.hasCodepoint(idx, cp, null)) continue :candidate;
-                }
-                return idx;
-            }
-
-            // Retry a modifier's implied emoji presentation with no
-            // preference. This is a loop, not a second call, so that
-            // indexForCell stays inlined into next.
-            if (search_presentation != .emoji or graphemes[0] == 0xFE0F) return null;
-            search_presentation = null;
-            search_primary = try self.opts.grid.getIndex(
-                alloc,
-                primary_cp,
-                style,
-                null,
-            ) orelse return null;
-            continue :search;
-        }
+        continue :search;
     }
-};
+}
 
 /// Returns a style that when compared must be identical for a run to
 /// continue.
