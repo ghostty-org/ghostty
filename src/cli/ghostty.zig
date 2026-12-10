@@ -219,6 +219,10 @@ pub const Action = enum {
     }
 };
 
+test {
+    _ = list_keybinds;
+}
+
 test "parse action none" {
     const testing = std.testing;
     const alloc = testing.allocator;
