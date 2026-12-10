@@ -2718,18 +2718,23 @@ const ReflowCursor = struct {
         return .success;
     }
 
-    /// Create a new page in the provided list with the provided
-    /// capacity then clone the row currently being worked on to
-    /// it and delete it from the old page. Places cursor in the
+    /// Create a new page in the provided list with at least the
+    /// provided capacity then clone the row currently being worked
+    /// on to it and delete it from the old page. Places cursor in the
     /// same position it was in in the old row in the new one.
     ///
     /// Asserts that the cursor is on the final row of the page.
     ///
-    /// Expects that the provided capacity is sufficient to copy
-    /// the row.
+    /// The caller doesn't need to size `cap` for the row. The new
+    /// page starts with the larger of `cap` and the old page's
+    /// capacity for styles, graphemes, hyperlinks and strings, and
+    /// grows from there until the row fits.
     ///
     /// If this is the only row in the page, the page is removed
     /// from the list after cloning the row.
+    ///
+    /// This fails only if the new page can't be allocated. The row
+    /// and the cursor stay where they were in that case.
     fn moveLastRowToNewPage(
         self: *ReflowCursor,
         list: *PageList,
@@ -2753,7 +2758,7 @@ const ReflowCursor = struct {
         // past it: a wrapped line joined from several source pages can
         // need more than any one of them. Give the new page at least
         // the old page's managed memory so the row fits.
-        const new_cap: Capacity = new_cap: {
+        var new_cap: Capacity = new_cap: {
             var c = cap;
             inline for (.{
                 "styles",
@@ -2770,29 +2775,73 @@ const ReflowCursor = struct {
             break :new_cap c;
         };
 
-        try self.cursorNewPage(list, new_cap);
-        assert(self.node != old_node);
-        assert(self.y == 0);
+        // Clone the row into a page that isn't in the list yet. If the
+        // clone fails, we throw the page away and nothing else has
+        // changed, so there is nothing to undo.
+        const new_node = while (true) {
+            const new_node = try list.createPage(.{ .cap = new_cap });
+            const new_page: *Page = new_node.page();
+            new_page.size.rows = 1;
+            new_page.cloneRowFrom(
+                old_page,
+                new_page.getRow(0),
+                old_row,
+            ) catch |err| {
+                list.destroyNode(new_node);
+
+                // The old page's capacity is not always enough, even
+                // though the row fit there. Graphemes and hyperlink
+                // strings live in bitmap allocators, which hand out
+                // chunks from 64-chunk bitmap words, and an allocation
+                // can't span two words. How well a row packs depends
+                // on what was allocated before it.
+                //
+                // For example, a word with 12 chunks used by the row
+                // above takes four 13-chunk cells exactly. An empty
+                // word takes the same four cells and has 12 chunks
+                // left that a fifth can't use.
+                //
+                // Grow the dimension that ran out and try again.
+                grow: {
+                    const dim = IncreaseCapacity.forCloneError(
+                        err,
+                    ) orelse break :grow;
+                    new_cap = grownCapacity(
+                        old_page,
+                        new_cap,
+                        dim,
+                    ) catch break :grow;
+                    continue;
+                }
+
+                // We only get here for two errors that shouldn't
+                // happen. A set that needs a rehash, which an empty
+                // page never does. Or a dimension that can't grow,
+                // which means this one row needs more than a whole
+                // page. We can't safely recover from either.
+                log.err(
+                    "error cloning single row for moveLastRowToNewPage err={}",
+                    .{err},
+                );
+                @panic("unexpected copy row failure");
+            };
+
+            break new_node;
+        };
 
         // We have no cleanup for our old state from here on out. No failures!
         errdefer comptime unreachable;
 
-        // Restore the x position of the cursor.
-        self.cursorAbsolute(old_x, 0);
-
-        // Copy our old data. This should NOT fail because we have the
-        // capacity of the old page which already fits the data we requested.
-        self.page.cloneRowFrom(
-            old_page,
-            self.page_row,
-            old_row,
-        ) catch |err| {
-            log.err(
-                "error cloning single row for moveLastRowToNewPage err={}",
-                .{err},
-            );
-            @panic("unexpected copy row failure");
-        };
+        // Add the new page to the list and move the cursor to the same
+        // x position in it. Reinitializing the cursor on the new page
+        // clears `new_rows`, so we carry it across.
+        {
+            const new_rows = self.new_rows;
+            list.pages.insertAfter(old_node, new_node);
+            self.* = .init(new_node);
+            self.new_rows = new_rows;
+            self.cursorAbsolute(old_x, 0);
+        }
 
         // Move any tracked pins from that last row into this new node.
         {
@@ -21004,6 +21053,160 @@ test "PageList resize reflow grapheme cell whose hyperlink is out of space" {
     const page = tracked.node.page();
     try testing.expectEqual(@as(u21, 'a'), rac.cell.codepoint());
     try testing.expectEqualSlices(u21, &.{0x0301}, page.lookupGrapheme(rac.cell).?);
+}
+
+test "PageList resize reflow moves a row that packs worse on its own" {
+    // When a cell is out of space, reflow moves the row it is writing
+    // to a new page with the same grapheme memory as the old page. The
+    // row fit in the old page behind the row above it. A grapheme
+    // allocation can't span two bitmap words, so the same cells can
+    // pack worse in an empty page and no longer fit. The new page has
+    // to grow for the move to work.
+    //
+    // The setup has three parts: fill the hyperlink set so that one
+    // more link is out of space, size the grapheme memory, then write
+    // a row that only fits behind the row above it.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 24, .rows = 10, .max_size = 0 });
+    defer s.deinit();
+
+    // Fill the first page's rows and start a second page with two rows.
+    {
+        const page = s.pages.first.?.page();
+        page.pauseIntegrityChecks(true);
+        for (page.size.rows..page.capacity.rows) |_| _ = try s.grow();
+        page.pauseIntegrityChecks(false);
+        try s.growRows(2);
+        try testing.expectEqual(@as(usize, 2), s.totalPages());
+        try testing.expectEqual(@as(usize, 2), s.pages.last.?.rows());
+    }
+
+    // Give cells at the end of the first page their own hyperlinks
+    // until the hyperlink set can't grow any further. Reflow writes
+    // these rows to a page with the same hyperlink capacity, so that
+    // page can hold these links and not one more.
+    var node = s.pages.first.?;
+    var n: u32 = 0;
+    fill: while (true) {
+        const page = node.page();
+        const y = page.size.rows - 1 - n / 20;
+        try testing.expect(y > 0);
+        const id = page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        }) catch |err| switch (err) {
+            error.StringsOutOfMemory => {
+                node = try s.increaseCapacity(node, .string_bytes);
+                continue;
+            },
+            error.SetOutOfMemory => {
+                node = s.increaseCapacity(node, .hyperlink_bytes) catch |err2| switch (err2) {
+                    error.OutOfSpace => break :fill,
+                    else => return err2,
+                };
+                continue;
+            },
+            error.SetNeedsRehash => return err,
+        };
+        const rac = page.getRowAndCell(n % 20, y);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'A' } },
+        };
+        page.setHyperlink(rac.row, rac.cell, id) catch {
+            page.hyperlink_set.release(page.memory, id);
+            rac.cell.* = .{};
+            node = try s.increaseCapacity(node, .hyperlink_cells);
+            continue;
+        };
+        n += 1;
+    }
+
+    // Room for 256 grapheme chunks in both pages: four 64-chunk bitmap
+    // words. The page reflow writes to gets the same amount.
+    for ([_]*List.Node{ s.pages.first.?, s.pages.last.? }) |start| {
+        var grown = start;
+        while (grown.capacity().grapheme_bytes < 4096) {
+            grown = try s.increaseCapacity(grown, .grapheme_bytes);
+        }
+        try testing.expectEqual(4096, grown.capacity().grapheme_bytes);
+    }
+
+    // Chunks per cell in the second row, set left to right. Each cell
+    // goes in the first word with room for it.
+    //
+    // The first row has one cell of 12 chunks. Behind it, the second
+    // row fills the four words to 64, 62, 61 and 58 chunks. Without
+    // it, the first 16 cells fill every word to 55 chunks, and the
+    // last cell needs 13 where each word has 9 free.
+    const cps: [64]u21 = @splat(0x301);
+    const lens = [_]usize{ 16, 13, 13, 13, 13, 13, 13, 16, 16, 16, 13, 10, 16, 10, 13, 16, 13 };
+    const tracked = tracked: {
+        const page = s.pages.last.?.page();
+        {
+            const rac = page.getRowAndCell(0, 0);
+            rac.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'a' } },
+            };
+            try page.setGraphemes(rac.row, rac.cell, cps[0 .. 12 * 4]);
+        }
+        for (lens, 0..) |len, x| {
+            const rac = page.getRowAndCell(x, 1);
+            rac.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'a' } },
+            };
+            try page.setGraphemes(rac.row, rac.cell, cps[0 .. len * 4]);
+        }
+        try testing.expectEqual(4096, page.capacity.grapheme_bytes);
+
+        // The row ends with a cell that has a new link. Reflow has no
+        // room for this link, which is what makes it move the row.
+        const rac = page.getRowAndCell(lens.len, 1);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'b' } },
+        };
+        const id = try page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        });
+        try page.setHyperlink(rac.row, rac.cell, id);
+        break :tracked try s.trackPin(.{
+            .node = s.pages.last.?,
+            .x = @intCast(lens.len),
+            .y = 1,
+        });
+    };
+    defer s.untrackPin(tracked);
+
+    // A page with fewer columns has room for more rows, so the rows
+    // of both pages reflow into one page. No row is wide enough to
+    // wrap.
+    try s.resize(.{ .cols = 20, .reflow = true });
+
+    // The row is the first row of a new page, and that page had to
+    // grow its grapheme memory to hold it.
+    try testing.expect(tracked.node != s.pages.first.?);
+    try testing.expectEqual(@as(usize, 0), tracked.y);
+    try testing.expect(tracked.node.capacity().grapheme_bytes > 4096);
+
+    // The row kept its graphemes and the last cell its link.
+    const page = tracked.node.page();
+    const rac = tracked.rowAndCell();
+    try testing.expectEqual(@as(u21, 'b'), rac.cell.codepoint());
+    try testing.expect(rac.cell.hyperlink);
+    for (lens, 0..) |len, x| {
+        const cell = &page.getCells(rac.row)[x];
+        try testing.expectEqualSlices(
+            u21,
+            cps[0 .. len * 4],
+            page.lookupGrapheme(cell).?,
+        );
+    }
 }
 
 test "PageList resize grow cols with unwrap fixes viewport pin" {
