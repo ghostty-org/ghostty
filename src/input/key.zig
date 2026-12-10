@@ -47,6 +47,34 @@ pub const KeyEvent = struct {
     /// shift+a is "A" in UTF-8 but unshifted would provide 'a'.
     unshifted_codepoint: u21 = 0,
 
+    /// Win32 key event metadata. This is used by win32 input encoding
+    /// for Layout-dependent fields. This is optional, if it isn't specified
+    /// the win32 encoder still works, but may get some fields wrong for
+    /// some keyboard layouts.
+    win32: Win32 = .{},
+
+    /// This is GhosttyKeyEventWin32 in the C API, so its layout must never
+    /// change.
+    pub const Win32 = extern struct {
+        /// The virtual key code, the wParam of WM_KEYDOWN. Zero if unknown.
+        virtual_key: u16 = 0,
+
+        /// The scan code, bits 16 to 23 of the lParam of WM_KEYDOWN, without
+        /// the 0xE0 prefix of an extended key. Zero if unknown.
+        scan_code: u16 = 0,
+
+        /// Whether the key is an extended key, bit 24 of the lParam of
+        /// WM_KEYDOWN. Only read when `scan_code` is set.
+        extended: bool = false,
+
+        /// Whether `unicode_char` is known.
+        has_unicode_char: bool = false,
+
+        /// The character the key typed, from WM_CHAR, as one UTF-16 code
+        /// unit. Zero if the key typed no character.
+        unicode_char: u16 = 0,
+    };
+
     /// Returns the effective modifiers for this event. The effective
     /// modifiers are the mods that should be considered for keybindings.
     pub fn effectiveMods(self: KeyEvent) Mods {

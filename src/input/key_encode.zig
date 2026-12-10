@@ -3325,6 +3325,111 @@ test "win32: punctuation on other layouts" {
     }
 }
 
+test "win32: Windows key data" {
+    // Keys that carry the values Windows reported for them, which the
+    // record uses unchanged. The layout records come from Windows 11's
+    // layout tables, read with MapVirtualKeyEx and ToUnicodeEx. The
+    // Japanese ones are for the 106/109-key keyboard and come from
+    // kbd106.dll's tables. The keypad and Break records at the end repeat
+    // ones from the tests above.
+    const ctrl: key.Mods = .{ .ctrl = true };
+    const ctrl_shift: key.Mods = .{ .ctrl = true, .shift = true };
+    const cases = [_]struct { key.KeyEvent, []const u8 }{
+        // German "ü", where US has "[". Without the key data its code is
+        // VK_OEM_4 (219).
+        .{ .{ .key = .bracket_left, .utf8 = "ü", .unshifted_codepoint = 'ü', .win32 = .{ .virtual_key = 0xBA, .scan_code = 0x1A, .has_unicode_char = true, .unicode_char = 'ü' } }, "\x1b[186;26;252;1;0;1_" },
+        .{ .{ .key = .bracket_left, .mods = ctrl, .unshifted_codepoint = 'ü', .win32 = .{ .virtual_key = 0xBA, .scan_code = 0x1A, .has_unicode_char = true, .unicode_char = 0x1B } }, "\x1b[186;26;27;1;8;1_" },
+        // German "#", where US has "\". Without the key data its code is
+        // VK_OEM_5 (220).
+        .{ .{ .key = .backslash, .utf8 = "#", .unshifted_codepoint = '#', .win32 = .{ .virtual_key = 0xBF, .scan_code = 0x2B, .has_unicode_char = true, .unicode_char = '#' } }, "\x1b[191;43;35;1;0;1_" },
+        .{ .{ .key = .backslash, .mods = ctrl, .unshifted_codepoint = '#', .win32 = .{ .virtual_key = 0xBF, .scan_code = 0x2B, .has_unicode_char = true, .unicode_char = 0x1C } }, "\x1b[191;43;28;1;8;1_" },
+        // German Ctrl with "<" gives nothing. Without the key data it is
+        // 0x1C.
+        .{ .{ .key = .intl_backslash, .mods = ctrl, .unshifted_codepoint = '<', .win32 = .{ .virtual_key = 0xE2, .scan_code = 0x56, .has_unicode_char = true } }, "\x1b[226;86;0;1;8;1_" },
+        // Spanish "'", where US has "-". Without the key data its code is
+        // VK_OEM_MINUS (189).
+        .{ .{ .key = .minus, .utf8 = "'", .unshifted_codepoint = '\'', .win32 = .{ .virtual_key = 0xDB, .scan_code = 0x0C, .has_unicode_char = true, .unicode_char = '\'' } }, "\x1b[219;12;39;1;0;1_" },
+        .{ .{ .key = .minus, .mods = ctrl_shift, .unshifted_codepoint = '\'', .win32 = .{ .virtual_key = 0xDB, .scan_code = 0x0C, .has_unicode_char = true } }, "\x1b[219;12;0;1;24;1_" },
+        // Swedish Ctrl with "-" gives 0x1F and Ctrl+Shift gives nothing,
+        // the reverse of US. Without the key data both follow US.
+        .{ .{ .key = .slash, .mods = ctrl, .unshifted_codepoint = '-', .win32 = .{ .virtual_key = 0xBD, .scan_code = 0x35, .has_unicode_char = true, .unicode_char = 0x1F } }, "\x1b[189;53;31;1;8;1_" },
+        .{ .{ .key = .slash, .mods = ctrl_shift, .unshifted_codepoint = '-', .win32 = .{ .virtual_key = 0xBD, .scan_code = 0x35, .has_unicode_char = true } }, "\x1b[189;53;0;1;24;1_" },
+        // Japanese "@", where US has "[". Its code is VK_OEM_3 and Ctrl
+        // with it gives nothing. Without the key data they are VK_OEM_4
+        // (219) and ESC.
+        .{ .{ .key = .bracket_left, .utf8 = "@", .unshifted_codepoint = '@', .win32 = .{ .virtual_key = 0xC0, .scan_code = 0x1A, .has_unicode_char = true, .unicode_char = '@' } }, "\x1b[192;26;64;1;0;1_" },
+        .{ .{ .key = .bracket_left, .mods = ctrl, .unshifted_codepoint = '@', .win32 = .{ .virtual_key = 0xC0, .scan_code = 0x1A, .has_unicode_char = true } }, "\x1b[192;26;0;1;8;1_" },
+        // Japanese "[", where US has "]". Ctrl with it gives ESC. Without
+        // the key data it gives 0x1D.
+        .{ .{ .key = .bracket_right, .mods = ctrl, .unshifted_codepoint = '[', .win32 = .{ .virtual_key = 0xDB, .scan_code = 0x1B, .has_unicode_char = true, .unicode_char = 0x1B } }, "\x1b[219;27;27;1;8;1_" },
+        // Japanese ":", where US has "'", and the Ro key, which has no US
+        // counterpart.
+        .{ .{ .key = .quote, .utf8 = ":", .unshifted_codepoint = ':', .win32 = .{ .virtual_key = 0xBA, .scan_code = 0x28, .has_unicode_char = true, .unicode_char = ':' } }, "\x1b[186;40;58;1;0;1_" },
+        .{ .{ .key = .intl_ro, .utf8 = "\\", .unshifted_codepoint = '\\', .win32 = .{ .virtual_key = 0xE2, .scan_code = 0x73, .has_unicode_char = true, .unicode_char = '\\' } }, "\x1b[226;115;92;1;0;1_" },
+
+        // Only a virtual key code. The encoder works out the scan code and
+        // the character, and uses the given code for Ctrl's character.
+        // Without it, the German Z key with no unshifted codepoint would
+        // be VK_Y with 0x19.
+        .{ .{ .key = .bracket_left, .utf8 = "ü", .unshifted_codepoint = 'ü', .win32 = .{ .virtual_key = 0xBA } }, "\x1b[186;26;252;1;0;1_" },
+        .{ .{ .key = .key_y, .mods = ctrl, .win32 = .{ .virtual_key = 0x5A } }, "\x1b[90;21;26;1;8;1_" },
+        // Only a scan code. A French keyboard's A key, named from its
+        // virtual key code, is where US has Q.
+        .{ .{ .key = .key_a, .utf8 = "a", .unshifted_codepoint = 'a', .win32 = .{ .scan_code = 0x10 } }, "\x1b[65;16;97;1;0;1_" },
+        // Only a character, the Swedish Ctrl with "-".
+        .{ .{ .key = .slash, .mods = ctrl, .unshifted_codepoint = '-', .win32 = .{ .has_unicode_char = true, .unicode_char = 0x1F } }, "\x1b[189;53;31;1;8;1_" },
+        // The extended flag without a scan code is ignored.
+        .{ .{ .key = .key_a, .utf8 = "a", .unshifted_codepoint = 'a', .win32 = .{ .extended = true } }, "\x1b[65;30;97;1;0;1_" },
+        // A code above 0xFF can't be from Windows, so the encoder works
+        // it out.
+        .{ .{ .key = .key_a, .utf8 = "a", .unshifted_codepoint = 'a', .win32 = .{ .virtual_key = 0x141, .scan_code = 0x11E } }, "\x1b[65;30;97;1;0;1_" },
+
+        // German Y is where US has Z. A program that names keys from
+        // virtual key codes calls it the Y key, whose US scan code is
+        // 0x15. With the real scan code the record is right.
+        .{ .{ .key = .key_y, .utf8 = "y", .unshifted_codepoint = 'y', .win32 = .{ .scan_code = 0x2C } }, "\x1b[89;44;121;1;0;1_" },
+        .{ .{ .key = .key_z, .utf8 = "y", .unshifted_codepoint = 'y' }, "\x1b[89;44;121;1;0;1_" },
+
+        // A release with no character gets the one the encoder works out,
+        // here from the unshifted codepoint.
+        .{ .{ .action = .release, .key = .bracket_left, .unshifted_codepoint = 'ü', .win32 = .{ .virtual_key = 0xBA, .scan_code = 0x1A } }, "\x1b[186;26;252;0;0;1_" },
+
+        // A key the encoder has no code for gets a record with one, and
+        // its text goes in it.
+        .{ .{ .utf8 = "a", .win32 = .{ .virtual_key = 0x41, .scan_code = 0x1E, .has_unicode_char = true, .unicode_char = 'a' } }, "\x1b[65;30;97;1;0;1_" },
+        .{ .{ .action = .release, .win32 = .{ .virtual_key = 0x41, .scan_code = 0x1E, .has_unicode_char = true, .unicode_char = 'a' } }, "\x1b[65;30;97;0;0;1_" },
+        // Text from an input method is written as plain text.
+        .{ .{ .key = .key_a, .utf8 = "あ", .unshifted_codepoint = 'a', .win32 = .{ .virtual_key = 0xE5, .scan_code = 0x1E } }, "あ" },
+
+        // A character outside the Basic Multilingual Plane comes from the
+        // text, as two records. A lone surrogate is written as it is.
+        .{ .{ .key = .key_a, .utf8 = "😀", .unshifted_codepoint = 'a', .win32 = .{ .virtual_key = 0x41, .scan_code = 0x1E, .has_unicode_char = true, .unicode_char = 0xD83D } }, "\x1b[65;30;55357;1;0;1_\x1b[65;30;56832;1;0;1_" },
+        .{ .{ .key = .key_a, .unshifted_codepoint = 'a', .win32 = .{ .virtual_key = 0x41, .scan_code = 0x1E, .has_unicode_char = true, .unicode_char = 0xDE00 } }, "\x1b[65;30;56832;1;0;1_" },
+
+        // The keypad and Break, with the values Windows reports for them.
+        // The encoder keeps the given codes, and still clears the Shift
+        // bit for a keypad key that Shift made a navigation key.
+        .{ .{ .key = .numpad_8, .win32 = .{ .virtual_key = 0x26, .scan_code = 0x48, .has_unicode_char = true } }, "\x1b[38;72;0;1;0;1_" },
+        .{ .{ .key = .numpad_8, .mods = .{ .num_lock = true, .shift = true }, .win32 = .{ .virtual_key = 0x26, .scan_code = 0x48, .has_unicode_char = true } }, "\x1b[38;72;0;1;32;1_" },
+        .{ .{ .key = .numpad_8, .mods = .{ .num_lock = true }, .utf8 = "8", .win32 = .{ .virtual_key = 0x68, .scan_code = 0x48, .has_unicode_char = true, .unicode_char = '8' } }, "\x1b[104;72;56;1;32;1_" },
+        .{ .{ .key = .numpad_8, .mods = .{ .num_lock = true, .ctrl = true }, .win32 = .{ .virtual_key = 0x68, .scan_code = 0x48, .has_unicode_char = true } }, "\x1b[104;72;0;1;40;1_" },
+        .{ .{ .key = .numpad_up, .win32 = .{ .virtual_key = 0x26 } }, "\x1b[38;72;0;1;0;1_" },
+        .{ .{ .key = .numpad_8, .win32 = .{ .virtual_key = 0x26 } }, "\x1b[38;72;0;1;0;1_" },
+        .{ .{ .key = .pause, .mods = ctrl, .win32 = .{ .virtual_key = 0x03, .scan_code = 0x46, .extended = true, .has_unicode_char = true, .unicode_char = 0x03 } }, "\x1b[3;70;3;1;264;1_" },
+        .{ .{ .key = .pause, .mods = .{ .ctrl = true, .alt = true }, .win32 = .{ .virtual_key = 0x03, .scan_code = 0x46, .extended = true, .has_unicode_char = true } }, "\x1b[3;70;0;1;266;1_" },
+        .{ .{ .key = .pause, .mods = ctrl, .win32 = .{ .virtual_key = 0x03 } }, "\x1b[3;70;3;1;264;1_" },
+        // The enhanced bit comes from the extended flag.
+        .{ .{ .key = .numpad_enter, .win32 = .{ .virtual_key = 0x0D, .scan_code = 0x1C, .extended = true, .has_unicode_char = true, .unicode_char = '\r' } }, "\x1b[13;28;13;1;256;1_" },
+        .{ .{ .key = .control_right, .mods = .{ .ctrl = true, .sides = .{ .ctrl = .right } }, .win32 = .{ .virtual_key = 0x11, .scan_code = 0x1D, .extended = true, .has_unicode_char = true } }, "\x1b[17;29;0;1;260;1_" },
+    };
+    for (cases) |case| {
+        var buf: [128]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        try encode(&writer, case[0], win32_test_opts);
+        try testing.expectEqualStrings(case[1], writer.buffered());
+    }
+}
+
 test "win32: text that no single key typed" {
     const cases = [_]struct { key.KeyEvent, []const u8 }{
         // Input method text arrives without a key and is written as

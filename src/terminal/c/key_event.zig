@@ -149,6 +149,26 @@ pub fn get_unshifted_codepoint(event_: Event) callconv(lib.calling_conv) u32 {
     return wrapper.event.unshifted_codepoint;
 }
 
+/// C: GhosttyKeyEventWin32
+pub const Win32 = key.KeyEvent.Win32;
+
+pub fn set_win32(event_: Event, win32: Win32) callconv(lib.calling_conv) Result {
+    if (comptime !lib.feature(.input_encode)) return .unsupported;
+    const event: *key.KeyEvent = &(event_ orelse return .invalid_value).event;
+
+    // Both are 8 bits in a key record. Windows never reports more.
+    if (win32.virtual_key > 0xFF or win32.scan_code > 0xFF) return .invalid_value;
+
+    event.win32 = win32;
+    return .success;
+}
+
+pub fn get_win32(event_: Event) callconv(lib.calling_conv) Win32 {
+    if (comptime !lib.feature(.input_encode)) return .{};
+    const wrapper = event_ orelse return .{};
+    return wrapper.event.win32;
+}
+
 test "alloc" {
     const testing = std.testing;
     var e: Event = undefined;
@@ -306,6 +326,7 @@ test "null event" {
     try testing.expectEqual(Result.invalid_value, set_composing(null, true));
     try testing.expectEqual(Result.invalid_value, set_utf8(null, .init(@as([]const u8, "a"))));
     try testing.expectEqual(Result.invalid_value, set_unshifted_codepoint(null, 'a'));
+    try testing.expectEqual(Result.invalid_value, set_win32(null, .{ .virtual_key = 0x41 }));
 
     // Getters return the zero value of their type.
     try testing.expectEqual(key.Action.release, get_action(null));
@@ -317,4 +338,48 @@ test "null event" {
     try testing.expectEqual(@as(usize, 0), utf8.len);
     try testing.expect(@intFromPtr(utf8.ptr) != 0);
     try testing.expectEqual(@as(u32, 0), get_unshifted_codepoint(null));
+    try testing.expectEqual(Win32{}, get_win32(null));
+}
+
+test "win32" {
+    const testing = std.testing;
+    var e: Event = undefined;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &e,
+    ));
+    defer free(e);
+
+    // A new event has none.
+    try testing.expectEqual(Win32{}, get_win32(e));
+
+    // The German "#" key, with Ctrl.
+    const hash: Win32 = .{
+        .virtual_key = 0xBF,
+        .scan_code = 0x2B,
+        .has_unicode_char = true,
+        .unicode_char = 0x1C,
+    };
+    try testing.expectEqual(Result.success, set_win32(e, hash));
+    try testing.expectEqual(hash, get_win32(e));
+    try testing.expectEqual(hash, e.?.event.win32);
+
+    // Right Ctrl, an extended key, with no character.
+    const ctrl: Win32 = .{
+        .virtual_key = 0x11,
+        .scan_code = 0x1D,
+        .extended = true,
+        .has_unicode_char = true,
+    };
+    try testing.expectEqual(Result.success, set_win32(e, ctrl));
+    try testing.expectEqual(ctrl, get_win32(e));
+
+    // Codes above 8 bits are rejected and leave the event as it was.
+    try testing.expectEqual(Result.invalid_value, set_win32(e, .{ .virtual_key = 0x100 }));
+    try testing.expectEqual(Result.invalid_value, set_win32(e, .{ .scan_code = 0xE01D }));
+    try testing.expectEqual(ctrl, get_win32(e));
+
+    // A zeroed struct clears it.
+    try testing.expectEqual(Result.success, set_win32(e, .{}));
+    try testing.expectEqual(Win32{}, get_win32(e));
 }

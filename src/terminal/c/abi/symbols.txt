@@ -41,6 +41,7 @@ ghostty_key_event_get_key
 ghostty_key_event_get_mods
 ghostty_key_event_get_unshifted_codepoint
 ghostty_key_event_get_utf8
+ghostty_key_event_get_win32
 ghostty_key_event_new
 ghostty_key_event_set_action
 ghostty_key_event_set_composing
@@ -49,6 +50,7 @@ ghostty_key_event_set_key
 ghostty_key_event_set_mods
 ghostty_key_event_set_unshifted_codepoint
 ghostty_key_event_set_utf8
+ghostty_key_event_set_win32
 ghostty_kitty_graphics_animation_tick
 ghostty_kitty_graphics_get
 ghostty_kitty_graphics_image

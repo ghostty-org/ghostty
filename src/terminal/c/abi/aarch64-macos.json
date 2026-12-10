@@ -532,6 +532,38 @@
         }
       }
     },
+    "GhosttyKeyEventWin32": {
+      "kind": "struct",
+      "size": 8,
+      "align": 2,
+      "fields": {
+        "virtual_key": {
+          "offset": 0,
+          "size": 2,
+          "type": "u16"
+        },
+        "scan_code": {
+          "offset": 2,
+          "size": 2,
+          "type": "u16"
+        },
+        "extended": {
+          "offset": 4,
+          "size": 1,
+          "type": "bool"
+        },
+        "has_unicode_char": {
+          "offset": 5,
+          "size": 1,
+          "type": "bool"
+        },
+        "unicode_char": {
+          "offset": 6,
+          "size": 2,
+          "type": "u16"
+        }
+      }
+    },
     "GhosttyKittyGraphicsPlacementRenderInfo": {
       "kind": "struct",
       "size": 56,
