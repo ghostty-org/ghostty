@@ -400,6 +400,7 @@ pub const type_decls = [_]TypeDecl{
     .initStruct("GhosttyDeviceAttributesSecondary", terminal.DeviceAttributes.Secondary),
     .initStruct("GhosttyDeviceAttributesTertiary", terminal.DeviceAttributes.Tertiary),
     .initStruct("GhosttyGridRef", grid_ref.CGridRef),
+    .initStruct("GhosttyKeyEventWin32", input_key.KeyEvent.Win32),
     .initStruct("GhosttyKittyGraphicsPlacementRenderInfo", kitty_graphics.PlacementRenderInfo),
     .initStruct("GhosttyMimeReader", io.MimeReader),
     .initStruct("GhosttyMouseEncoderSize", mouse_encode.Size),

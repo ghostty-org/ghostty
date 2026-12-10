@@ -10,12 +10,10 @@
 //! The choices for other layouts in `charVirtualKey` and `ctrlChar` come
 //! from the same tables for every layout that ships with Windows 11.
 //!
-//! Note that the US-layout hardcoding only happens in very limited
-//! circumstances, so it's unlikely to affect real programs. I wasn't able
-//! to find a program today that would've been affected. The right robust
-//! long term solution would be to augment our key event to contain the
-//! Windows-specific key event fields. We will add that in a future
-//! enhancement.
+//! Note that this doesn't make our encoding layout-unaware. The caller
+//! can provide a win32 key event which is layout-aware and we'll use those
+//! values. We fall back to our extracted layout tables only when this isn't
+//! specified.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -62,11 +60,18 @@ pub const Record = struct {
     /// Build the key record for a key event. Returns null for a key that
     /// has no virtual key code.
     ///
+    /// The virtual key code, scan code and character come from
+    /// `event.win32` when it has them. Windows applies Num Lock and
+    /// Ctrl+Break to the virtual key codes it reports, so a code from
+    /// `event.win32` is used unchanged.
+    ///
     /// `option_as_alt` is the macOS option-as-alt setting. It is ignored on
     /// other platforms.
     pub fn fromEvent(event: key.KeyEvent, option_as_alt: OptionAsAlt) ?Record {
         const mods = event.mods;
         const down = event.action != .release;
+        const given_vk = givenCode(event.win32.virtual_key);
+        const given_sc = givenCode(event.win32.scan_code);
 
         // Ghostty has separate keys for the keypad's navigation functions,
         // which Windows reports as the keypad digit keys with Num Lock off.
@@ -147,8 +152,13 @@ pub const Record = struct {
         // release before the key and a Shift press after it, which Windows
         // Terminal, WezTerm and Contour pass on. We send only the key's own
         // record, which is all the host and programs need.
-        const is_nav = nav_vk != null and !typed_char and
-            (nav_key or !num_lock or mods.shift);
+        //
+        // A virtual key code from Windows already says which it is.
+        const is_nav = if (given_vk) |vk|
+            nav_vk != null and nav_vk.? == vk
+        else
+            nav_vk != null and !typed_char and
+                (nav_key or !num_lock or mods.shift);
         if (is_nav and num_lock and mods.shift and !nav_key) {
             state.shift = false;
         }
@@ -158,9 +168,12 @@ pub const Record = struct {
         // without Alt. The host raises CTRL_BREAK_EVENT only for VK_CANCEL,
         // so the VK_PAUSE record that Windows Terminal and WezTerm send for
         // Ctrl+Pause never breaks anything.
-        const ctrl_break = physical == .pause and mods.ctrl;
+        const ctrl_break = if (given_vk) |vk|
+            vk == 0x03
+        else
+            physical == .pause and mods.ctrl;
 
-        const vk: u8 = if (ctrl_break)
+        const vk: u8 = given_vk orelse if (ctrl_break)
             0x03
         else if (is_nav)
             nav_vk.?
@@ -172,7 +185,11 @@ pub const Record = struct {
         // by scan code. Contour sends 0 for every key. `keycodes.entries`
         // only exists on platforms with native keycodes, so we search the
         // raw table, which every platform has, by the key's W3C code.
-        const scan: u32 = if (ctrl_break) 0xE046 else scan: {
+        //
+        // The 0xE0 prefix marks an extended key, as in the table.
+        const scan: u32 = if (given_sc) |sc|
+            @as(u32, if (event.win32.extended) 0xE000 else 0) | sc
+        else if (ctrl_break) 0xE046 else scan: {
             const code = physical.w3c();
             for (keycodes.raw_entries) |raw| {
                 if (std.mem.eql(u8, raw[5], code)) break :scan raw[3];
@@ -184,12 +201,44 @@ pub const Record = struct {
         return .{
             .vk = vk,
             .sc = @truncate(scan),
-            .char = recordChar(event, physical, vk, is_nav),
+            .char = givenChar(event) orelse
+                recordChar(event, physical, vk, is_nav),
             .down = down,
             .state = state,
         };
     }
 };
+
+/// A virtual key code or scan code from `KeyEvent.win32`, or null if it
+/// isn't set. Both are 8 bits in a key record. A larger value can't have
+/// come from Windows, so it counts as not set.
+fn givenCode(v: u16) ?u8 {
+    if (v == 0 or v > 0xFF) return null;
+    return @intCast(v);
+}
+
+/// The record's character from `KeyEvent.win32`, or null if it isn't
+/// set.
+fn givenChar(event: key.KeyEvent) ?u21 {
+    const win = event.win32;
+    if (!win.has_unicode_char) return null;
+
+    // A character outside the Basic Multilingual Plane is two UTF-16
+    // units, and Windows sends one record for each. `unicode_char` holds
+    // only one of them, so the record takes the whole character from the
+    // text, and the encoder splits it.
+    if (std.unicode.utf16IsHighSurrogate(win.unicode_char) or
+        std.unicode.utf16IsLowSurrogate(win.unicode_char))
+    {
+        if (event.action != .release) {
+            if (singleCodepoint(event.utf8)) |cp| {
+                if (cp > 0xFFFF) return cp;
+            }
+        }
+    }
+
+    return win.unicode_char;
+}
 
 /// Whether the macOS Option key on this side is reported as AltGr,
 /// because the option-as-alt setting has it type text instead of acting
@@ -256,6 +305,11 @@ pub fn isKeyText(event: key.KeyEvent) bool {
 
     // Control characters belong to keys such as Enter and Backspace.
     if (cp < 0x20 or cp == 0x7F) return true;
+
+    // A key with a virtual key code from Windows typed the text, unless
+    // an input method used the key. Windows reports that key as
+    // VK_PROCESSKEY.
+    if (givenCode(event.win32.virtual_key)) |vk| return vk != 0xE5;
 
     // Everything else must come from a key that types text.
     return isTextKey(event.key);
