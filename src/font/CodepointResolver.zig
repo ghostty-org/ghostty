@@ -208,10 +208,7 @@ pub fn getIndex(
                     .style = style,
                     .fallback = true,
                     .size_adjustment = font.default_fallback_adjustment,
-                }) catch {
-                    deferred_face.deinit();
-                    break :discover;
-                };
+                }) catch break :discover;
             }
 
             log.debug("no fallback face found for cp={X}", .{cp});
@@ -254,6 +251,13 @@ fn getIndexCodepointOverride(
     const idx_: ?Collection.Index = self.descriptor_cache.get(desc) orelse idx: {
         // Slow path: we have to find this descriptor and load the font
         const discover = self.discover orelse return null;
+
+        // Reserve the cache slot before finding anything. Once a face is in
+        // the collection it can't be taken back out, so a cache insert that
+        // failed afterwards would leave the face there uncached and the next
+        // lookup would discover and add it again.
+        try self.descriptor_cache.ensureUnusedCapacity(alloc, 1);
+
         var disco_it = try discover.discover(alloc, desc);
         defer disco_it.deinit();
 
@@ -264,7 +268,7 @@ fn getIndexCodepointOverride(
             );
 
             // Add null to the cache so we don't do a lookup again later.
-            try self.descriptor_cache.put(alloc, desc, null);
+            self.descriptor_cache.putAssumeCapacity(desc, null);
             return null;
         };
 
@@ -275,7 +279,7 @@ fn getIndexCodepointOverride(
             .fallback = false,
             .size_adjustment = font.default_fallback_adjustment,
         });
-        try self.descriptor_cache.put(alloc, desc, idx);
+        self.descriptor_cache.putAssumeCapacity(desc, idx);
 
         break :idx idx;
     };
