@@ -217,6 +217,12 @@ comptime {
         @export(&c.paste_is_safe, .{ .name = "ghostty_paste_is_safe" });
         @export(&c.paste_encode, .{ .name = "ghostty_paste_encode" });
         @export(&c.terminal_paste, .{ .name = "ghostty_terminal_paste" });
+        @export(&c.clipboard_read_defer, .{ .name = "ghostty_clipboard_read_defer" });
+        @export(&c.clipboard_read_deferred_free, .{ .name = "ghostty_clipboard_read_deferred_free" });
+        @export(&c.clipboard_write_defer, .{ .name = "ghostty_clipboard_write_defer" });
+        @export(&c.clipboard_write_deferred_free, .{ .name = "ghostty_clipboard_write_deferred_free" });
+        @export(&c.terminal_clipboard_read_reply, .{ .name = "ghostty_terminal_clipboard_read_reply" });
+        @export(&c.terminal_clipboard_write_reply, .{ .name = "ghostty_terminal_clipboard_write_reply" });
         @export(&c.mouse_event_new, .{ .name = "ghostty_mouse_event_new" });
         @export(&c.mouse_event_free, .{ .name = "ghostty_mouse_event_free" });
         @export(&c.mouse_event_set_action, .{ .name = "ghostty_mouse_event_set_action" });

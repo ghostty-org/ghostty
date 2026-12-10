@@ -5065,6 +5065,16 @@
       "align": 2,
       "type": "u16"
     },
+    "GhosttyClipboardReadDeferred": {
+      "kind": "opaque",
+      "size": 8,
+      "align": 8
+    },
+    "GhosttyClipboardWriteDeferred": {
+      "kind": "opaque",
+      "size": 8,
+      "align": 8
+    },
     "GhosttyFormatter": {
       "kind": "opaque",
       "size": 8,
