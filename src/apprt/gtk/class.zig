@@ -377,4 +377,5 @@ test {
     // Files reached only through private imports are not analyzed fully
     // enough for their tests to be collected, so name them here.
     _ = @import("class/tab.zig");
+    _ = @import("class/Overrides.zig");
 }
