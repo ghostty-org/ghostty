@@ -1693,6 +1693,13 @@ const ReflowCursor = struct {
     page_cell: *pagepkg.Cell,
     new_rows: usize,
 
+    /// Leave out the spacer head that ends a wrapped row, so that the pending
+    /// wrap doesn't open a row for it. Only for a page that is prepended,
+    /// where a full last row has to stay full. It only matters on the last
+    /// row of that page, since a spacer head is skipped anywhere else. A live
+    /// resize keeps the cell, since a tracked pin can be on it.
+    skip_spacer_head: bool,
+
     /// This is the final row count of the reflowed pages.
     total_rows: usize,
 
@@ -1739,6 +1746,7 @@ const ReflowCursor = struct {
             .page_row = &rows[0],
             .page_cell = &rows[0].cells.ptr(page.memory)[0],
             .new_rows = 0,
+            .skip_spacer_head = false,
 
             // Initially whatever size our input node is.
             .total_rows = node.rows(),
@@ -1772,6 +1780,8 @@ const ReflowCursor = struct {
             // If the row has a semantic prompt then the blank row is meaningful
             // so we just consider pretend the first cell of the row isn't empty.
             if (cols_len == 0 and src_row.semantic_prompt != .none) cols_len = 1;
+        } else if (self.skip_spacer_head and cells[cols_len - 1].wide == .spacer_head) {
+            cols_len -= 1;
         }
 
         // Handle tracked pin adjustments. We also note whether any
@@ -1840,6 +1850,13 @@ const ReflowCursor = struct {
             // Source page changed, fall through to recompute.
             break :cap self.computeAndMemoizeCap(src_page);
         } else self.computeAndMemoizeCap(src_page);
+
+        // The top row keeps wrap_continuation: its line starts above the list.
+        if (src_row.wrap_continuation and self.x == 0 and
+            !self.pending_wrap and self.new_rows == 0)
+        {
+            self.page_row.wrap_continuation = true;
+        }
 
         // Our row isn't blank, write any new rows we deferred.
         while (self.new_rows > 0) {
@@ -2057,25 +2074,33 @@ const ReflowCursor = struct {
         self.new_rows += 1;
     }
 
+    /// The capacity of a new page that reflowed text from `src_page` goes
+    /// in, which is `cols` wide.
+    fn reflowCapacity(
+        src_page: *const Page,
+        cols: size.CellCountInt,
+    ) Capacity {
+        return src_page.capacity.adjust(
+            .{ .cols = cols },
+        ) catch |err| err: {
+            comptime assert(@TypeOf(err) == error{OutOfMemory});
+
+            var cap = src_page.capacity;
+            cap.cols = cols;
+            // We're already a non-standard page. We don't want to
+            // inherit a massive set of rows, so cap it at our std size.
+            cap.rows = @min(src_page.size.rows, std_capacity.rows);
+            break :err cap;
+        };
+    }
+
     /// Compute and memoize the new-page capacity for the given source
     /// page. See the call site in reflowRow for details.
     fn computeAndMemoizeCap(
         self: *ReflowCursor,
         src_page: *const Page,
     ) Capacity {
-        const cap = src_page.capacity.adjust(
-            .{ .cols = self.page.size.cols },
-        ) catch |err| err: {
-            comptime assert(@TypeOf(err) == error{OutOfMemory});
-
-            var cap = src_page.capacity;
-            cap.cols = self.page.size.cols;
-            // We're already a non-standard page. We don't want to
-            // inherit a massive set of rows, so cap it at our std size.
-            cap.rows = @min(src_page.size.rows, std_capacity.rows);
-            break :err cap;
-        };
-
+        const cap = reflowCapacity(src_page, self.page.size.cols);
         self.cap_memo = .{ .src_page = src_page, .cap = cap };
         return cap;
     }
@@ -5332,6 +5357,10 @@ pub const PageAllocation = struct {
     /// Finalize this complete page and transfer its ownership to the PageList.
     /// The location determines where it goes into the PageList.
     ///
+    /// A page that has another width than the PageList is reflowed to the
+    /// width of the PageList. Its text is copied into new pages and the page
+    /// itself is released. A page of the same width joins the list as it is.
+    ///
     /// Existing pages and tracked pins keep their identity. A pinned viewport
     /// keeps showing the same content while its cached absolute row offset
     /// moves down by the number of newly inserted rows.
@@ -5353,6 +5382,7 @@ pub const PageAllocation = struct {
     }
 
     pub const FinalizeError = error{
+        OutOfMemory,
         InvalidPageDimensions,
         RowCountOverflow,
         PageSizeOverflow,
@@ -5364,9 +5394,16 @@ pub const PageAllocation = struct {
         const destination = self.destination;
         const node = self.node.?;
 
-        // Validate the populated page and all resulting accounting before
-        // publishing the detached node into the live list.
         if (node.cols() == 0 or node.rows() == 0) return error.InvalidPageDimensions;
+
+        // A page of another width is reflowed to ours, which gives it new
+        // pages. It joins above the existing ones just the same.
+        if (node.cols() != destination.cols) {
+            return try self.prependReflowed(options);
+        }
+
+        // Validate all resulting accounting before publishing the detached
+        // node into the live list.
         const total_rows = std.math.add(
             usize,
             destination.total_rows,
@@ -5396,29 +5433,166 @@ pub const PageAllocation = struct {
         errdefer comptime unreachable;
         destination.pages.prepend(node);
         destination.page_size = page_size;
-        destination.total_rows = total_rows;
-        if (destination.viewport == .pin) {
-            if (destination.viewport_pin_row_offset) |*offset| {
-                offset.* += node.rows();
-            }
-        }
-        destination.page_compression.markActivity();
-
-        destination.assertIntegrity();
+        destination.addPrependedRows(total_rows, node.rows());
         self.node = null;
 
         // A prepended page is above every existing page, so it is never part
         // of the active area. It is visible only when the viewport is at the
-        // top of the scrollback, which makes it the first visible page. A
-        // failed compression leaves the page uncompressed and is not an error.
-        if (options.compress and
-            terminal_mem.canReclaim(.strict) and
-            destination.getTopLeft(.viewport).node != node)
-        {
-            _ = destination.compressPage(node);
+        // top of the scrollback, which makes it the first visible page.
+        if (options.compress) destination.compressPrepended(node, node.next);
+    }
+
+    /// Prepend a page that has another width than the list, as the same
+    /// text reflowed to the width of the list. The page is released.
+    ///
+    /// A line that crosses the seam between this page and the first page of
+    /// the list stays one line when the last reflowed row is full and the
+    /// first row there continues a line. Otherwise it ends at the seam.
+    ///
+    /// If this returns an error the list is unchanged and this page is
+    /// still owned by `self`.
+    fn prependReflowed(
+        self: *PageAllocation,
+        options: FinalizeOptions,
+    ) FinalizeError!void {
+        const destination = self.destination;
+        const src = self.node.?;
+        const src_page = src.pageAssumeResident();
+
+        // The new pages go in front of the existing ones, so the first
+        // existing page is where they end.
+        const old_first = destination.pages.first.?;
+        const old_total_rows = destination.total_rows;
+
+        // Like the first page of a reflow. The cursor adds rows and pages.
+        const first = node: {
+            const cap = ReflowCursor.reflowCapacity(src_page, destination.cols);
+            const node = try destination.createPage(.{ .cap = cap });
+            node.page().size.rows = 1;
+            break :node node;
+        };
+        // The new pages are in the list before the limits are checked, and
+        // total_rows is stale until addPrependedRows.
+        destination.pages.prepend(first);
+        errdefer while (destination.pages.first) |node| {
+            if (node == old_first) break;
+            destination.pages.remove(node);
+            destination.destroyNode(node);
+        };
+
+        var cursor: ReflowCursor = .init(first);
+        cursor.skip_spacer_head = true;
+        for (0..src.rows()) |y| {
+            try cursor.reflowRow(destination, .{
+                .node = src,
+                .y = @intCast(y),
+            }, null);
         }
+
+        // Blank rows at the end are deferred. Here they are in the middle
+        // of the history, so they are real.
+        const cap = cursor.computeAndMemoizeCap(src_page);
+        var blank = cursor.new_rows -| 1;
+        while (blank > 0) : (blank -= 1) {
+            try cursor.cursorScrollOrNewPage(destination, cap);
+        }
+
+        // The last page is mostly empty but costs a whole pool item. Shrink
+        // it, or the byte limit drops older history. This replaces the node.
+        // A full row is a pending wrap, which skip_spacer_head keeps true.
+        const seam_full = cursor.pending_wrap;
+        {
+            destination.pauseIntegrityChecks(true);
+            defer destination.pauseIntegrityChecks(false);
+            _ = destination.compact(old_first.prev.?) catch null;
+        }
+
+        // Growing a page replaces its node, so `first` may be gone.
+        const new_first = destination.pages.first.?;
+        assert(new_first != old_first);
+
+        // History that doesn't fit the limits is turned away, as in `finalize`.
+        const added = cursor.total_rows;
+        const total_rows = std.math.add(
+            usize,
+            old_total_rows,
+            added,
+        ) catch return error.RowCountOverflow;
+        if (destination.page_size > destination.limits.max(.bytes)) {
+            return error.MaxSizeExceeded;
+        }
+        if (total_rows - destination.rows > destination.limits.max(.lines)) {
+            return error.MaxLinesExceeded;
+        }
+
+        // Whether a line crosses the seam. Reading the first page doesn't
+        // decompress it.
+        const continues = continues: {
+            const wraps = src_page.rows.ptr(src_page.memory)[src_page.size.rows - 1].wrap;
+            if (!wraps) break :continues false;
+            var preserved = try old_first.pagePreservingState(destination.pool.alloc);
+            defer preserved.deinit();
+            const old_page = preserved.page();
+            break :continues old_page.rows.ptr(old_page.memory)[0].wrap_continuation;
+        };
+
+        // No fallible work remains.
+        const was_compressed = old_first.isCompressed();
+        errdefer comptime unreachable;
+
+        // The seam. A line stays one when the last reflowed row is full,
+        // which is where reflowing all of it would have broken it. When it
+        // isn't, the line ends there, since wrapping it would put blank cells
+        // in the middle. Only a row flag of the list's page changes, so it is
+        // still the same page to a running search. Decoding a compressed
+        // first page again here, after reading the flag above, is deliberate:
+        // a single restore would leave it resident.
+        if (continues) {
+            if (seam_full) {
+                const last = old_first.prev.?.page();
+                last.rows.ptr(last.memory)[last.size.rows - 1].wrap = true;
+            } else {
+                const old_page = old_first.page();
+                old_page.rows.ptr(old_page.memory)[0].wrap_continuation = false;
+            }
+        }
+
+        destination.addPrependedRows(total_rows, added);
+        self.deinit();
+
+        // The seam may have made old_first resident again, so compress it too.
+        if (options.compress) destination.compressPrepended(
+            new_first,
+            if (was_compressed) old_first.next else old_first,
+        );
     }
 };
+
+/// Account for rows that were added above the first page, which makes
+/// `total_rows` the new total, and move a pinned viewport down with them.
+fn addPrependedRows(self: *PageList, total_rows: usize, added: usize) void {
+    self.total_rows = total_rows;
+    if (self.viewport == .pin) {
+        if (self.viewport_pin_row_offset) |*offset| {
+            offset.* += added;
+        }
+    }
+    self.page_compression.markActivity();
+    self.assertIntegrity();
+}
+
+/// Compress the pages from `first` up to, not including, `end`, which were
+/// prepended and so aren't in the active area. It stops at the first page
+/// the viewport shows, and incremental compression gets to the rest later.
+/// A page that doesn't compress is left as it is, which isn't an error.
+fn compressPrepended(self: *PageList, first: *List.Node, end: ?*List.Node) void {
+    if (!terminal_mem.canReclaim(.strict)) return;
+    const viewport = self.getTopLeft(.viewport).node;
+    var it: ?*List.Node = first;
+    while (it != end and it != viewport) : (it = it.?.next) {
+        _ = self.compressPage(it.?);
+    }
+}
 
 /// Options for createPage and createPageExt.
 const CreatePage = struct {
@@ -8972,6 +9146,225 @@ test "PageList PageAllocation compresses prepended pages unless visible" {
         );
         s.assertIntegrity();
     }
+}
+
+/// A detached page of `cols` columns with one row for each of `rows`.
+fn testWidePage(
+    s: *PageList,
+    cols: size.CellCountInt,
+    rows: []const []const u8,
+) !PageAllocation {
+    var allocation = try s.allocatePage(.{ .cols = cols, .rows = @intCast(rows.len) });
+    errdefer allocation.deinit();
+    const page = allocation.page();
+    page.size.rows = @intCast(rows.len);
+    for (rows, 0..) |text, y| {
+        for (text, 0..) |c, x| {
+            page.getRowAndCell(@intCast(x), @intCast(y)).cell.* = .init(c);
+        }
+    }
+    return allocation;
+}
+
+test "PageList PageAllocation prepends a page of another width reflowed" {
+    const testing = std.testing;
+
+    var s = try init(testing.allocator, .{
+        .cols = 4,
+        .rows = 2,
+        .max_size = null,
+        .max_lines = null,
+    });
+    defer s.deinit();
+
+    // With the viewport pinned to history, which the new rows go above.
+    try s.growColdPagesForTest(1);
+    s.scroll(.{ .row = 1 });
+    try testing.expectEqual(Viewport.pin, s.viewport);
+    const before_offset = s.scrollbar().offset;
+    const before_rows = s.total_rows;
+    const before_first = s.pages.first.?;
+
+    // Rows of ten columns, one too long for four, and blank rows in the
+    // middle and at the end that have to stay.
+    var allocation = try testWidePage(&s, 10, &.{ "abcdefg", "hi", "", "jk", "" });
+    defer allocation.deinit();
+    try allocation.finalize(.prepend, .{});
+
+    // abcd/efg, hi, blank, jk, blank
+    try testing.expectEqual(before_rows + 6, s.total_rows);
+    try testing.expectEqual(before_offset + 6, s.scrollbar().offset);
+    try testing.expect(s.pages.first.? != before_first);
+    try testing.expectEqual(@as(size.CellCountInt, 4), s.pages.first.?.cols());
+    const expected = [_][]const u8{ "abcd", "efg", "hi", "", "jk", "" };
+    var it = s.rowIterator(.right_down, .{ .screen = .{} }, null);
+    for (expected) |want| {
+        const row = it.next().?;
+        const cells = row.cells(.all);
+        for (want, 0..) |c, x| {
+            try testing.expectEqual(@as(u21, c), cells[x].codepoint());
+        }
+        for (want.len..cells.len) |x| try testing.expect(cells[x].isEmpty());
+    }
+
+    // Reflow marks the rows it split.
+    const first = s.pages.first.?.page();
+    try testing.expect(first.getRowAndCell(0, 0).row.wrap);
+    try testing.expect(first.getRowAndCell(0, 1).row.wrap_continuation);
+    s.assertIntegrity();
+}
+
+// A guard for the `compact` call in `prependReflowed`: without it the
+// reflowed pages cost about twice what they did and this fails. Pages that
+// wrap into each other also have to stay compressed, which the seam
+// undoes if it isn't careful.
+test "PageList PageAllocation reflowed pages cost about what they did" {
+    const testing = std.testing;
+
+    var s = try init(testing.allocator, .{
+        .cols = 110,
+        .rows = 4,
+        .max_size = null,
+        .max_lines = null,
+    });
+    defer s.deinit();
+    const before = s.page_size;
+
+    // Pages that were full at 100 columns hold fewer rows at 110, so each
+    // takes more than one page. The last of them is mostly empty, and only
+    // takes the memory it uses.
+    const cap = try std_capacity.adjust(.{ .cols = 100 });
+    const pages = 4;
+    for (0..pages) |_| {
+        var allocation = try s.allocatePage(cap);
+        defer allocation.deinit();
+        const page = allocation.page();
+        page.size.rows = cap.rows;
+        for (0..cap.rows) |y| page.getRowAndCell(0, y).cell.* = .init('x');
+        page.getRow(0).wrap_continuation = true;
+        page.getRow(cap.rows - 1).wrap = true;
+        try allocation.finalize(.prepend, .{ .compress = true });
+    }
+    try testing.expect(s.page_size - before < pages * PagePool.item_size * 12 / 10);
+
+    // Only the page with the active area is resident.
+    var resident: usize = 0;
+    var it = s.pages.first;
+    while (it) |node| : (it = node.next) {
+        if (node != s.pages.last.? and !node.isCompressed()) resident += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), resident);
+    s.assertIntegrity();
+}
+
+test "PageList PageAllocation turns away reflowed pages over the limits" {
+    const testing = std.testing;
+
+    const Case = struct { max_size: ?usize, max_lines: ?usize, err: anyerror };
+    for ([_]Case{
+        .{ .max_size = null, .max_lines = 3, .err = error.MaxLinesExceeded },
+        .{ .max_size = 1, .max_lines = null, .err = error.MaxSizeExceeded },
+    }) |case| {
+        var s = try init(testing.allocator, .{
+            .cols = 4,
+            .rows = 2,
+            .max_size = case.max_size,
+            .max_lines = case.max_lines,
+        });
+        defer s.deinit();
+        const before_first = s.pages.first.?;
+        const before_rows = s.total_rows;
+        const before_size = s.page_size;
+
+        // Ten cells reflow to three rows of four. The page fits the limits
+        // at its own width and is over them at ours.
+        const rows = try testing.allocator.alloc([]const u8, Limits.minMaxLines(4) / 2);
+        defer testing.allocator.free(rows);
+        for (rows) |*row| row.* = "0123456789";
+        var allocation = try testWidePage(&s, 10, rows);
+        defer allocation.deinit();
+        try testing.expectError(case.err, allocation.finalize(.prepend, .{}));
+        try testing.expectEqual(before_first, s.pages.first.?);
+        try testing.expectEqual(before_rows, s.total_rows);
+        try testing.expectEqual(before_size, s.page_size);
+        s.assertIntegrity();
+    }
+}
+
+test "PageList PageAllocation a failed reflowed prepend leaves the list unchanged" {
+    const testing = std.testing;
+
+    // A page that takes more than one page of the list once it is reflowed,
+    // in front of a compressed first page that its last row wraps into, so
+    // a failure can come with new pages already in the list and decoding
+    // the first page is one more thing that can run. The failing allocator
+    // is the list's general one, which runs the node pool and the decode; the
+    // page buffers come from the testing allocator, so a failure of one of
+    // those is not hit.
+    const Case = struct {
+        var failures: usize = 0;
+
+        fn run(alloc: std.mem.Allocator) !void {
+            var s = try init(alloc, .{
+                .cols = 4,
+                .rows = 2,
+                .max_size = null,
+                .max_lines = null,
+            });
+            defer s.deinit();
+            const old_first = s.pages.first.?;
+            old_first.page().getRow(0).wrap_continuation = true;
+            _ = s.compressPage(old_first);
+            const was_compressed = old_first.isCompressed();
+            const before_rows = s.total_rows;
+            const before_size = s.page_size;
+
+            // Ten rows of four for each saved row, the last one full.
+            const src_rows = 400;
+            var allocation = try s.allocatePage(.{ .cols = 40, .rows = src_rows });
+            defer allocation.deinit();
+            const page = allocation.page();
+            page.size.rows = src_rows;
+            for (0..src_rows) |y| {
+                for (0..40) |x| page.getRowAndCell(x, y).cell.* = .init('a');
+            }
+            page.getRow(src_rows - 1).wrap = true;
+            try testing.expect(src_rows * 10 > ReflowCursor.reflowCapacity(page, 4).rows);
+
+            allocation.finalize(.prepend, .{ .compress = true }) catch {
+                failures += 1;
+                try testing.expectEqual(old_first, s.pages.first.?);
+                try testing.expectEqual(before_rows, s.total_rows);
+                try testing.expectEqual(before_size, s.page_size);
+                try testing.expectEqual(was_compressed, old_first.isCompressed());
+                s.assertIntegrity();
+                return;
+            };
+
+            // The last row is full and the first page continues it.
+            try testing.expect(s.pages.first.?.next.? != old_first);
+            const last = old_first.prev.?.page();
+            try testing.expect(last.getRow(last.size.rows - 1).wrap);
+            s.assertIntegrity();
+        }
+    };
+
+    // Compressing a page may fail quietly, which `checkAllAllocationFailures`
+    // reports as a swallowed error, so fail each allocation in turn by hand.
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{
+            .fail_index = fail_index,
+        });
+        Case.run(failing.allocator()) catch |err| switch (err) {
+            error.OutOfMemory => {},
+            else => return err,
+        };
+        if (!failing.has_induced_failure) break;
+    }
+
+    // It failed at more than one point, not only on the first page.
+    try testing.expect(Case.failures > 1);
 }
 
 test "PageList PageAllocation stays detached until finalize" {

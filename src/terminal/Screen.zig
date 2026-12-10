@@ -4029,6 +4029,139 @@ test "Screen reset cursor pin is not garbage" {
     try testing.expect(!s.cursor.page_pin.garbage);
 }
 
+/// Prepend two pages saved ten columns wide to a screen `cols` wide, as
+/// history arrives after a resize: an older page whose only row wraps and
+/// a newer one that starts with a continuation. Then the text has to be
+/// `expected`, and stay so when the screen is resized. `continues` is
+/// whether the first row of the newer page is still a continuation.
+fn testSeam(
+    cols: size.CellCountInt,
+    newer_rows: []const []const u8,
+    expected: []const u8,
+    continues: bool,
+) !void {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try Screen.init(testing.io, alloc, .{
+        .cols = cols,
+        .rows = 2,
+        .max_scrollback_bytes = std.math.maxInt(usize),
+    });
+    defer s.deinit();
+
+    var newer_first: ?*PageList.List.Node = null;
+    for ([_][]const []const u8{ newer_rows, &.{"0123456789"} }, 0..) |rows, i| {
+        if (i == 1) newer_first = s.pages.pages.first;
+        var allocation = try s.pages.allocatePage(.{
+            .cols = 10,
+            .rows = @intCast(rows.len),
+        });
+        defer allocation.deinit();
+        const page = allocation.page();
+        page.size.rows = @intCast(rows.len);
+        for (rows, 0..) |text, y| {
+            for (text, 0..) |c, x| page.getRowAndCell(x, y).cell.* = .init(c);
+        }
+        if (i == 0) page.getRow(0).wrap_continuation = true else page.getRow(0).wrap = true;
+        try allocation.finalize(.prepend, .{});
+    }
+
+    // The older page was prepended in front of the newer page's first row.
+    try testing.expectEqual(
+        continues,
+        newer_first.?.page().getRow(0).wrap_continuation,
+    );
+
+    // Every page is as wide as the screen now.
+    var it = s.pages.pages.first;
+    while (it) |node| : (it = node.next) try testing.expectEqual(cols, node.cols());
+
+    for ([_]size.CellCountInt{ cols, 10, 30, 3, cols }) |resize_cols| {
+        try s.resize(.{ .cols = resize_cols, .rows = 2 });
+        const text = try s.dumpStringAllocUnwrapped(alloc, .{ .screen = .{} });
+        defer alloc.free(text);
+        try testing.expectEqualStrings(expected, text);
+    }
+}
+
+test "Screen history reflowed on prepend ends its line at a partial seam row" {
+    // The older page ends in "89", which leaves the row half empty.
+    try testSeam(4, &.{"ABCDE"}, "0123456789\nABCDE", false);
+}
+
+test "Screen history reflowed on prepend keeps a full seam row as one line" {
+    try testSeam(5, &.{"ABCDE"}, "0123456789ABCDE", true);
+}
+
+test "Screen history reflowed on prepend joins a seam row that was resized first" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // A screen whose first row continues a line, resized before the
+    // history that holds the line's start arrives.
+    var s = try Screen.init(testing.io, alloc, .{
+        .cols = 10,
+        .rows = 2,
+        .max_scrollback_bytes = std.math.maxInt(usize),
+    });
+    defer s.deinit();
+    try s.testWriteString("ABCDE");
+    s.pages.pin(.{ .screen = .{} }).?.rowAndCell().row.wrap_continuation = true;
+    try s.resize(.{ .cols = 5, .rows = 2 });
+
+    var allocation = try s.pages.allocatePage(.{ .cols = 10, .rows = 1 });
+    defer allocation.deinit();
+    const page = allocation.page();
+    page.size.rows = 1;
+    for ("0123456789", 0..) |c, x| page.getRowAndCell(x, 0).cell.* = .init(c);
+    page.getRow(0).wrap = true;
+    try allocation.finalize(.prepend, .{});
+
+    const text = try s.dumpStringAllocUnwrapped(alloc, .{ .screen = .{} });
+    defer alloc.free(text);
+    try testing.expectEqualStrings("0123456789ABCDE", text);
+}
+
+test "Screen history reflowed on prepend keeps a full seam row after a wrapped wide character" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try Screen.init(testing.io, alloc, .{
+        .cols = 3,
+        .rows = 2,
+        .max_scrollback_bytes = std.math.maxInt(usize),
+    });
+    defer s.deinit();
+
+    // The older page ends in a spacer head: the wide character that comes
+    // next on the newer page didn't fit in the last column.
+    for (0..2) |i| {
+        var allocation = try s.pages.allocatePage(.{ .cols = 10, .rows = 1 });
+        defer allocation.deinit();
+        const page = allocation.page();
+        page.size.rows = 1;
+        if (i == 0) {
+            page.getRowAndCell(0, 0).cell.* = .init(0x6A4B);
+            page.getRowAndCell(0, 0).cell.wide = .wide;
+            page.getRowAndCell(1, 0).cell.* = .init(0);
+            page.getRowAndCell(1, 0).cell.wide = .spacer_tail;
+            page.getRow(0).wrap_continuation = true;
+        } else {
+            for ("012345678", 0..) |c, x| page.getRowAndCell(x, 0).cell.* = .init(c);
+            page.getRowAndCell(9, 0).cell.* = .init(0);
+            page.getRowAndCell(9, 0).cell.wide = .spacer_head;
+            page.getRow(0).wrap = true;
+        }
+        try allocation.finalize(.prepend, .{});
+    }
+
+    const text = try s.dumpStringAllocUnwrapped(alloc, .{ .screen = .{} });
+    defer alloc.free(text);
+    try testing.expectEqualStrings("012345678\u{6A4B}", text);
+    try testing.expectEqual(@as(usize, 4), s.pages.total_rows - s.pages.rows);
+}
+
 test "Screen resize erasing the cursor row leaves its pin not garbage" {
     const testing = std.testing;
     const alloc = testing.allocator;
