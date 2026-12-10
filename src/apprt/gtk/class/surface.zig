@@ -1916,6 +1916,11 @@ pub const Surface = extern struct {
                 actionPromptTitle,
                 null,
             ),
+            .init(
+                "copy-link",
+                actionCopyLink,
+                null,
+            ),
             .initStateful(
                 "notify-on-next-command-finish",
                 actionNotifyOnNextCommandFinish,
@@ -2775,6 +2780,17 @@ pub const Surface = extern struct {
         };
     }
 
+    pub fn actionCopyLink(
+        _: *gio.SimpleAction,
+        _: ?*glib.Variant,
+        self: *Self,
+    ) callconv(.c) void {
+        const surface = self.core() orelse return;
+        _ = surface.copyContextMenuLink() catch |err| {
+            log.warn("unable to copy link err={}", .{err});
+        };
+    }
+
     pub fn actionNotifyOnNextCommandFinish(
         action: *gio.SimpleAction,
         _: ?*glib.Variant,
@@ -3041,6 +3057,16 @@ pub const Surface = extern struct {
         // word and returns false. We can use this to handle the context menu
         // opening under normal scenarios.
         if (!consumed and button == .right) {
+            // Only offer to copy a link if one was under the pointer.
+            // The menu hides the item while its action is disabled.
+            if (priv.action_group) |group| copy_link: {
+                const action: *gio.SimpleAction = gobject.ext.cast(
+                    gio.SimpleAction,
+                    group.as(gio.ActionMap).lookupAction("copy-link") orelse break :copy_link,
+                ) orelse break :copy_link;
+                action.setEnabled(@intFromBool(core_surface.contextMenuLink() != null));
+            }
+
             signals.menu.impl.emit(
                 self,
                 null,
