@@ -2958,11 +2958,6 @@ pub fn cursorSetSemanticContent(self: *Screen, t: union(enum) {
         },
 
         .prompt => |kind| {
-            // A prompt at the left edge never continues the row above.
-            if (kind != .right and cursor.x == 0 and cursor.page_row.wrap_continuation) {
-                cursor.page_row.wrap_continuation = false;
-                if (cursor.page_pin.up(1)) |up| up.rowAndCell().row.wrap = false;
-            }
             self.semantic_prompt.seen = true;
             cursor.semantic_content = .prompt;
             cursor.semantic_content_clear_eol = false;
