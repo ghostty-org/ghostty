@@ -746,27 +746,31 @@ fn cursorPageReplaced(self: *Screen) void {
     self.cursorReload();
 }
 
-/// Clone the cells in columns [x_start, x_end) of a source row into
-/// the row at `dst_y` of the given node's page, increasing the node's
-/// capacity as necessary to fit the managed memory (styles,
-/// hyperlinks, etc.) of the copied cells.
+/// Copy the cells in columns [x_start, x_end) of a row from another
+/// page into row `dst_y` of the given node. This always succeeds,
+/// because callers are in the middle of moving rows and can't undo
+/// that.
 ///
-/// This is the Screen-level analog of PageList.cloneRowGrowCapacity:
-/// capacity increases are routed through Screen.increaseCapacity so
-/// that the cursor's style/hyperlink references are migrated when the
-/// destination node is the cursor's page.
+/// This is PageList.cloneRowGrowCapacity for part of a row, and it
+/// makes room the same way: grow the page, then split it, then leave
+/// out what doesn't fit. Growing and splitting go through Screen, so
+/// the cursor's style and hyperlink follow the cursor when the
+/// destination is the cursor's page.
 ///
-/// Since increasing capacity replaces the node in the page list, the
-/// (possibly replaced) node is returned and the caller must use it in
-/// place of the old node. Tracked pins are updated automatically. The
-/// source must NOT be on the given node since the node's page memory
-/// may be freed on capacity increase.
+/// Returns the node that holds the row afterwards, which the caller
+/// must use in place of `node`. After a split the row may also have
+/// a new index in that node. Tracked pins are updated automatically,
+/// so track a pin on the row if you need to find it again:
 ///
-/// Callers use this mid-mutation (after rows have been rotated or
-/// shifted), so a failure can't be propagated without leaving the
-/// page list half-mutated (and corrupt). If the capacity can't be
-/// increased (system OOM or the page is already at max capacity),
-/// this panics: a crash is better than corruption.
+/// ```zig
+/// const pin = try self.pages.trackPin(.{ .node = node, .y = y });
+/// defer self.pages.untrackPin(pin);
+/// _ = self.clonePartialRowGrowCapacity(node, y, src_page, src_row, 0, cols);
+/// // The row is now at pin.node and pin.y.
+/// ```
+///
+/// The source must NOT be on `node`, since growing frees that page's
+/// memory.
 pub fn clonePartialRowGrowCapacity(
     self: *Screen,
     node: *PageList.List.Node,
@@ -779,32 +783,60 @@ pub fn clonePartialRowGrowCapacity(
     assert(src_page != node.page());
 
     var current = node;
+    var y = dst_y;
     while (true) {
         const cur_page: *Page = current.page();
-        const cur_rows = cur_page.rows.ptr(cur_page.memory.ptr);
+        const cur_row = &cur_page.rows.ptr(cur_page.memory.ptr)[y];
         cur_page.clonePartialRowFrom(
             src_page,
-            &cur_rows[dst_y],
+            cur_row,
             src_row,
             x_start,
             x_end,
         ) catch |err| {
-            // Adjust our page capacity to make room for what we
-            // didn't have space for and retry the copy.
+            // Make room for what didn't fit and retry the copy.
             current = self.increaseCapacity(
                 current,
                 PageList.IncreaseCapacity.forCloneError(err),
-            ) catch |e| switch (e) {
-                // We can't gracefully recover from either of these
-                // here: our callers have already rotated or shifted
-                // rows, so returning an error would leave the page
-                // list half-mutated (and corrupt), so a crash is
-                // better.
-                error.OutOfMemory,
-                => @panic("increaseCapacity system allocator OOM"),
+            ) catch |grow_err| {
+                split: {
+                    // OutOfSpace means the page is at its maximum
+                    // size. Anything else is an allocation failure,
+                    // which a split can't fix.
+                    if (grow_err != error.OutOfSpace) break :split;
 
-                error.OutOfSpace,
-                => @panic("increaseCapacity OutOfSpace"),
+                    // The split can move the cursor's row. Its style
+                    // and hyperlink then move with it, and adding
+                    // them can replace a page again. A tracked pin
+                    // on our row follows all of that.
+                    const pin = self.pages.trackPin(.{
+                        .node = current,
+                        .y = @intCast(y),
+                    }) catch break :split;
+                    defer self.pages.untrackPin(pin);
+                    self.split(.{
+                        .node = current,
+                        .y = current.rows() / 2,
+                    }) catch break :split;
+                    current = pin.node;
+                    y = pin.y;
+                    continue;
+                }
+
+                // Last resort: keep the row's text and whatever
+                // else fits.
+                log.warn(
+                    "row copy dropped managed memory that did not fit err={}",
+                    .{grow_err},
+                );
+                cur_page.clonePartialRowFromLossy(
+                    src_page,
+                    cur_row,
+                    src_row,
+                    x_start,
+                    x_end,
+                );
+                return current;
             };
 
             continue;
@@ -1240,13 +1272,17 @@ fn cursorScrollAboveRotate(
             fastmem.rotateOnceR(Row, cur_rows[0..cur_page.size.rows]);
         }
 
+        // Mark dirty on the page, since we are dirtying all rows with this.
+        // This comes before the copy: if the copy splits the page, the
+        // split passes the flag on to the new page.
+        current.page().dirty = true;
+
         // Copy the last row of the previous page to the top of current.
-        // If the current page doesn't have enough capacity for the
-        // managed memory of the copied row (styles, hyperlinks, etc.)
-        // then its capacity is increased and the copy retried, which
-        // may replace `current` in the page list. Our loop condition
-        // guarantees `current` is never the cursor page, and `prev` is
-        // unaffected by the replacement.
+        // Making room for the row's managed memory (styles, hyperlinks,
+        // etc.) may replace or split `current`, so we take the returned
+        // node. A split leaves row 0 on its first half, which is still
+        // the node right after `prev`. Our loop condition guarantees
+        // `current` is never the cursor page, and `prev` is unaffected.
         {
             const prev_page = prev.page();
             const prev_rows = prev_page.rows.ptr(prev_page.memory.ptr);
@@ -1259,9 +1295,6 @@ fn cursorScrollAboveRotate(
                 self.pages.cols,
             );
         }
-
-        // Mark dirty on the page, since we are dirtying all rows with this.
-        current.page().dirty = true;
     }
 
     // Our current is our cursor page, we need to rotate down from
@@ -2616,17 +2649,31 @@ fn splitForCapacity(
         pin.node.rows(),
     )).total_size;
 
+    // If our bytes above are less than bytes below, we move the pin
+    // to split down one since splitting includes the pinned row in
+    // the new node.
+    try self.split(if (bytes_above < bytes_below)
+        pin.down(1) orelse pin
+    else
+        pin);
+}
+
+/// Split a page like PageList.split and keep the cursor valid.
+///
+/// A cursor with a style or hyperlink holds a reference to it in the
+/// cursor's page. If the split moves the cursor's row to the new page,
+/// this moves those references with it and updates the cursor's cached
+/// row and cell. Always split through this function when the page may
+/// be the cursor's page.
+fn split(
+    self: *Screen,
+    pin: Pin,
+) PageList.SplitError!void {
     // We need to track the old cursor pin because if our split
     // moves the cursor pin we need to update our accounting.
     const old_cursor = self.cursor.page_pin.*;
 
-    // If our bytes above are less than bytes below, we move the pin
-    // to split down one since splitting includes the pinned row in
-    // the new node.
-    try self.pages.split(if (bytes_above < bytes_below)
-        pin.down(1) orelse pin
-    else
-        pin);
+    try self.pages.split(pin);
 
     // Cursor didn't change nodes, we're done.
     if (self.cursor.page_pin.node == old_cursor.node) return;
@@ -2635,12 +2682,17 @@ fn splitForCapacity(
     // cursorChangePin to move to the new pin. The old node is guaranteed
     // to still exist, just not the row.
     //
-    // Note that page_row and all that will be invalid, it points to the
-    // new node, but at the time of writing this we don't need any of that
-    // to be right in cursorChangePin.
+    // Note that page_row and page_cell are stale until we reload them
+    // below. cursorChangePin doesn't need them to be right.
     const new_cursor = self.cursor.page_pin.*;
     self.cursor.page_pin.* = old_cursor;
     self.cursorChangePin(new_cursor);
+
+    // The cached row and cell still point into the old page, and
+    // cursorChangePin doesn't update them.
+    const page_rac = self.cursor.page_pin.rowAndCell();
+    self.cursor.page_row = page_rac.row;
+    self.cursor.page_cell = page_rac.cell;
 }
 
 /// Append a grapheme to the given cell within the current cursor row.
@@ -12186,12 +12238,114 @@ test "Screen setAttribute splits page on OutOfSpace at max styles" {
     // The cursor should have a valid non-default style_id
     try testing.expect(s.cursor.style_id != style.default_id);
 
+    // The cached row and cell should match the cursor's pin
+    const page_rac = s.cursor.page_pin.rowAndCell();
+    try testing.expect(s.cursor.page_row == page_rac.row);
+    try testing.expect(s.cursor.page_cell == page_rac.cell);
+
     // The page should have been split
     const page_was_split = s.cursor.page_pin.node != node_before_set or
         node_before_set.next != null or
         node_before_set.prev != null or
         s.cursor.page_pin.node != original_node;
     try testing.expect(page_was_split);
+}
+
+test "Screen clonePartialRowGrowCapacity into a page with a full style set" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // The source row is on a page of its own. Its cells alternate
+    // between bold and italic.
+    var src = try Page.init(.{ .cols = 10, .rows = 1, .styles = 8 });
+    defer src.deinit();
+    for (0..src.size.cols) |x| {
+        const rac = src.getRowAndCell(x, 0);
+        rac.cell.* = .init(@intCast('A' + x));
+        rac.cell.style_id = try src.styles.add(src.memory, .{ .flags = .{
+            .bold = x % 2 == 0,
+            .italic = x % 2 == 1,
+        } });
+        rac.row.styled = true;
+    }
+
+    for ([_]struct { rows: size.CellCountInt, split: bool }{
+        // The page is split, and the new half has room for the row.
+        .{ .rows = 10, .split = true },
+        // A page of one row can't be split, so the row is copied
+        // without the styles that don't fit.
+        .{ .rows = 1, .split = false },
+    }) |case| {
+        var s = try init(io, alloc, .{
+            .cols = 10,
+            .rows = case.rows,
+            .max_scrollback_bytes = 0,
+        });
+        defer s.deinit();
+
+        // The destination is the last row. The cursor is on it and
+        // bold, so the page already has the bold style.
+        s.cursorAbsolute(0, case.rows - 1);
+        try s.setAttribute(.bold);
+
+        // Grow the style set as far as it goes, then use up every id.
+        while (s.cursor.page_pin.node.page().capacity.styles <
+            std.math.maxInt(size.StyleCountInt))
+        {
+            _ = try s.increaseCapacity(s.cursor.page_pin.node, .styles);
+        }
+        const node = s.cursor.page_pin.node;
+        {
+            const page = node.page();
+            page.pauseIntegrityChecks(true);
+            defer page.pauseIntegrityChecks(false);
+            var n: u24 = 1;
+            while (true) : (n += 1) _ = page.styles.add(
+                page.memory,
+                .{ .bg_color = .rgb(@bitCast(n)) },
+            ) catch break;
+        }
+
+        // A tracked pin tells us where the row is afterwards.
+        const pin = try s.pages.trackPin(.{ .node = node, .y = case.rows - 1 });
+        defer s.pages.untrackPin(pin);
+        const result = s.clonePartialRowGrowCapacity(
+            node,
+            pin.y,
+            &src,
+            src.getRow(0),
+            0,
+            src.size.cols,
+        );
+        try testing.expectEqual(pin.node, result);
+        try testing.expectEqual(case.split, result != node);
+        try testing.expectEqual(@as(usize, if (case.split) 2 else 1), s.pages.totalPages());
+
+        // The cursor followed its row and kept its style.
+        try testing.expectEqual(result, s.cursor.page_pin.node);
+        try testing.expect(s.cursor.style.flags.bold);
+        try testing.expect(s.cursor.style_id != style.default_id);
+        s.assertIntegrity();
+
+        // Every cell keeps its text. Bold always fits, because the
+        // page already has it. Italic only fits after a split.
+        const page = result.page();
+        try page.verifyIntegrity(alloc);
+        for (page.getCells(page.getRow(pin.y)), 0..) |cell, x| {
+            try testing.expectEqual(@as(u21, @intCast('A' + x)), cell.content.codepoint.data);
+
+            const bold = x % 2 == 0;
+            if (!bold and !case.split) {
+                try testing.expectEqual(style.default_id, cell.style_id);
+                continue;
+            }
+            try testing.expect(cell.style_id != style.default_id);
+            const cell_style = page.styles.get(page.memory, cell.style_id);
+            try testing.expectEqual(bold, cell_style.flags.bold);
+            try testing.expectEqual(!bold, cell_style.flags.italic);
+        }
+    }
 }
 
 test "Screen: promptClickMove line right basic" {

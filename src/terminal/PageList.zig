@@ -4066,6 +4066,8 @@ pub const SplitError = error{
 /// above" by splitting the row following the desired split row.
 ///
 /// Since the split happens below the pin, the pin remains valid.
+///
+/// The new page is dirty if the original page was.
 pub fn split(
     self: *PageList,
     p: Pin,
@@ -4141,6 +4143,11 @@ pub fn split(
         page.resetRow(row);
     }
     page.size.rows -= y_end - y_start;
+
+    // A dirty page means that all of its rows are dirty. That is
+    // still true for the rows we moved, and copying them didn't
+    // copy the page's flag.
+    target.page().dirty = page.dirty;
 
     self.pages.insertAfter(original_node, target);
 }
@@ -6061,14 +6068,32 @@ fn destroyNodeExt(
     pool.nodes.destroy(node);
 }
 
-/// Clone the given source row into the row at `dst_y` of the given
-/// node's page, increasing the node's capacity as necessary to fit the
-/// source row's managed memory (styles, hyperlinks, etc.).
+/// Copy a row from another page into row `dst_y` of the given node.
+/// This always succeeds, because callers are in the middle of moving
+/// rows and can't undo that.
 ///
-/// Since increasing capacity replaces the node in the page list, the
-/// (possibly replaced) node is returned and the caller must use it in
-/// place of the old node. The source must NOT be on the given node
-/// since the node's page memory may be freed on capacity increase.
+/// If the page has no room for the row's managed memory (styles,
+/// hyperlinks, graphemes), room is made in this order:
+///
+///   1. Grow the page, which replaces the node.
+///   2. At the maximum size, split the page in half and retry on the
+///      half that holds the row, as often as it takes.
+///   3. If the row is alone on its page and still doesn't fit, or an
+///      allocation fails, copy it without the items that don't fit
+///      and log a warning.
+///
+/// Returns the node that holds the row afterwards, which the caller
+/// must use in place of `node`:
+///
+/// ```zig
+/// node = self.cloneRowGrowCapacity(node, y, src_page, src_row);
+/// ```
+///
+/// After a split the row may also have a new index in that node.
+/// Track a pin on the row if you need to find it again.
+///
+/// The source must NOT be on `node`, since growing frees that page's
+/// memory.
 fn cloneRowGrowCapacity(
     self: *PageList,
     node: *List.Node,
@@ -6079,32 +6104,56 @@ fn cloneRowGrowCapacity(
     assert(src_page != node.page());
 
     var current = node;
+    var y = dst_y;
     while (true) {
         const cur_page = current.page();
-        const cur_rows = cur_page.rows.ptr(cur_page.memory.ptr);
+        const cur_row = &cur_page.rows.ptr(cur_page.memory.ptr)[y];
         cur_page.cloneRowFrom(
             src_page,
-            &cur_rows[dst_y],
+            cur_row,
             src_row,
         ) catch |err| {
-            // Adjust our page capacity to make room for what we
-            // didn't have space for.
+            // Make room for what didn't fit and retry the row copy.
             current = self.increaseCapacity(
                 current,
                 IncreaseCapacity.forCloneError(err),
-            ) catch |e| switch (e) {
-                // We can't gracefully recover from either of these
-                // here: our callers have already rotated rows, so
-                // returning an error would leave the page list
-                // half-mutated (and corrupt), so a crash is better.
-                error.OutOfMemory,
-                => @panic("increaseCapacity system allocator OOM"),
+            ) catch |grow_err| {
+                split: {
+                    // OutOfSpace means the page is at its maximum
+                    // size. Anything else is an allocation failure,
+                    // which a split can't fix.
+                    if (grow_err != error.OutOfSpace) break :split;
 
-                error.OutOfSpace,
-                => @panic("increaseCapacity OutOfSpace"),
+                    // Rows from `mid` on move to a new node after
+                    // this one. Follow our row if it moved.
+                    const mid = current.rows() / 2;
+                    self.split(.{
+                        .node = current,
+                        .y = @intCast(mid),
+                    }) catch break :split;
+                    if (y >= mid) {
+                        current = current.next.?;
+                        y -= mid;
+                    }
+                    continue;
+                }
+
+                // Last resort: keep the row's text and whatever
+                // else fits.
+                log.warn(
+                    "row copy dropped managed memory that did not fit err={}",
+                    .{grow_err},
+                );
+                cur_page.clonePartialRowFromLossy(
+                    src_page,
+                    cur_row,
+                    src_row,
+                    0,
+                    cur_page.size.cols,
+                );
+                return current;
             };
 
-            // Retry the row copy with the increased capacity.
             continue;
         };
 
@@ -6182,11 +6231,11 @@ pub fn eraseRow(
         //    6         6         6  |      7
         //    7         7         7 <'      4
         //
-        // The copy may replace the destination node in order to
-        // increase its capacity. We can discard the replacement
-        // because we advance to the next node below, and the
-        // replacement is already linked in its place (so e.g. the
-        // `node.prev` access in the pin fixups below is correct).
+        // The copy may replace or split the destination node to make
+        // room. We can discard the result because we advance to the
+        // next node below, and the node that holds the copied row is
+        // always linked right before it (so e.g. the `node.prev`
+        // access in the pin fixups below is correct).
         _ = self.cloneRowGrowCapacity(
             node,
             node.rows() - 1,
@@ -6348,11 +6397,11 @@ pub fn eraseRowBounded(
         const next_page = next.page();
         const next_rows = next_page.rows.ptr(next_page.memory.ptr);
 
-        // The copy may replace the destination node in order to
-        // increase its capacity. We can discard the replacement
-        // because we advance to the next node below, and the
-        // replacement is already linked in its place (so e.g. the
-        // `node.prev` access in the pin fixups below is correct).
+        // The copy may replace or split the destination node to make
+        // room. We can discard the result because we advance to the
+        // next node below, and the node that holds the copied row is
+        // always linked right before it (so e.g. the `node.prev`
+        // access in the pin fixups below is correct).
         _ = self.cloneRowGrowCapacity(
             node,
             node.rows() - 1,
@@ -22376,6 +22425,23 @@ test "PageList split single row page returns OutOfSpace" {
     const result = s.split(split_pin);
 
     try testing.expectError(error.OutOfSpace, result);
+}
+
+test "PageList split keeps the page dirty flag" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    for ([_]bool{ false, true }) |dirty| {
+        var s = try init(alloc, .{ .cols = 10, .rows = 10, .max_size = 0 });
+        defer s.deinit();
+
+        // A dirty page means that all of its rows are dirty, so the
+        // rows that move to the new page have to stay dirty.
+        s.pages.first.?.page().dirty = dirty;
+        try s.split(.{ .node = s.pages.first.?, .y = 5, .x = 0 });
+        try testing.expectEqual(dirty, s.pages.first.?.page().dirty);
+        try testing.expectEqual(dirty, s.pages.first.?.next.?.page().dirty);
+    }
 }
 
 test "PageList split moves tracked pins" {
