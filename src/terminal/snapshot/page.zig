@@ -1506,6 +1506,67 @@ test "decode normalizes invalid grid semantics" {
     try std.testing.expect(!third.hasGrapheme());
 }
 
+test "round trip keeps every grapheme of a full page" {
+    const testing = std.testing;
+
+    // Fill a page's grapheme memory to the last chunk, then check that a
+    // round trip restores every cluster. Every cell but the last holds a
+    // one-chunk suffix. The last cell holds a longer suffix, which the
+    // decoder reaches when only that suffix's own chunks are left.
+    //
+    // Each case is the length of the last suffix in codepoints. A chunk
+    // holds four codepoints, so the lengths are the first to need 2, 3,
+    // 4, 5 and 9 chunks, plus the longest a cell can store.
+    const suffix: [terminal_page.grapheme_max_len]u21 = @splat(0x0301);
+    for ([_]usize{ 5, 9, 13, 17, 33, 64 }) |last_len| {
+        var page = try TerminalPage.init(.{
+            .cols = 64,
+            .rows = 8,
+            .grapheme_bytes = 8192,
+        });
+        defer page.deinit();
+
+        // A chunk is 16 bytes. `last` is the index of the last cell,
+        // chosen so that its suffix uses up the remaining chunks.
+        const chunks = @divExact(page.grapheme_alloc.capacityBytes(), 16);
+        const last = chunks - (try std.math.divCeil(usize, last_len, 4));
+        for (0..last + 1) |i| {
+            const rac = page.getRowAndCell(i % 64, i / 64);
+            rac.cell.* = .init('a');
+            try page.setGraphemes(
+                rac.row,
+                rac.cell,
+                suffix[0..if (i == last) last_len else 1],
+            );
+        }
+
+        // Every chunk is in use.
+        try testing.expectEqual(
+            page.grapheme_alloc.capacityBytes(),
+            page.grapheme_alloc.usedBytes(page.memory),
+        );
+
+        var encoded: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer encoded.deinit();
+        try encodePayload(&page, &encoded.writer);
+
+        var reader: std.Io.Reader = .fixed(encoded.written());
+        var decoded = try decodePayload(&reader, testing.allocator);
+        defer decoded.deinit();
+        try decoded.verifyIntegrity(testing.allocator);
+
+        try testing.expectEqual(
+            page.capacity.grapheme_bytes,
+            decoded.capacity.grapheme_bytes,
+        );
+        for (0..last + 1) |i| try testing.expectEqualSlices(
+            u21,
+            page.lookupGrapheme(page.getRowAndCell(i % 64, i / 64).cell).?,
+            decoded.lookupGrapheme(decoded.getRowAndCell(i % 64, i / 64).cell) orelse &.{},
+        );
+    }
+}
+
 test "decode rejects capacity exceeding maximum page size" {
     const cases = [_]Header{
         .{

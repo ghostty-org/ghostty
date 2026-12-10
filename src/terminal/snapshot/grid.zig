@@ -1314,6 +1314,11 @@ fn normalizeWide(row: *const TerminalRow, cells: []TerminalCell, x: usize) void 
 }
 
 /// Decode the grapheme suffix section into already decoded cells.
+///
+/// Each entry is attached to its cell in one step, so a cell never holds
+/// a cluster cut short by a full page. If the page's grapheme capacity
+/// cannot hold an entry, the cell stays a plain codepoint and decoding
+/// continues with the next entry.
 fn decodeGraphemes(
     page: *TerminalPage,
     reader: *std.Io.Reader,
@@ -1366,57 +1371,70 @@ fn decodeGraphemes(
             continue;
         };
 
-        var accept = true;
+        // Collect the entry's codepoints, then attach them with a single
+        // allocation of the exact size.
+        //
+        // Appending one codepoint at a time needs more room than the
+        // finished cluster uses. Grapheme memory is handed out in chunks
+        // of four codepoints, and a cluster that outgrows its chunks is
+        // copied to a larger allocation while the old one is still held.
+        // A 64 codepoint cluster ends up in 16 chunks, but its last
+        // growth step holds 15 chunks while it allocates 16 more. A page
+        // sized for the finished clusters can't supply that, and the
+        // cluster would be lost.
+        var cps: [terminal_page.grapheme_max_len]u21 = undefined;
+        var len: usize = 0;
         var index: usize = 0;
         while (index < cp_count) {
             const buffered = reader.buffered();
             if (buffered.len >= 4) {
                 const n = @min(cp_count - index, buffered.len / 4);
-                for (0..n) |i| applyGraphemeSuffix(
-                    page,
-                    resolved.row,
-                    resolved.cell,
-                    &accept,
+                for (0..n) |i| collectGraphemeSuffix(
+                    &cps,
+                    &len,
                     std.mem.readInt(u32, buffered[i * 4 ..][0..4], .little),
                 );
                 reader.toss(n * 4);
                 index += n;
             } else {
-                applyGraphemeSuffix(
-                    page,
-                    resolved.row,
-                    resolved.cell,
-                    &accept,
+                collectGraphemeSuffix(
+                    &cps,
+                    &len,
                     try io.readInt(reader, u32),
                 );
                 index += 1;
             }
         }
+
+        // An entry with no valid codepoint leaves its cell as it is.
+        if (len == 0) continue;
+
+        // An entry the page has no room for is dropped. `setGraphemes`
+        // changes nothing when it fails, so the cell stays a plain
+        // codepoint.
+        page.setGraphemes(
+            resolved.row,
+            resolved.cell,
+            cps[0..len],
+        ) catch {};
     }
 }
 
-/// Attach one decoded suffix codepoint to its resolved target cell.
+/// Add one decoded codepoint to the suffix collected for an entry.
 ///
-/// If native capacity is exhausted, any prefix already attached is removed
-/// so the cell never exposes a truncated cluster, and `accept` latches
-/// false so the entry's remaining codepoints are consumed but dropped.
-fn applyGraphemeSuffix(
-    page: *TerminalPage,
-    row: *TerminalRow,
-    cell: *TerminalCell,
-    accept: *bool,
+/// `cps` is the buffer and `len` is the number of codepoints collected so
+/// far. NUL and values that are not Unicode scalars are skipped. A cell
+/// stores at most `grapheme_max_len` suffix codepoints, so once the buffer
+/// is full the rest of the entry is skipped too.
+fn collectGraphemeSuffix(
+    cps: *[terminal_page.grapheme_max_len]u21,
+    len: *usize,
     cp: u32,
 ) void {
-    if (!accept.*) return;
     if (cp == 0 or !validScalar(cp)) return;
-
-    page.appendGrapheme(row, cell, @intCast(cp)) catch {
-        if (cell.hasGrapheme()) {
-            page.clearGrapheme(cell);
-            page.updateRowGraphemeFlag(row);
-        }
-        accept.* = false;
-    };
+    if (len.* == cps.len) return;
+    cps[len.*] = @intCast(cp);
+    len.* += 1;
 }
 
 /// The encoded word for one native cell and its hyperlink ID.
@@ -2137,7 +2155,68 @@ test "grid drops undeliverable grapheme entries" {
     try testing.expect(!page.getRowAndCell(3, 0).cell.hasGrapheme());
 }
 
-test "grid drops a complete grapheme when capacity fails mid-cluster" {
+test "grid drops a complete grapheme that exceeds capacity" {
+    const testing = std.testing;
+    var page = try TerminalPage.init(.{
+        .cols = 5,
+        .rows = 1,
+        .grapheme_bytes = 512,
+    });
+    defer page.deinit();
+    var style_remap = try StyleRemap.init(testing.allocator);
+    defer style_remap.deinit(testing.allocator);
+    var hyperlink_remap = try HyperlinkRemap.init(testing.allocator);
+    defer hyperlink_remap.deinit(testing.allocator);
+
+    var payload: [2048]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&payload);
+    try writer.writeByte(@bitCast(Row{ .cell_width = .eight }));
+    try io.writeInt(&writer, u16, 5);
+    for (0..5) |i| try io.writeInt(
+        &writer,
+        u64,
+        @bitCast(Cell{ .kind = 1, .content = @intCast('x' + i) }),
+    );
+
+    // Grapheme memory is handed out in chunks of four codepoints, and
+    // the allocator rounds this page's 512 bytes up to 64 chunks. Each
+    // 64 codepoint entry needs 16 chunks, so four entries fill the page
+    // and the fifth has no room.
+    try io.writeInt(&writer, u32, 5);
+    for (0..5) |x| {
+        try io.writeInt(&writer, u16, 0);
+        try io.writeInt(&writer, u16, @intCast(x));
+        try io.writeInt(&writer, u16, 64);
+        for (0..64) |i| try io.writeInt(
+            &writer,
+            u32,
+            @intCast(0x0300 + i),
+        );
+    }
+
+    var reader: std.Io.Reader = .fixed(writer.buffered());
+    try decode(&page, &reader, &style_remap, &hyperlink_remap);
+    try page.verifyIntegrity(testing.allocator);
+
+    for (0..4) |x| {
+        const cps = page.lookupGrapheme(page.getRowAndCell(x, 0).cell).?;
+        try testing.expectEqual(@as(usize, 64), cps.len);
+        for (cps, 0..) |cp, i| try testing.expectEqual(
+            @as(u21, @intCast(0x0300 + i)),
+            cp,
+        );
+    }
+
+    // The fifth cell keeps its own codepoint and gets no suffix. The row
+    // flag is still set because the other four cells have one.
+    const cell = page.getRowAndCell(4, 0);
+    try testing.expectEqual(@as(u21, @intCast('x' + 4)), cell.cell.codepoint());
+    try testing.expect(!cell.cell.hasGrapheme());
+    try testing.expect(cell.row.grapheme);
+    try testing.expectEqual(@as(usize, 4), page.graphemeCount());
+}
+
+test "grid restores graphemes that fill the capacity" {
     const testing = std.testing;
     var page = try TerminalPage.init(.{
         .cols = 4,
@@ -2150,7 +2229,7 @@ test "grid drops a complete grapheme when capacity fails mid-cluster" {
     var hyperlink_remap = try HyperlinkRemap.init(testing.allocator);
     defer hyperlink_remap.deinit(testing.allocator);
 
-    var payload: [1024]u8 = undefined;
+    var payload: [2048]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&payload);
     try writer.writeByte(@bitCast(Row{ .cell_width = .eight }));
     try io.writeInt(&writer, u16, 4);
@@ -2160,16 +2239,15 @@ test "grid drops a complete grapheme when capacity fails mid-cluster" {
         @bitCast(Cell{ .kind = 1, .content = @intCast('x' + i) }),
     );
 
-    // BitmapAllocator rounds this capacity to 64 four-codepoint chunks. The
-    // first three cells consume 34 chunks. On the fourth cell, appending the
-    // 61st suffix needs 16 new chunks while the old 15-chunk slice is still
-    // live, exceeding capacity and forcing the complete suffix to be dropped.
+    // Four 64 codepoint entries need 16 chunks each, which is exactly
+    // the 64 chunks this page has. All four must be restored, with no
+    // spare room needed while decoding.
     try io.writeInt(&writer, u32, 4);
-    for ([_]u16{ 64, 64, 8, 61 }, 0..) |count, x| {
+    for (0..4) |x| {
         try io.writeInt(&writer, u16, 0);
         try io.writeInt(&writer, u16, @intCast(x));
-        try io.writeInt(&writer, u16, count);
-        for (0..count) |i| try io.writeInt(
+        try io.writeInt(&writer, u16, 64);
+        for (0..64) |i| try io.writeInt(
             &writer,
             u32,
             @intCast(0x0300 + i),
@@ -2180,11 +2258,96 @@ test "grid drops a complete grapheme when capacity fails mid-cluster" {
     try decode(&page, &reader, &style_remap, &hyperlink_remap);
     try page.verifyIntegrity(testing.allocator);
 
-    const cell = page.getRowAndCell(3, 0);
-    try testing.expectEqual(@as(u21, @intCast('x' + 3)), cell.cell.codepoint());
-    try testing.expect(!cell.cell.hasGrapheme());
-    try testing.expect(cell.row.grapheme);
-    try testing.expectEqual(@as(usize, 3), page.graphemeCount());
+    // Every chunk is in use.
+    try testing.expectEqual(
+        page.grapheme_alloc.capacityBytes(),
+        page.grapheme_alloc.usedBytes(page.memory),
+    );
+    for (0..4) |x| {
+        const cps = page.lookupGrapheme(page.getRowAndCell(x, 0).cell).?;
+        try testing.expectEqual(@as(usize, 64), cps.len);
+        for (cps, 0..) |cp, i| try testing.expectEqual(
+            @as(u21, @intCast(0x0300 + i)),
+            cp,
+        );
+    }
+}
+
+test "grid caps a grapheme entry at the native cluster length" {
+    const testing = std.testing;
+    var page = try TerminalPage.init(.{
+        .cols = 3,
+        .rows = 1,
+        .grapheme_bytes = 512,
+    });
+    defer page.deinit();
+    var style_remap = try StyleRemap.init(testing.allocator);
+    defer style_remap.deinit(testing.allocator);
+    var hyperlink_remap = try HyperlinkRemap.init(testing.allocator);
+    defer hyperlink_remap.deinit(testing.allocator);
+
+    var payload: [1024]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&payload);
+    try writer.writeByte(@bitCast(Row{ .cell_width = .eight }));
+    try io.writeInt(&writer, u16, 3);
+    for (0..3) |i| try io.writeInt(
+        &writer,
+        u64,
+        @bitCast(Cell{ .kind = 1, .content = @intCast('x' + i) }),
+    );
+
+    try io.writeInt(&writer, u32, 3);
+    // More codepoints than a cell can store: one invalid scalar, then
+    // 80 valid ones. The invalid one doesn't count toward the limit, so
+    // the first 64 valid codepoints are kept.
+    try io.writeInt(&writer, u16, 0);
+    try io.writeInt(&writer, u16, 0);
+    try io.writeInt(&writer, u16, 81);
+    try io.writeInt(&writer, u32, 0xD800);
+    for (0..80) |i| try io.writeInt(
+        &writer,
+        u32,
+        @intCast(0x0300 + i),
+    );
+    // No valid codepoint at all, so the cell stays a plain codepoint.
+    try io.writeInt(&writer, u16, 0);
+    try io.writeInt(&writer, u16, 1);
+    try io.writeInt(&writer, u16, 3);
+    try io.writeInt(&writer, u32, 0);
+    try io.writeInt(&writer, u32, 0xD800);
+    try io.writeInt(&writer, u32, 0x110000);
+    // A normal entry. It is only read correctly if both entries above
+    // were consumed in full, skipped codepoints included.
+    try io.writeInt(&writer, u16, 0);
+    try io.writeInt(&writer, u16, 2);
+    try io.writeInt(&writer, u16, 1);
+    try io.writeInt(&writer, u32, 0x0301);
+
+    var reader: std.Io.Reader = .fixed(writer.buffered());
+    try decode(&page, &reader, &style_remap, &hyperlink_remap);
+    try page.verifyIntegrity(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), reader.bufferedLen());
+
+    const capped = page.lookupGrapheme(page.getRowAndCell(0, 0).cell).?;
+    try testing.expectEqual(
+        @as(usize, terminal_page.grapheme_max_len),
+        capped.len,
+    );
+    for (capped, 0..) |cp, i| try testing.expectEqual(
+        @as(u21, @intCast(0x0300 + i)),
+        cp,
+    );
+
+    const empty = page.getRowAndCell(1, 0).cell;
+    try testing.expectEqual(@as(u21, 'y'), empty.codepoint());
+    try testing.expect(!empty.hasGrapheme());
+
+    try testing.expectEqualSlices(
+        u21,
+        &.{0x0301},
+        page.lookupGrapheme(page.getRowAndCell(2, 0).cell).?,
+    );
+    try testing.expectEqual(@as(usize, 2), page.graphemeCount());
 }
 
 test "grid encodes rows at their narrowest width" {
