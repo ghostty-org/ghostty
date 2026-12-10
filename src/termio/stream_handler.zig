@@ -127,6 +127,7 @@ pub const StreamHandler = struct {
         self.xt_checksum_report = config.xt_checksum_report;
         self.terminal.setDefaultCursorStyle(config.cursor_style);
         self.terminal.setDefaultCursorBlink(config.cursor_blink);
+        self.terminal.cursor.ignore_blink_mode = config.cursor_blink != null;
         self.terminal.setDefaultXtChecksum(config.xt_checksum_extension);
 
         // The config could have changed any of our colors, but the mode
@@ -296,6 +297,9 @@ pub const StreamHandler = struct {
             .reset_mode => try self.setMode(value.mode, false),
             .save_mode => self.terminal.modes.save(value.mode),
             .restore_mode => {
+                // Restoring writes the mode before setMode can check it.
+                if (self.terminal.ignoresModeChange(value.mode)) return;
+
                 // For restore mode we have to restore but if we set it, we
                 // always have to call setMode because setting some modes have
                 // side effects and we want to make sure we process those.
@@ -644,40 +648,9 @@ pub const StreamHandler = struct {
         // terminal locks because it is only called from process() which
         // grabs the lock.
 
-        // If we are setting cursor blinking, we ignore it if we have
-        // a default cursor blink setting set. This is a really weird
-        // behavior so this comment will go deep into trying to explain it.
-        //
-        // There are two ways to set cursor blinks: DECSCUSR (CSI _ q)
-        // and DEC mode 12. DECSCUSR is the modern approach and has a
-        // way to revert to the "default" (as defined by the terminal)
-        // cursor style and blink by doing "CSI 0 q". DEC mode 12 controls
-        // blinking and is either on or off and has no way to set a
-        // default. DEC mode 12 is also the more antiquated approach.
-        //
-        // The problem is that if the user specifies a desired default
-        // cursor blink with `cursor-style-blink`, the moment a running
-        // program uses DEC mode 12, the cursor blink can never be reset
-        // to the default without an explicit DECSCUSR. But if a program
-        // is using mode 12, it is by definition not using DECSCUSR.
-        // This makes for somewhat annoying interactions where a poorly
-        // (or legacy) behaved program will stop blinking, and it simply
-        // never restarts.
-        //
-        // To get around this, we have a special case where if the user
-        // specifies some explicit default cursor blink desire, we ignore
-        // DEC mode 12. We allow DECSCUSR to still set the cursor blink
-        // because programs using DECSCUSR usually are well behaved and
-        // reset the cursor blink to the default when they exit.
-        //
-        // To be extra safe, users can also add a manual `CSI 0 q` to
-        // their shell config when they render prompts to ensure the
-        // cursor is exactly as they request.
-        if (mode == .cursor_blinking and
-            self.terminal.cursor.default_blink != null)
-        {
-            return;
-        }
+        // A configured `cursor-style-blink` keeps programs from turning
+        // blinking off with DEC mode 12. See `Cursor.ignore_blink_mode`.
+        if (self.terminal.ignoresModeChange(mode)) return;
 
         // We first always set the raw mode on our mode state.
         self.terminal.modes.set(mode, enabled);
