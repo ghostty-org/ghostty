@@ -1,0 +1,47 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $GhosttyProgramStatusWindow: Adw.ApplicationWindow {
+  title: _("Ghostty: Program Status");
+  icon-name: "com.mitchellh.ghostty";
+  default-width: 560;
+  default-height: 420;
+
+  content: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {
+      title-widget: Adw.WindowTitle {
+        title: _("Program Status");
+      };
+    }
+
+    Gtk.Stack stack {
+      Gtk.StackPage {
+        name: "empty";
+
+        child: Adw.StatusPage {
+          icon-name: "object-select-symbolic";
+          title: _("Nothing to Report");
+          description: _("Programs that report what they are doing show up here.");
+        };
+      }
+
+      Gtk.StackPage {
+        name: "list";
+
+        child: Gtk.ScrolledWindow {
+          hscrollbar-policy: never;
+
+          Gtk.ListView view {
+            single-click-activate: true;
+            activate => $row_activated();
+
+            styles [
+              "rich-list",
+            ]
+          }
+        };
+      }
+    }
+  };
+}

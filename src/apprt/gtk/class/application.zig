@@ -41,6 +41,7 @@ const Surface = @import("surface.zig").Surface;
 const SplitTree = @import("split_tree.zig").SplitTree;
 const Window = @import("window.zig").Window;
 const Tab = @import("tab.zig").Tab;
+const ProgramStatusWindow = @import("program_status_window.zig").ProgramStatusWindow;
 const CloseConfirmationDialog = @import("close_confirmation_dialog.zig").CloseConfirmationDialog;
 const ConfigErrorsDialog = @import("config_errors_dialog.zig").ConfigErrorsDialog;
 const GlobalShortcuts = @import("global_shortcuts.zig").GlobalShortcuts;
@@ -217,6 +218,9 @@ pub const Application = extern struct {
         /// This is a WeakRef because the dialog can close on its own
         /// outside of our own lifecycle and that's okay.
         config_errors_dialog: WeakRef(ConfigErrorsDialog) = .empty,
+
+        /// The program status window, if it's open.
+        program_status_window: WeakRef(ProgramStatusWindow) = .empty,
 
         /// glib source for our signal handler.
         signal_source: ?c_uint = null,
@@ -500,6 +504,14 @@ pub const Application = extern struct {
     /// this wherever possible so we get leak detection in debug/tests.
     pub fn allocator(self: *Self) std.mem.Allocator {
         return self.private().core_app.alloc;
+    }
+
+    /// A surface is going away, so remove its rows from the program
+    /// status window, if it's open.
+    pub fn programStatusSurfaceRemoved(self: *Self, surface: *Surface) void {
+        const win = self.private().program_status_window.get() orelse return;
+        defer win.unref();
+        win.removeSurface(surface);
     }
 
     /// Get the original language that Ghostty was launched with. This returns a
@@ -792,9 +804,7 @@ pub const Application = extern struct {
             .ring_bell => Action.ringBell(target),
 
             .program_status_changed => return Action.programStatusChanged(target),
-
-            // Not shown yet.
-            .toggle_program_status => return false,
+            .toggle_program_status => return Action.toggleProgramStatus(self),
 
             // GTK has no accessibility consumer for this yet.
             .selection_changed => {},
@@ -1195,6 +1205,7 @@ pub const Application = extern struct {
 
     fn syncActionAccelerators(self: *Self) void {
         self.syncActionAccelerator("app.quit", .{ .quit = {} });
+        self.syncActionAccelerator("app.toggle-program-status", .toggle_program_status);
         self.syncActionAccelerator("app.open-config::os-open", .{ .open_config = .os_open });
         self.syncActionAccelerator("app.open-config::new-window", .{ .open_config = .new_window });
         self.syncActionAccelerator("app.reload-config", .{ .reload_config = {} });
@@ -1512,6 +1523,7 @@ pub const Application = extern struct {
             .init("quit", actionQuit, null),
             .init("reload-config", actionReloadConfig, null),
             .init("toggle-quick-terminal", actionToggleQuickTerminal, null),
+            .init("toggle-program-status", actionToggleProgramStatus, null),
             .init("ring-bell", actionRingBell, null),
         };
 
@@ -1624,6 +1636,11 @@ pub const Application = extern struct {
             diag.unref(); // strong ref from get()
         }
         priv.config_errors_dialog.deinit();
+        if (priv.program_status_window.get()) |win| {
+            win.as(gtk.Window).destroy();
+            win.unref(); // strong ref from get()
+        }
+        priv.program_status_window.deinit();
         if (priv.signal_source) |v| {
             if (glib.Source.remove(v) == 0) {
                 log.warn("unable to remove signal source", .{});
@@ -1867,6 +1884,17 @@ pub const Application = extern struct {
         const priv = self.private();
         priv.core_app.performAction(self.rt(), .toggle_quick_terminal) catch |err| {
             log.warn("error toggling quick terminal err={}", .{err});
+        };
+    }
+
+    fn actionToggleProgramStatus(
+        _: *gio.SimpleAction,
+        _: ?*glib.Variant,
+        self: *Self,
+    ) callconv(.c) void {
+        const priv = self.private();
+        priv.core_app.performAction(self.rt(), .toggle_program_status) catch |err| {
+            log.warn("error toggling program status window err={}", .{err});
         };
     }
 
@@ -2837,6 +2865,10 @@ const Action = struct {
                 if (ext.getAncestor(Tab, surface.as(gtk.Widget))) |tab| {
                     tab.updateProgramStatus();
                 }
+                if (Application.default().private().program_status_window.get()) |win| {
+                    defer win.unref();
+                    win.refreshSurface(surface);
+                }
                 break :surface true;
             },
         };
@@ -3176,6 +3208,27 @@ const Action = struct {
             .app => {},
             .surface => |v| v.rt_surface.surface.toggleFullscreen(),
         }
+    }
+
+    /// Close the program status window if it's the active window, and
+    /// otherwise open it or bring it to the front.
+    pub fn toggleProgramStatus(self: *Application) bool {
+        const priv = self.private();
+        if (priv.program_status_window.get()) |win| {
+            defer win.unref();
+            if (win.as(gtk.Window).isActive() != 0) {
+                win.as(gtk.Window).close();
+            } else {
+                win.refreshAll();
+                win.present();
+            }
+            return true;
+        }
+
+        const win = ProgramStatusWindow.new(self);
+        priv.program_status_window.set(win);
+        win.present();
+        return true;
     }
 
     pub fn toggleQuickTerminal(self: *Application) bool {

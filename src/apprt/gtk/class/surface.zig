@@ -2109,6 +2109,7 @@ pub const Surface = extern struct {
             // We do this before deinit in case a callback triggers
             // searching for this surface.
             Application.default().core().deleteSurface(self.rt());
+            Application.default().programStatusSurfaceRemoved(self);
 
             // NOTE: We must deinit the surface in the finalize call and NOT
             // the dispose call because the inspector widget relies on this
