@@ -165,6 +165,12 @@ pub const App = struct {
 
     pub fn clearGlobalShortcuts(_: *App) void {}
 
+    /// Not needed on X11, so it always returns false. See
+    /// `winproto.App.forceActivate`.
+    pub fn forceActivate(_: *App, _: *gtk.Window) bool {
+        return false;
+    }
+
     pub fn supportsQuickTerminal(_: App) bool {
         log.warn("quick terminal is not yet supported on X11", .{});
         return false;

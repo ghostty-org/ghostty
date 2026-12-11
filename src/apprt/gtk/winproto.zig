@@ -3,6 +3,7 @@ const build_options = @import("build_options");
 const Allocator = std.mem.Allocator;
 
 const gdk = @import("gdk");
+const gtk = @import("gtk");
 
 const Config = @import("../../config.zig").Config;
 const input = @import("../../input.zig");
@@ -98,6 +99,16 @@ pub const App = union(Protocol) {
         switch (self.*) {
             inline else => |*v| v.clearGlobalShortcuts(),
         }
+    }
+
+    /// `Window.forceActivate` for a GTK window that has no winproto window
+    /// of its own. The window must be realized. Returns false if the
+    /// window protocol can't, and the caller should fall back to
+    /// `gtk_window_present`.
+    pub fn forceActivate(self: *App, window: *gtk.Window) bool {
+        return switch (self.*) {
+            inline else => |*v| v.forceActivate(window),
+        };
     }
 };
 

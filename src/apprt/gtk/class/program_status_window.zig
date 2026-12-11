@@ -156,8 +156,37 @@ pub const ProgramStatusWindow = extern struct {
         });
     }
 
+    /// Show the window and bring it to the front.
     pub fn present(self: *Self) void {
-        self.as(gtk.Window).present();
+        const window = self.as(gtk.Window);
+        const app = Application.default();
+
+        // When this is asked for from the main menu, GTK pops the menu
+        // down before it runs the action, and gtk_window_present then
+        // proves the request was wanted by naming the menu's popup, which
+        // is already gone. Mutter refuses that and only shows a "Ghostty
+        // is ready" notification.
+        //
+        // Focus stealing prevention keeps other applications from taking
+        // the focus. If one of our windows has it, moving it to this one
+        // takes nothing from anybody, so we can skip the proof. Without
+        // the focus we go through GTK and let the compositor decide, so
+        // that anything on the session bus activating
+        // app.toggle-program-status can't use it to steal the focus.
+        const focused = focused: {
+            const active = app.as(gtk.Application).getActiveWindow() orelse
+                break :focused false;
+            break :focused active.isActive() != 0;
+        };
+
+        // An unmapped window has nothing on the compositor's side to
+        // activate, so GTK has to show it first. Mutter keeps an activation
+        // for a window that hasn't mapped yet, the last one replacing any
+        // earlier, so ours takes the place of the one GTK just made.
+        const visible = self.as(gtk.Widget).isVisible() != 0;
+        if (visible and focused and app.winproto().forceActivate(window)) return;
+        window.present();
+        if (!visible and focused) _ = app.winproto().forceActivate(window);
     }
 
     /// Rebuild the rows of every surface.
