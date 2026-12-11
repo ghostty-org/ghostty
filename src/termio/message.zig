@@ -89,6 +89,10 @@ pub const Message = union(enum) {
     kitty_clipboard_grant_write: KittyClipboardGrant,
 
     /// Write where the data fits in the union.
+    /// The program status timer should be set. The stream handler's
+    /// `program_status_timer` says when it should fire.
+    program_status_timer,
+
     write_small: WriteReq.Small,
 
     /// Write where the data pointer is stable.

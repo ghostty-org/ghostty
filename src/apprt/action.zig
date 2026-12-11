@@ -367,6 +367,19 @@ pub const Action = union(Key) {
     /// Set the application window theme for this session.
     set_window_theme: WindowTheme,
 
+    /// The program status records (OSC 7501) of the target surface
+    /// changed. This carries no payload: the apprt reads the records
+    /// itself, with `Surface.programStatus` (or
+    /// `ghostty_surface_program_status_foreach` from C). Changes are
+    /// throttled, so a program that reports progress very often does not
+    /// cause a read for every report.
+    ///
+    /// The records are a tree that programs use to say what they are
+    /// doing: idle, working, done, blocked on the user, or failed. OSC 9;4
+    /// progress reports are mapped onto the root record, so an apprt that
+    /// handles this action can ignore `progress_report`.
+    program_status_changed,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -440,6 +453,7 @@ pub const Action = union(Key) {
         move_tab_to_new_window,
         resize_window,
         set_window_theme,
+        program_status_changed,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");

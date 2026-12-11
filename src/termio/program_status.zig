@@ -39,6 +39,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const terminal = @import("../terminal/main.zig");
+const global = @import("../global.zig");
 
 const protocol = terminal.osc.program_status;
 pub const Report = protocol.Report;
@@ -165,6 +166,9 @@ pub const Entry = struct {
 
     /// The record's `app`, or that of its nearest ancestor that has one.
     app: ?[]const u8,
+
+    /// Whether this is the record returned by `Store.chosen`.
+    chosen: bool = false,
 };
 
 pub const Store = struct {
@@ -352,7 +356,7 @@ pub const Store = struct {
     /// Visit the record tree in tree order, including placeholders for
     /// ids that have records beneath them but no record of their own.
     pub fn iterator(self: *const Store) Iterator {
-        return .{ .records = self.records.items };
+        return .{ .records = self.records.items, .chosen = self.chosen() };
     }
 
     /// Insert or replace a record. Sets `updated`, and takes ownership of
@@ -441,6 +445,7 @@ pub const Store = struct {
 /// Invalidated by any change to the store.
 pub const Iterator = struct {
     records: []const Record,
+    chosen: ?*const Record,
     index: usize = 0,
 
     /// The ids of the nodes from depth 1 down to the node last visited,
@@ -465,6 +470,7 @@ pub const Iterator = struct {
                 .depth = 0,
                 .record = r,
                 .app = r.app,
+                .chosen = self.chosen == r,
             };
         }
 
@@ -504,6 +510,7 @@ pub const Iterator = struct {
             .depth = depth,
             .record = r,
             .app = app,
+            .chosen = self.chosen == r,
         };
     }
 
@@ -513,6 +520,12 @@ pub const Iterator = struct {
         self.path_len += 1;
     }
 };
+
+/// The current time for the store and the throttle, in milliseconds on
+/// a monotonic clock.
+pub fn currentTime() i64 {
+    return std.Io.Timestamp.now(global.io(), .awake).toMilliseconds();
+}
 
 /// Copy `src` to the front of `rest` and advance it.
 fn take(rest: *[]u8, src: []const u8) []const u8 {
@@ -564,6 +577,69 @@ fn treeOrder(a: []const u8, b: []const u8) std.math.Order {
 
     return std.math.order(a.len, b.len);
 }
+
+/// Decides when to tell the apprt that the records changed. A program
+/// can send hundreds of reports a second, and each one would have the
+/// apprt read every record again. The throttle lets through at most one
+/// notification per `interval_ms`, and always the last one of a burst.
+/// A change to the state of the chosen record goes through at once,
+/// because that is what people notice.
+pub const Throttle = struct {
+    pub const interval_ms = 100;
+
+    /// When the last notification was sent.
+    last_sent: ?i64 = null,
+
+    /// The state of the chosen record when the last notification was
+    /// sent. Null when there were no records.
+    last_state: ?State = null,
+
+    /// Whether a change is waiting to be sent.
+    pending: bool = false,
+
+    pub const Decision = union(enum) {
+        /// Notify now.
+        send,
+
+        /// Call `fire` at this time. Nothing was already scheduled.
+        schedule: i64,
+
+        /// Do nothing. A notification is already scheduled.
+        wait,
+    };
+
+    /// The records changed. `state` is the state of the chosen record
+    /// after the change, or null if there are no records.
+    pub fn changed(self: *Throttle, now: i64, state: ?State) Decision {
+        const last = self.last_sent orelse return self.send(now, state);
+        if (state != self.last_state) return self.send(now, state);
+        if (now - last >= interval_ms) return self.send(now, state);
+        if (self.pending) return .wait;
+        self.pending = true;
+        return .{ .schedule = last + interval_ms };
+    }
+
+    /// A scheduled time arrived. Returns true if a notification should be
+    /// sent now.
+    pub fn fire(self: *Throttle, now: i64, state: ?State) bool {
+        if (!self.pending) return false;
+        _ = self.send(now, state);
+        return true;
+    }
+
+    /// When `fire` should be called, or null if nothing is pending.
+    pub fn deadline(self: *const Throttle) ?i64 {
+        if (!self.pending) return null;
+        return (self.last_sent orelse 0) + interval_ms;
+    }
+
+    fn send(self: *Throttle, now: i64, state: ?State) Decision {
+        self.last_sent = now;
+        self.last_state = state;
+        self.pending = false;
+        return .send;
+    }
+};
 
 const testing = std.testing;
 
@@ -641,11 +717,13 @@ test "program status store: records are kept in tree order with placeholders" {
     );
 
     var it = s.iterator();
-    _ = it.next();
+    try testing.expect(!it.next().?.chosen);
     const a = it.next().?;
+    try testing.expect(!a.chosen);
     try testing.expectEqual(@as(u8, 1), a.depth);
     try testing.expectEqualStrings("a", a.name);
-    _ = it.next();
+    // The most recently updated of the working records.
+    try testing.expect(it.next().?.chosen);
     _ = it.next();
     const y = it.next().?;
     try testing.expectEqual(@as(u8, 3), y.depth);
@@ -855,4 +933,33 @@ test "program status store: program end removes a mapped progress report and its
     _ = try s.applyProgressReport(alloc, .{ .state = .set, .progress = 1 }, 0);
     try testing.expect(s.programEnded(alloc));
     try testing.expectEqual(@as(?i64, null), s.nextDeadline());
+}
+
+test "program status store: throttle lets the first change and state changes through" {
+    var t: Throttle = .{};
+    try testing.expectEqual(Throttle.Decision.send, t.changed(0, .working));
+
+    // Within the interval, the same state is scheduled once.
+    try testing.expectEqual(Throttle.Decision{ .schedule = 100 }, t.changed(10, .working));
+    try testing.expectEqual(Throttle.Decision.wait, t.changed(20, .working));
+    try testing.expectEqual(@as(?i64, 100), t.deadline());
+
+    // A new state goes through at once, and the scheduled call is moot.
+    try testing.expectEqual(Throttle.Decision.send, t.changed(30, .blocked));
+    try testing.expect(!t.fire(100, .blocked));
+    try testing.expectEqual(@as(?i64, null), t.deadline());
+
+    // Records disappearing is a state change too.
+    try testing.expectEqual(Throttle.Decision.send, t.changed(40, null));
+}
+
+test "program status store: throttle sends the last change of a burst" {
+    var t: Throttle = .{};
+    _ = t.changed(0, .working);
+    try testing.expectEqual(Throttle.Decision{ .schedule = 100 }, t.changed(50, .working));
+    try testing.expect(t.fire(100, .working));
+    try testing.expect(!t.fire(110, .working));
+
+    // After the interval, a change goes straight through.
+    try testing.expectEqual(Throttle.Decision.send, t.changed(200, .working));
 }

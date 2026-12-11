@@ -791,6 +791,9 @@ pub const Application = extern struct {
 
             .ring_bell => Action.ringBell(target),
 
+            // Not shown yet.
+            .program_status_changed => return false,
+
             // GTK has no accessibility consumer for this yet.
             .selection_changed => {},
 
