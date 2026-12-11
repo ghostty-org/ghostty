@@ -513,7 +513,7 @@ pub const ImageStorage = struct {
         // Garbage are placements that disappeared off scrollback (were
         // pruned). We don't clear Kitty state in the hot path so we do
         // this opportunistically here.
-        self.reapGarbagePlacements(io, s);
+        self.reapGarbagePlacements(io, s, image_id);
 
         // The important piece here is that the placement ID needs to
         // be marked internal if it is zero. This allows multiple placements
@@ -727,7 +727,9 @@ pub const ImageStorage = struct {
 
     /// Reap pin-backed placements whose tracked content has been pruned
     /// from history, along with any relative placements orphaned by
-    /// that, marking the content mutation.
+    /// that, marking the content mutation. Anonymous images left without
+    /// placements are freed, except `placing`, the image the caller is
+    /// about to place.
     ///
     /// Virtual and relative placements have no tracked screen location and
     /// are never pruned themselves. Kitty removes placements once they
@@ -736,6 +738,7 @@ pub const ImageStorage = struct {
         self: *ImageStorage,
         io: std.Io,
         s: *terminal.Screen,
+        placing: u32,
     ) void {
         var removed = false;
         var it = self.placements.iterator();
@@ -746,7 +749,9 @@ pub const ImageStorage = struct {
             };
             if (!pin.garbage) continue;
 
+            const image_id = entry.key_ptr.image_id;
             self.removePlacement(s, entry);
+            if (image_id != placing) self.deleteIfAnonymousUnused(s.alloc, image_id);
             removed = true;
         }
         if (!removed) return;
@@ -790,7 +795,9 @@ pub const ImageStorage = struct {
             const pt = s.pages.pointFromPin(.history, pin.*) orelse continue;
             if (pt.coord().y > limit) continue;
 
+            const image_id = entry.key_ptr.image_id;
             self.removePlacement(s, entry);
+            self.deleteIfAnonymousUnused(s.alloc, image_id);
             removed = true;
         }
         if (!removed) return;
@@ -917,6 +924,7 @@ pub const ImageStorage = struct {
         self: *ImageStorage,
         io: std.Io,
         s: *terminal.Screen,
+        image_id: u32,
         child: ?PlacementKey,
         parent_image_id: u32,
         parent_placement_id: u32,
@@ -925,7 +933,7 @@ pub const ImageStorage = struct {
         // before resolving: a pruned parent must be reported as missing,
         // not accepted and then immediately reaped by addPlacement's own
         // sweep, which would store an orphan.
-        self.reapGarbagePlacements(io, s);
+        self.reapGarbagePlacements(io, s, image_id);
 
         // If the parent doesn't exist we're already failed.
         if (!self.images.contains(parent_image_id)) {
@@ -1767,6 +1775,16 @@ pub const ImageStorage = struct {
         }
     }
 
+    /// Delete an image if it is unused and was sent without an ID or
+    /// number. The client was never told the ID we assigned, so it has
+    /// no reason to place it again. Kitty frees these images at the same
+    /// point.
+    fn deleteIfAnonymousUnused(self: *ImageStorage, alloc: Allocator, image_id: u32) void {
+        const img = self.images.getPtr(image_id) orelse return;
+        if (!img.metadata.implicit_id) return;
+        self.deleteIfUnused(alloc, image_id);
+    }
+
     /// Delete an image if it is unused.
     fn deleteIfUnused(self: *ImageStorage, alloc: Allocator, image_id: u32) void {
         const entry = self.images.getEntry(image_id) orelse return;
@@ -2438,6 +2456,43 @@ test "storage: adding placement reclaims garbage placements" {
             .placement_id = .{ .tag = .internal, .id = 1 },
         }).?.location.pin,
     );
+}
+
+test "storage: reaping a pruned placement frees its anonymous image" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+
+    // Image 1 was sent with an ID, images 2 and 3 without one.
+    try s.addImage(io, alloc, t.screens.active, .{ .id = 1 });
+    for ([_]u32{ 2, 3 }) |id| {
+        try s.addImage(io, alloc, t.screens.active, .{
+            .id = id,
+            .metadata = .{ .implicit_id = true },
+        });
+    }
+    for ([_]u32{ 1, 2, 3 }) |id| {
+        const pin = try trackPin(&t, .{ .x = 0, .y = 0 });
+        try s.addPlacement(io, alloc, t.screens.active, id, 0, .{
+            .location = .{ .pin = pin },
+        });
+        pin.garbage = true;
+    }
+
+    // Placing image 3 reaps the pruned placements but keeps image 3.
+    try s.addPlacement(io, alloc, t.screens.active, 3, 0, .{
+        .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) },
+    });
+
+    try testing.expectEqual(@as(usize, 1), s.placements.count());
+    try testing.expect(s.imageById(1) != null);
+    try testing.expect(s.imageById(2) == null);
+    try testing.expect(s.imageById(3) != null);
 }
 
 test "storage: placement count limit permits replacement" {
@@ -3298,7 +3353,12 @@ test "storage: erase scrollback removes placements in history" {
     t.height_px = 2;
 
     const s = &t.screens.active.kitty_images;
-    try s.addImage(io, alloc, t.screens.active, .{ .id = 1, .width = 1, .height = 1 });
+    try s.addImage(io, alloc, t.screens.active, .{
+        .id = 1,
+        .width = 1,
+        .height = 1,
+        .metadata = .{ .implicit_id = true },
+    });
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
         .location = .{ .pin = try trackPin(&t, .{ .y = 0 }) },
     });
@@ -3316,6 +3376,9 @@ test "storage: erase scrollback removes placements in history" {
         .image_id = 2,
         .placement_id = .{ .tag = .external, .id = 1 },
     }));
+
+    // Image 1 was sent without an ID, so nothing can place it again.
+    try testing.expect(s.imageById(1) == null);
 }
 
 test "storage: partial history erase keeps later history placements" {
