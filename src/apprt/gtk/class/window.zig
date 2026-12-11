@@ -1768,6 +1768,7 @@ pub const Window = extern struct {
         // If the tab was previously marked as needing attention
         // (e.g. due to a bell character), we now unmark that
         page.setNeedsAttention(@intFromBool(false));
+        gobject.ext.cast(Tab, child).?.clearProgramStatusAttention();
     }
 
     fn tabViewPageAttached(
@@ -1823,7 +1824,10 @@ pub const Window = extern struct {
             .{},
         );
 
-        tab.syncColorIndicator();
+        // The page is new, so it carries none of the marks the tab may
+        // have put on a page in another window.
+        tab.clearProgramStatusAttention();
+        tab.updateProgramStatus();
     }
 
     fn tabViewPageDetached(

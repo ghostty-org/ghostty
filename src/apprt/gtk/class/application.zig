@@ -791,10 +791,10 @@ pub const Application = extern struct {
 
             .ring_bell => Action.ringBell(target),
 
+            .program_status_changed => return Action.programStatusChanged(target),
+
             // Not shown yet.
-            .program_status_changed,
-            .toggle_program_status,
-            => return false,
+            .toggle_program_status => return false,
 
             // GTK has no accessibility consumer for this yet.
             .selection_changed => {},
@@ -2819,10 +2819,24 @@ const Action = struct {
         target: apprt.Target,
         value: terminal.osc.Command.ProgressReport,
     ) bool {
+        // The core maps progress reports onto the root program status
+        // record, so they are shown by programStatusChanged.
+        _ = value;
+        return switch (target) {
+            .app => false,
+            .surface => true,
+        };
+    }
+
+    pub fn programStatusChanged(target: apprt.Target) bool {
         return switch (target) {
             .app => false,
             .surface => |v| surface: {
-                v.rt_surface.surface.setProgressReport(value);
+                const surface = v.rt_surface.surface;
+                surface.updateProgramStatus();
+                if (ext.getAncestor(Tab, surface.as(gtk.Widget))) |tab| {
+                    tab.updateProgramStatus();
+                }
                 break :surface true;
             },
         };

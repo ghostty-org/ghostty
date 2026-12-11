@@ -19,6 +19,7 @@ const internal_os = @import("../../../os/main.zig");
 const renderer = @import("../../../renderer.zig");
 const terminal = @import("../../../terminal/main.zig");
 const CoreSurface = @import("../../../Surface.zig");
+const termio = @import("../../../termio.zig");
 const gresource = @import("../build/gresource.zig");
 const ext = @import("../ext.zig");
 const gsettings = @import("../gsettings.zig");
@@ -45,6 +46,7 @@ const global = @import("../../../global.zig");
 const Overrides = @import("Overrides.zig");
 const scale_util = @import("../scale.zig");
 const DesktopNotifications = @import("../desktop_notifications.zig");
+const ProgramStatus = @import("../program_status.zig");
 
 const log = std.log.scoped(.gtk_ghostty_surface);
 
@@ -699,8 +701,16 @@ pub const Surface = extern struct {
         /// True when the child has exited.
         child_exited: bool = false,
 
-        // Progress bar
+        // Pulses the progress bar while the work is indeterminate.
         progress_bar_timer: ?c_uint = null,
+
+        /// The program status record that wants the user's attention most,
+        /// or null if there are no records. See `updateProgramStatus`.
+        program_status: ?ProgramStatus.Summary = null,
+
+        /// When the last program status notification was sent, in
+        /// milliseconds on a monotonic clock.
+        program_status_notified: ?i64 = null,
 
         // Desktop notifications and timers owned by this surface.
         desktop_notifications: DesktopNotifications,
@@ -1092,101 +1102,177 @@ pub const Surface = extern struct {
         );
     }
 
-    /// Set the current progress report state.
-    pub fn setProgressReport(
-        self: *Self,
-        value: terminal.osc.Command.ProgressReport,
-    ) void {
-        const priv = self.private();
-
-        // No matter what, we stop the timer because if we're removing
-        // then we're done and otherwise we restart it.
-        if (priv.progress_bar_timer) |timer| {
-            if (glib.Source.remove(timer) == 0) {
-                log.warn("unable to remove progress bar timer", .{});
-            }
-            priv.progress_bar_timer = null;
-        }
-
-        if (priv.config) |config| {
-            if (!config.get().@"progress-style") {
-                log.debug("progress_report action blocked by config", .{});
-                priv.progress_bar_overlay.as(gtk.Widget).setVisible(@intFromBool(false));
-                return;
-            }
-        }
-
-        const progress_bar = priv.progress_bar_overlay;
-        switch (value.state) {
-            // Remove the progress bar
-            .remove => {
-                // Set a value to stop the pulse animation, if there is one.
-                progress_bar.setFraction(0);
-                progress_bar.as(gtk.Widget).setVisible(@intFromBool(false));
-                return;
-            },
-
-            // Set the progress bar to a fixed value if one was provided, otherwise pulse.
-            // Remove the `error` CSS class so that the progress bar shows as normal.
-            .set => {
-                progress_bar.as(gtk.Widget).removeCssClass("error");
-                if (value.progress) |progress| {
-                    progress_bar.setFraction(computeFraction(progress));
-                } else {
-                    progress_bar.pulse();
-                }
-            },
-
-            // Set the progress bar to a fixed value if one was provided, otherwise pulse.
-            // Set the `error` CSS class so that the progress bar shows as an error color.
-            .@"error" => {
-                progress_bar.as(gtk.Widget).addCssClass("error");
-                if (value.progress) |progress| {
-                    progress_bar.setFraction(computeFraction(progress));
-                } else {
-                    progress_bar.pulse();
-                }
-            },
-
-            // The state of progress is unknown, so pulse the progress bar to
-            // indicate that things are still happening.
-            .indeterminate => {
-                progress_bar.pulse();
-            },
-
-            // If a progress value was provided, set the progress bar to that value.
-            // Don't pulse the progress bar as that would indicate that things were
-            // happening. Otherwise this is mainly used to keep the progress bar on
-            // screen instead of timing out.
-            .pause => {
-                if (value.progress) |progress| {
-                    progress_bar.setFraction(computeFraction(progress));
-                }
-            },
-        }
-
-        // Assume all states lead to visibility
-        assert(value.state != .remove);
-        progress_bar.as(gtk.Widget).setVisible(@intFromBool(true));
-
-        // Start our timer to remove bad actor programs that stall
-        // the progress bar.
-        const progress_bar_timeout_seconds = 15;
-        assert(priv.progress_bar_timer == null);
-        priv.progress_bar_timer = glib.timeoutAdd(
-            progress_bar_timeout_seconds * std.time.ms_per_s,
-            progressBarTimer,
-            self,
-        );
+    /// The program status record that wants the user's attention most,
+    /// or null if there are no records.
+    pub fn getProgramStatus(self: *Self) ?ProgramStatus.Summary {
+        return self.private().program_status;
     }
 
-    /// The progress bar hasn't been updated by the TUI recently, remove it.
-    fn progressBarTimer(ud: ?*anyopaque) callconv(.c) c_int {
-        const self: *Self = @ptrCast(@alignCast(ud.?));
+    /// The core's program status records changed. Read the chosen record
+    /// and update everything this surface shows from it: the progress bar
+    /// and notifications. The tab and the program status window read the
+    /// result with `getProgramStatus` and `core().programStatus`.
+    pub fn updateProgramStatus(self: *Self) void {
         const priv = self.private();
+        const core_surface = priv.core_surface orelse return;
+
+        const Chosen = struct {
+            summary: ?ProgramStatus.Summary = null,
+            title: std.ArrayList(u8) = .empty,
+            msg: std.ArrayList(u8) = .empty,
+            alloc: Allocator,
+
+            // This runs with the terminal locked, so it only copies.
+            fn visit(chosen: *@This(), entry: CoreSurface.ProgramStatusEntry) void {
+                if (!entry.chosen) return;
+                const r = entry.record orelse return;
+                chosen.summary = .{
+                    .state = r.state,
+                    .kind = r.kind,
+                    .progress = r.progress,
+                };
+
+                const label = r.title orelse entry.app orelse "";
+                chosen.title.appendSlice(chosen.alloc, label) catch {};
+                chosen.msg.appendSlice(chosen.alloc, r.msg orelse "") catch {};
+            }
+        };
+
+        const alloc = Application.default().allocator();
+        var chosen: Chosen = .{ .alloc = alloc };
+        defer chosen.title.deinit(alloc);
+        defer chosen.msg.deinit(alloc);
+        core_surface.programStatus(&chosen, Chosen.visit);
+
+        const old = priv.program_status;
+        priv.program_status = chosen.summary;
+        self.syncProgressBar();
+
+        const current = chosen.summary orelse return;
+        if (old != null and old.?.state == current.state) return;
+        self.notifyProgramStatus(current, chosen.title.items, chosen.msg.items);
+    }
+
+    /// Send a desktop notification for a program status that just became
+    /// the chosen one, if the configuration asks for it and the user
+    /// isn't already looking at this surface.
+    fn notifyProgramStatus(
+        self: *Self,
+        summary: ProgramStatus.Summary,
+        label: []const u8,
+        msg: []const u8,
+    ) void {
+        const priv = self.private();
+        if (priv.focused) return;
+
+        const config = if (priv.config) |c| c.get() else return;
+        const wanted = config.@"program-status-notify";
+        switch (summary.state) {
+            .blocked => if (!wanted.blocked) return,
+            .@"error" => if (!wanted.@"error") return,
+            .done => if (!wanted.done) return,
+            .idle, .working => return,
+        }
+
+        // A program that flips between states mustn't flood the desktop.
+        const now = termio.program_status.currentTime();
+        if (priv.program_status_notified) |last| {
+            if (now - last < program_status_notify_interval_ms) return;
+        }
+        priv.program_status_notified = now;
+
+        const alloc = Application.default().allocator();
+        const title = ProgramStatus.sanitize(
+            alloc,
+            if (label.len > 0) label else std.mem.span(i18n._("Program Status")),
+        ) catch return;
+        defer alloc.free(title);
+
+        // The body says which terminal this came from, so a program can't
+        // pass itself off as one running somewhere else.
+        const text = ProgramStatus.sanitize(
+            alloc,
+            if (msg.len > 0) msg else std.mem.span(ProgramStatus.describe(summary.state, summary.kind)),
+        ) catch return;
+        defer alloc.free(text);
+        const source = self.getEffectiveTitle() orelse "";
+        const body = if (source.len > 0)
+            std.fmt.allocPrintSentinel(alloc, "{s}\n{s}", .{ text, source }, 0) catch return
+        else
+            alloc.dupeSentinel(u8, text, 0) catch return;
+        defer alloc.free(body);
+
+        self.sendDesktopNotification(title, body);
+    }
+
+    /// Show the progress of the chosen program status record, if it has
+    /// any.
+    fn syncProgressBar(self: *Self) void {
+        const priv = self.private();
+        const progress_bar = priv.progress_bar_overlay;
+
+        const show: ?ProgramStatus.Summary = show: {
+            if (priv.config) |config| {
+                if (!config.get().@"progress-style") break :show null;
+            }
+
+            const summary = priv.program_status orelse break :show null;
+            break :show switch (summary.state) {
+                .working, .blocked, .@"error" => summary,
+                .idle, .done => null,
+            };
+        };
+
+        const summary = show orelse {
+            self.stopProgressPulse();
+            // Set a value to stop the pulse animation, if there is one.
+            progress_bar.setFraction(0);
+            progress_bar.as(gtk.Widget).setVisible(@intFromBool(false));
+            return;
+        };
+
+        if (summary.state == .@"error") {
+            progress_bar.as(gtk.Widget).addCssClass("error");
+        } else {
+            progress_bar.as(gtk.Widget).removeCssClass("error");
+        }
+
+        if (summary.progress) |progress| {
+            self.stopProgressPulse();
+            progress_bar.setFraction(computeFraction(progress));
+        } else if (summary.state == .@"error") {
+            // Failed work has stopped, so don't pulse as if it hadn't.
+            self.stopProgressPulse();
+            progress_bar.setFraction(1);
+        } else {
+            // Indeterminate work. Programs don't resend their status to keep
+            // the bar moving, so pulse it here.
+            progress_bar.pulse();
+            if (priv.progress_bar_timer == null) {
+                priv.progress_bar_timer = glib.timeoutAdd(
+                    progress_pulse_ms,
+                    progressBarPulse,
+                    self,
+                );
+            }
+        }
+
+        progress_bar.as(gtk.Widget).setVisible(@intFromBool(true));
+    }
+
+    fn stopProgressPulse(self: *Self) void {
+        const priv = self.private();
+        const timer = priv.progress_bar_timer orelse return;
+        if (glib.Source.remove(timer) == 0) {
+            log.warn("unable to remove progress bar timer", .{});
+        }
         priv.progress_bar_timer = null;
-        self.setProgressReport(.{ .state = .remove });
-        return @intFromBool(glib.SOURCE_REMOVE);
+    }
+
+    fn progressBarPulse(ud: ?*anyopaque) callconv(.c) c_int {
+        const self: *Self = @ptrCast(@alignCast(ud.?));
+        self.private().progress_bar_overlay.pulse();
+        return @intFromBool(glib.SOURCE_CONTINUE);
     }
 
     /// Request that this terminal come to the front and become focused.
@@ -2479,6 +2565,9 @@ pub const Surface = extern struct {
 
         // window-padding-x, window-padding-y
         self.syncSplitMinSize();
+
+        // progress-style
+        self.syncProgressBar();
 
         // resize-overlay-duration
         {
@@ -5021,6 +5110,13 @@ const Clipboard = struct {
 
 /// Compute a fraction [0.0, 1.0] from the supplied progress, which is clamped
 /// to [0, 100].
+/// How often the progress bar moves while work is indeterminate.
+const progress_pulse_ms = 200;
+
+/// The least time between two program status notifications from one
+/// surface.
+const program_status_notify_interval_ms = 5 * std.time.ms_per_s;
+
 fn computeFraction(progress: u8) f64 {
     return @as(f64, @floatFromInt(std.math.clamp(progress, 0, 100))) / 100.0;
 }
