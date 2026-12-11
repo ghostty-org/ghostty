@@ -59,6 +59,10 @@ pub const StreamHandler = struct {
     /// and XTCHECKSUM may change how it's calculated.
     xt_checksum_report: bool,
 
+    /// The program status records (OSC 7501). Owned by Termio and, like
+    /// the terminal, guarded by the renderer state mutex.
+    program_status: *termio.program_status.Store,
+
     //---------------------------------------------------------------
     // Internal state
 
@@ -383,13 +387,13 @@ pub const StreamHandler = struct {
             .apc_put => self.apc.feed(self.alloc, value),
             .apc_put_slice => self.apc.feedSlice(self.alloc, value.bytes),
             .kitty_clipboard => try self.kittyClipboard(value),
+            .program_status => try self.programStatus(value),
 
             // Unimplemented
             .title_push,
             .title_pop,
             .kitty_dnd,
             .osc_unknown,
-            .program_status,
             => {},
         }
     }
@@ -977,8 +981,11 @@ pub const StreamHandler = struct {
         // Reset resets our palette so we report it for mode 2031.
         self.messageWriter(.{ .color_scheme_report = .{ .force = false } });
 
-        // Clear the progress bar
+        // Clear the progress bar and the program status records. The
+        // progress report goes first because the store ignores it after
+        // a program status report, until the reset.
         self.progressReport(.{ .state = .remove });
+        _ = self.program_status.reset(self.alloc);
     }
 
     /// Record a Kitty clipboard protocol session grant so future
@@ -1532,6 +1539,12 @@ pub const StreamHandler = struct {
                 self.surfaceMessageWriter(.start_command);
             },
 
+            // A new prompt means the program that was running has ended,
+            // so the records that only last while it runs go.
+            .fresh_line_new_prompt,
+            .new_command,
+            => _ = self.program_status.programEnded(self.alloc),
+
             .end_command => {
                 // The specification seems to not specify the type but
                 // other terminals accept 32-bits, but exit codes are really
@@ -1548,8 +1561,6 @@ pub const StreamHandler = struct {
             .end_prompt_start_input,
             .end_prompt_start_input_terminate_eol,
             .fresh_line,
-            .fresh_line_new_prompt,
-            .new_command,
             .prompt_start,
             => {},
         }
@@ -1997,6 +2008,34 @@ pub const StreamHandler = struct {
     /// Display a GUI progress report.
     fn progressReport(self: *StreamHandler, report: terminal.osc.Command.ProgressReport) void {
         self.surfaceMessageWriter(.{ .progress_report = report });
+
+        // Progress reports are also mapped onto the root program status
+        // record, so that one model describes what the program is doing.
+        const now = std.Io.Timestamp.now(global.io(), .awake).toMilliseconds();
+        _ = self.program_status.applyProgressReport(self.alloc, report, now) catch |err| {
+            log.warn("error mapping progress report to program status err={}", .{err});
+        };
+    }
+
+    /// Handle an OSC 7501 program status report or support query.
+    fn programStatus(
+        self: *StreamHandler,
+        cmd: terminal.osc.Command.ProgramStatus,
+    ) !void {
+        switch (cmd) {
+            // The reply is always the same fixed bytes: `?` and the lists
+            // of states and kinds we accept. The specification never
+            // allows sending report contents back to the program.
+            .query => |terminator| switch (terminator) {
+                inline else => |t| self.messageWriter(.{
+                    .write_stable = "\x1b]7501;" ++
+                        terminal.osc.program_status.query_reply ++
+                        comptime t.string(),
+                }),
+            },
+
+            .report => |report| _ = try self.program_status.apply(self.alloc, report),
+        }
     }
 };
 
@@ -2195,4 +2234,45 @@ test "tmux active_window notification is handled" {
     try handler.dcsCommand(&pane);
     try testing.expect(!handler.termio_messaged);
     try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
+}
+
+test "program status: query reply and reports reach the store" {
+    const testing = std.testing;
+
+    var mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+    defer mailbox.deinit(testing.allocator);
+
+    var mutex: std.Io.Mutex = .init;
+    mutex.lockUncancelable(global.io());
+    defer mutex.unlock(global.io());
+
+    var renderer_state: renderer.State = .{
+        .mutex = &mutex,
+        .terminal = undefined,
+    };
+    var store: termio.program_status.Store = .{};
+    defer store.deinit(testing.allocator);
+
+    var handler: StreamHandler = undefined;
+    handler.alloc = testing.allocator;
+    handler.termio_mailbox = &mailbox;
+    handler.renderer_state = &renderer_state;
+    handler.termio_messaged = false;
+    handler.program_status = &store;
+
+    // The query is answered with the same terminator it used.
+    try handler.programStatus(.{ .query = .bel });
+    const reply = mailbox.spsc.queue.pop(global.io()).?;
+    defer reply.deinit();
+    try testing.expectEqualStrings(
+        "\x1B]7501;" ++ terminal.osc.program_status.query_reply ++ "\x07",
+        reply.write_stable,
+    );
+
+    var p: terminal.osc.Parser = .init(testing.allocator);
+    defer p.deinit();
+    p.nextSlice("7501;state=working:id=a:progress=5");
+    const cmd = p.end('\x1b').?;
+    try handler.programStatus(cmd.program_status);
+    try testing.expectEqual(@as(?u8, 5), store.get("a").?.progress);
 }
