@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: com.mitchellh.ghostty\n"
 "Report-Msgid-Bugs-To: m@mitchellh.com\n"
-"POT-Creation-Date: 2026-11-21 21:09-0600\n"
+"POT-Creation-Date: 2026-12-11 09:12-0600\n"
 "PO-Revision-Date: 2026-02-18 14:32+0000\n"
 "Last-Translator: Aindriú Mac Giolla Eoin <aindriu80@yahoo.com>\n"
 "Language-Team: Irish <gaeilge-gnulinux@lists.sourceforge.net>\n"
@@ -47,7 +47,7 @@ msgstr "Ó, fadbh."
 msgid "Unable to acquire an OpenGL context for rendering."
 msgstr "Ní féidir comhthéacs OpenGL a fháil le haghaidh rindreála."
 
-#: src/apprt/gtk/ui/1.0/surface.blp:96
+#: src/apprt/gtk/ui/1.0/surface.blp:91
 msgid ""
 "This terminal is in read-only mode. You can still view, select, and scroll "
 "through the content, but no input events will be sent to the running "
@@ -57,113 +57,113 @@ msgstr ""
 "roghnú agus scroláil tríd an ábhar, ach ní seolfar aon teagmhais ionchuir "
 "chuig an bhfeidhmchlár atá ag rith."
 
-#: src/apprt/gtk/ui/1.0/surface.blp:107
+#: src/apprt/gtk/ui/1.0/surface.blp:102
 msgid "Read-only"
 msgstr "Inléite amháin"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:311 src/apprt/gtk/ui/1.4/window.blp:205
+#: src/apprt/gtk/ui/1.0/surface.blp:335 src/apprt/gtk/ui/1.4/window.blp:205
 msgid "Copy"
 msgstr "Cóipeáil"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:316 src/apprt/gtk/ui/1.4/window.blp:210
+#: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:210
 msgid "Paste"
 msgstr "Greamaigh"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:321
+#: src/apprt/gtk/ui/1.0/surface.blp:345
 msgid "Notify on Next Command Finish"
 msgstr "Seol fógra nuair a chríochnaíonn an chéad ordú eile"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:328 src/apprt/gtk/ui/1.4/window.blp:283
+#: src/apprt/gtk/ui/1.0/surface.blp:352 src/apprt/gtk/ui/1.4/window.blp:283
 msgid "Clear"
 msgstr "Glan"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:333 src/apprt/gtk/ui/1.4/window.blp:288
+#: src/apprt/gtk/ui/1.0/surface.blp:357 src/apprt/gtk/ui/1.4/window.blp:288
 msgid "Reset"
 msgstr "Athshocraigh"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:252
+#: src/apprt/gtk/ui/1.0/surface.blp:364 src/apprt/gtk/ui/1.4/window.blp:252
 msgid "Split"
 msgstr "Scoilt"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:343 src/apprt/gtk/ui/1.4/window.blp:255
+#: src/apprt/gtk/ui/1.0/surface.blp:367 src/apprt/gtk/ui/1.4/window.blp:255
 msgid "Change Title…"
 msgstr "Athraigh teideal…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:348 src/apprt/gtk/ui/1.4/window.blp:182
+#: src/apprt/gtk/ui/1.0/surface.blp:372 src/apprt/gtk/ui/1.4/window.blp:182
 #: src/apprt/gtk/ui/1.4/window.blp:260 src/input/command.zig:487
 msgid "Split Up"
 msgstr "Scoilt suas"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:354 src/apprt/gtk/ui/1.4/window.blp:187
+#: src/apprt/gtk/ui/1.0/surface.blp:378 src/apprt/gtk/ui/1.4/window.blp:187
 #: src/apprt/gtk/ui/1.4/window.blp:265 src/input/command.zig:492
 msgid "Split Down"
 msgstr "Scoilt síos"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:360 src/apprt/gtk/ui/1.4/window.blp:192
+#: src/apprt/gtk/ui/1.0/surface.blp:384 src/apprt/gtk/ui/1.4/window.blp:192
 #: src/apprt/gtk/ui/1.4/window.blp:270 src/input/command.zig:477
 msgid "Split Left"
 msgstr "Scoilt ar chlé"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:366 src/apprt/gtk/ui/1.4/window.blp:197
+#: src/apprt/gtk/ui/1.0/surface.blp:390 src/apprt/gtk/ui/1.4/window.blp:197
 #: src/apprt/gtk/ui/1.4/window.blp:275 src/input/command.zig:482
 msgid "Split Right"
 msgstr "Scoilt ar dheis"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:372
+#: src/apprt/gtk/ui/1.0/surface.blp:396
 msgid "Close Split"
 msgstr "Dún scoilt"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:378
+#: src/apprt/gtk/ui/1.0/surface.blp:402
 msgid "Tab"
 msgstr "Táb"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:381 src/apprt/gtk/ui/1.4/window.blp:234
-#: src/apprt/gtk/ui/1.4/window.blp:341 src/input/command.zig:464
+#: src/apprt/gtk/ui/1.0/surface.blp:405 src/apprt/gtk/ui/1.4/window.blp:234
+#: src/apprt/gtk/ui/1.4/window.blp:346 src/input/command.zig:464
 msgid "Change Tab Title…"
 msgstr "Athraigh teideal an táb…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:386 src/apprt/gtk/ui/1.4/window.blp:61
+#: src/apprt/gtk/ui/1.0/surface.blp:410 src/apprt/gtk/ui/1.4/window.blp:61
 #: src/apprt/gtk/ui/1.4/window.blp:112 src/apprt/gtk/ui/1.4/window.blp:239
 #: src/input/command.zig:427
 msgid "New Tab"
 msgstr "Táb nua"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:391 src/apprt/gtk/ui/1.4/window.blp:244
-#: src/input/command.zig:636
+#: src/apprt/gtk/ui/1.0/surface.blp:415 src/apprt/gtk/ui/1.4/window.blp:244
+#: src/input/command.zig:642
 msgid "Close Tab"
 msgstr "Dún táb"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:398
+#: src/apprt/gtk/ui/1.0/surface.blp:422
 msgid "Window"
 msgstr "Fuinneog"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:401 src/apprt/gtk/ui/1.4/window.blp:217
+#: src/apprt/gtk/ui/1.0/surface.blp:425 src/apprt/gtk/ui/1.4/window.blp:217
 msgid "Change Window Title…"
 msgstr "Athraigh teideal na fuinneoige…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:406 src/apprt/gtk/ui/1.4/window.blp:222
+#: src/apprt/gtk/ui/1.0/surface.blp:430 src/apprt/gtk/ui/1.4/window.blp:222
 #: src/input/command.zig:421
 msgid "New Window"
 msgstr "Fuinneog nua"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:411 src/apprt/gtk/ui/1.4/window.blp:227
-#: src/input/command.zig:653
+#: src/apprt/gtk/ui/1.0/surface.blp:435 src/apprt/gtk/ui/1.4/window.blp:227
+#: src/input/command.zig:659
 msgid "Close Window"
 msgstr "Dún fuinneog"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:419 src/apprt/gtk/ui/1.4/window.blp:305
+#: src/apprt/gtk/ui/1.0/surface.blp:443 src/apprt/gtk/ui/1.4/window.blp:310
 msgid "Config"
 msgstr "Cumraíocht"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:422 src/apprt/gtk/ui/1.4/window.blp:308
+#: src/apprt/gtk/ui/1.0/surface.blp:446 src/apprt/gtk/ui/1.4/window.blp:313
 msgid "Open Configuration in OS Editor"
 msgstr "Oscail an chumraíocht in eagarthóir an OS"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:428 src/apprt/gtk/ui/1.4/window.blp:314
+#: src/apprt/gtk/ui/1.0/surface.blp:452 src/apprt/gtk/ui/1.4/window.blp:319
 msgid "Open Configuration in New Window"
 msgstr "Oscail an chumraíocht i bhfuinneog nua"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:434 src/apprt/gtk/ui/1.4/window.blp:320
+#: src/apprt/gtk/ui/1.0/surface.blp:458 src/apprt/gtk/ui/1.4/window.blp:325
 #: src/apprt/gtk/ui/1.5/config-errors-dialog.blp:12
 msgid "Reload Configuration"
 msgstr "Athlódáil cumraíocht"
@@ -177,6 +177,23 @@ msgstr ""
 #: src/apprt/gtk/ui/1.4/inspector-window.blp:5
 msgid "Ghostty: Terminal Inspector"
 msgstr "Ghostty: Cigire teirminéil"
+
+#: src/apprt/gtk/ui/1.4/program-status-window.blp:5
+msgid "Ghostty: Program Status"
+msgstr ""
+
+#: src/apprt/gtk/ui/1.4/program-status-window.blp:14
+#: src/apprt/gtk/ui/1.4/window.blp:305 src/apprt/gtk/class/surface.zig:1185
+msgid "Program Status"
+msgstr ""
+
+#: src/apprt/gtk/ui/1.4/program-status-window.blp:24
+msgid "Nothing to Report"
+msgstr ""
+
+#: src/apprt/gtk/ui/1.4/program-status-window.blp:25
+msgid "Programs that report what they are doing show up here."
+msgstr ""
 
 #: src/apprt/gtk/ui/1.4/window.blp:62 src/apprt/gtk/ui/1.4/window.blp:113
 msgid "New Split"
@@ -198,15 +215,15 @@ msgstr "Pailéad ordaithe"
 msgid "Terminal Inspector"
 msgstr "Cigire teirminéil"
 
-#: src/apprt/gtk/ui/1.4/window.blp:328
+#: src/apprt/gtk/ui/1.4/window.blp:333
 msgid "About Ghostty"
 msgstr "Maidir le Ghostty"
 
-#: src/apprt/gtk/ui/1.4/window.blp:333 src/input/command.zig:725
+#: src/apprt/gtk/ui/1.4/window.blp:338 src/input/command.zig:731
 msgid "Quit"
 msgstr "Scoir"
 
-#: src/apprt/gtk/ui/1.4/window.blp:346
+#: src/apprt/gtk/ui/1.4/window.blp:351
 msgid "Change Tab Color…"
 msgstr ""
 
@@ -235,11 +252,11 @@ msgstr "Athlódáil an chumraíocht chun an teachtaireacht seo a thaispeáint ar
 #: src/apprt/gtk/ui/1.5/close-confirmation-dialog.blp:6
 #: src/apprt/gtk/ui/1.5/title-dialog.blp:8
 #: src/apprt/gtk/ui/1.5/tab-color-dialog.blp:9
-#: src/apprt/gtk/class/application.zig:2182
+#: src/apprt/gtk/class/application.zig:2215
 msgid "Cancel"
 msgstr "Cealaigh"
 
-#: src/apprt/gtk/ui/1.5/command-palette.blp:17
+#: src/apprt/gtk/ui/1.5/command-palette.blp:18
 msgid "Execute a command…"
 msgstr "Rith ordú…"
 
@@ -271,27 +288,27 @@ msgstr "Ceart go leor"
 msgid "Tab Color"
 msgstr ""
 
-#: src/apprt/gtk/class/application.zig:1766
+#: src/apprt/gtk/class/application.zig:1795
 msgid "The keybind was revoked by the system."
 msgstr "Chuir an córas an ceangal eochrach ar ceal."
 
-#: src/apprt/gtk/class/application.zig:1768
+#: src/apprt/gtk/class/application.zig:1797
 msgid "The keybind was denied by the system."
 msgstr "Dhiúltaigh an córas an ceangal eochrach."
 
-#: src/apprt/gtk/class/application.zig:1780
+#: src/apprt/gtk/class/application.zig:1809
 msgid "Global keybind unavailable"
 msgstr "Níl ceangal eochrach uilíoch inúsáidte"
 
-#: src/apprt/gtk/class/application.zig:2178
+#: src/apprt/gtk/class/application.zig:2211
 msgid "Export Terminal IO Events"
 msgstr "Easpórtáil imeachtaí I/O teirminéil"
 
-#: src/apprt/gtk/class/application.zig:2181
+#: src/apprt/gtk/class/application.zig:2214
 msgid "Export"
 msgstr "Easpórtáil"
 
-#: src/apprt/gtk/class/application.zig:2682
+#: src/apprt/gtk/class/application.zig:2715
 msgid "Editing configuration file"
 msgstr "Comhad cumraíochta á chur in eagar"
 
@@ -356,66 +373,74 @@ msgid "The currently running process in this split will be terminated."
 msgstr ""
 "Cuirfear deireadh leis an bpróiseas atá ar siúl faoi láthair sa scoilt seo."
 
-#: src/apprt/gtk/class/command_palette.zig:693
+#: src/apprt/gtk/class/command_palette.zig:689
 msgid "Untitled"
 msgstr ""
 
-#: src/apprt/gtk/class/command_palette.zig:697
+#: src/apprt/gtk/class/command_palette.zig:693
 msgid "Focus"
 msgstr ""
 
-#: src/apprt/gtk/class/surface.zig:1206
+#: src/apprt/gtk/class/program_status_window.zig:375
+msgid "Dismiss"
+msgstr ""
+
+#: src/apprt/gtk/class/program_status_window.zig:663
+msgid "Terminal"
+msgstr ""
+
+#: src/apprt/gtk/class/surface.zig:1321
 msgid "Command Finished"
 msgstr "Ordú críochnaithe"
 
-#: src/apprt/gtk/class/surface.zig:1207
+#: src/apprt/gtk/class/surface.zig:1322
 #: src/apprt/gtk/class/surface_child_exited.zig:102
 msgid "Command Succeeded"
 msgstr "D’éirigh leis an ordú"
 
-#: src/apprt/gtk/class/surface.zig:1208
+#: src/apprt/gtk/class/surface.zig:1323
 #: src/apprt/gtk/class/surface_child_exited.zig:106
 msgid "Command Failed"
 msgstr "Theip ar an ordú"
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:54
-msgid "None"
-msgstr ""
-
-#: src/apprt/gtk/class/tab_color_dialog.zig:55
+#: src/apprt/gtk/class/tab_color_dialog.zig:64
 msgid "Blue"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:56
+#: src/apprt/gtk/class/tab_color_dialog.zig:65
 msgid "Teal"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:57
+#: src/apprt/gtk/class/tab_color_dialog.zig:66
 msgid "Green"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:58
+#: src/apprt/gtk/class/tab_color_dialog.zig:67
 msgid "Yellow"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:59
+#: src/apprt/gtk/class/tab_color_dialog.zig:68
 msgid "Orange"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:60
+#: src/apprt/gtk/class/tab_color_dialog.zig:69
 msgid "Red"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:61
+#: src/apprt/gtk/class/tab_color_dialog.zig:70
 msgid "Pink"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:62
+#: src/apprt/gtk/class/tab_color_dialog.zig:71
 msgid "Purple"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:63
+#: src/apprt/gtk/class/tab_color_dialog.zig:72
 msgid "Slate"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:75
+msgid "None"
 msgstr ""
 
 #: src/apprt/gtk/class/title_dialog.zig:226
@@ -430,21 +455,53 @@ msgstr "Athraigh teideal an táb"
 msgid "Change Window Title"
 msgstr "Athraigh teideal na fuinneoige"
 
-#: src/apprt/gtk/class/window.zig:1186
+#: src/apprt/gtk/class/window.zig:1203
 msgid "Reloaded the configuration"
 msgstr "Tá an chumraíocht athlódáilte"
 
-#: src/apprt/gtk/class/window.zig:1891
+#: src/apprt/gtk/class/window.zig:1942
 msgid "Copied to clipboard"
 msgstr "Cóipeáilte chuig an ghearrthaisce"
 
-#: src/apprt/gtk/class/window.zig:1893
+#: src/apprt/gtk/class/window.zig:1944
 msgid "Cleared clipboard"
 msgstr "Gearrthaisce glanta"
 
-#: src/apprt/gtk/class/window.zig:2032
+#: src/apprt/gtk/class/window.zig:2083
 msgid "Ghostty Developers"
 msgstr "Forbróirí Ghostty"
+
+#: src/apprt/gtk/program_status.zig:58
+msgid "Idle"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:59
+msgid "Working"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:60
+msgid "Done"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:62
+msgid "Waiting for permission"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:63
+msgid "Waiting for an answer"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:64
+msgid "Waiting for credentials"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:65
+msgid "Waiting for you"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:66
+msgid "Failed"
+msgstr ""
 
 #: src/input/command.zig:149
 msgid "Reset Terminal"
@@ -1053,188 +1110,196 @@ msgstr "Taispeáin an méarchlár scáileáin"
 msgid "Show the on-screen keyboard if present."
 msgstr "Taispeáin an méarchlár scáileáin, má tá ceann ann."
 
+#: src/input/command.zig:587
+msgid "Toggle Program Status"
+msgstr ""
+
 #: src/input/command.zig:588
+msgid "Show or hide the status that programs have reported."
+msgstr ""
+
+#: src/input/command.zig:594
 msgid "Open Config Using OS editor"
 msgstr "Oscail an chumraíocht in eagarthóir OS"
 
-#: src/input/command.zig:589
+#: src/input/command.zig:595
 msgid "Open the config file with the OS's default editor."
 msgstr "Oscail an comhad cumraíochta le heagarthóir réamhshocraithe an OS."
 
-#: src/input/command.zig:593
+#: src/input/command.zig:599
 msgid "Open Config in New Terminal Window"
 msgstr "Oscail an chumraíocht i bhfuinneog teirminéil nua"
 
-#: src/input/command.zig:594
+#: src/input/command.zig:600
 msgid "Open the config file in a new window using $EDITOR or $VISUAL."
 msgstr ""
 "Oscail an comhad cumraíochta i bhfuinneog nua ag baint úsáide as $EDITOR nó "
 "$VISUAL."
 
-#: src/input/command.zig:600
+#: src/input/command.zig:606
 msgid "Reload Config"
 msgstr "Athlódáil an chumraíocht"
 
-#: src/input/command.zig:601
+#: src/input/command.zig:607
 msgid "Reload the config file."
 msgstr "Athlódáil an comhad cumraíochta."
 
-#: src/input/command.zig:607
+#: src/input/command.zig:613
 msgid "Switch to Configured Appearance"
 msgstr ""
 
-#: src/input/command.zig:608
+#: src/input/command.zig:614
 msgid "Use the application appearance from the configuration."
 msgstr ""
 
-#: src/input/command.zig:612
+#: src/input/command.zig:618
 msgid "Switch to System Appearance"
 msgstr ""
 
-#: src/input/command.zig:613
+#: src/input/command.zig:619
 msgid "Use the system application appearance for this session."
 msgstr ""
 
-#: src/input/command.zig:617
+#: src/input/command.zig:623
 msgid "Switch to Light Appearance"
 msgstr ""
 
-#: src/input/command.zig:618
+#: src/input/command.zig:624
 msgid "Use a light application appearance for this session."
 msgstr ""
 
-#: src/input/command.zig:622
+#: src/input/command.zig:628
 msgid "Switch to Dark Appearance"
 msgstr ""
 
-#: src/input/command.zig:623
+#: src/input/command.zig:629
 msgid "Use a dark application appearance for this session."
 msgstr ""
 
-#: src/input/command.zig:629
+#: src/input/command.zig:635
 msgid "Close Terminal"
 msgstr "Dún an teirminéal"
 
-#: src/input/command.zig:630
+#: src/input/command.zig:636
 msgid "Close the current terminal."
 msgstr "Dún an teirminéal reatha."
 
-#: src/input/command.zig:637
+#: src/input/command.zig:643
 msgid "Close the current tab."
 msgstr "Dún an táb reatha."
 
-#: src/input/command.zig:641
+#: src/input/command.zig:647
 msgid "Close Other Tabs"
 msgstr "Dún na táib eile"
 
-#: src/input/command.zig:642
+#: src/input/command.zig:648
 msgid "Close all tabs in this window except the current one."
 msgstr "Dún gach táb san fhuinneog seo seachas an ceann reatha."
 
-#: src/input/command.zig:646
+#: src/input/command.zig:652
 msgid "Close Tabs to the Right"
 msgstr "Dún na táib ar dheis"
 
-#: src/input/command.zig:647
+#: src/input/command.zig:653
 msgid "Close all tabs to the right of the current one."
 msgstr "Dún na táib uile ar dheis an chinn reatha."
 
-#: src/input/command.zig:654
+#: src/input/command.zig:660
 msgid "Close the current window."
 msgstr "Dún an fhuinneog reatha."
 
-#: src/input/command.zig:659
+#: src/input/command.zig:665
 msgid "Close All Windows"
 msgstr "Dún gach fuinneog"
 
-#: src/input/command.zig:660
+#: src/input/command.zig:666
 msgid "Close all windows."
 msgstr "Dún na fuinneoga uile."
 
-#: src/input/command.zig:665
+#: src/input/command.zig:671
 msgid "Toggle Maximize"
 msgstr "Scoránaigh uasmhéadú"
 
-#: src/input/command.zig:666
+#: src/input/command.zig:672
 msgid "Toggle the maximized state of the current window."
 msgstr "Scoránaigh staid uasmhéadaithe na fuinneoige reatha."
 
-#: src/input/command.zig:671
+#: src/input/command.zig:677
 msgid "Toggle Fullscreen"
 msgstr "Scoránaigh lánscáileán"
 
-#: src/input/command.zig:672
+#: src/input/command.zig:678
 msgid "Toggle the fullscreen state of the current window."
 msgstr "Scoránaigh staid lánscáileáin na fuinneoige reatha."
 
-#: src/input/command.zig:677
+#: src/input/command.zig:683
 msgid "Toggle Window Decorations"
 msgstr "Scoránaigh maisiúcháin na fuinneoige"
 
-#: src/input/command.zig:678
+#: src/input/command.zig:684
 msgid "Toggle the window decorations."
 msgstr "Scoránaigh na maisiúcháin fuinneoige."
 
-#: src/input/command.zig:683
+#: src/input/command.zig:689
 msgid "Toggle Float on Top"
 msgstr "Scoránaigh snámh ar barr"
 
-#: src/input/command.zig:684
+#: src/input/command.zig:690
 msgid "Toggle the float on top state of the current window."
 msgstr "Scoránaigh an staid snáimh ar barr don fhuinneog reatha."
 
-#: src/input/command.zig:689
+#: src/input/command.zig:695
 msgid "Toggle Secure Input"
 msgstr "Scoránaigh ionchur slán"
 
-#: src/input/command.zig:690
+#: src/input/command.zig:696
 msgid "Toggle secure input mode."
 msgstr "Scoránaigh an mód ionchuir shláin."
 
-#: src/input/command.zig:695
+#: src/input/command.zig:701
 msgid "Toggle Mouse Reporting"
 msgstr "Scoránaigh tuairisciú luiche"
 
-#: src/input/command.zig:696
+#: src/input/command.zig:702
 msgid "Toggle whether mouse events are reported to terminal applications."
 msgstr "Scoránaigh tuairisciú imeachtaí luiche chuig feidhmchláir teirminéil. "
 
-#: src/input/command.zig:701
+#: src/input/command.zig:707
 msgid "Toggle Background Opacity"
 msgstr "Scoránaigh teimhneacht an chúlra"
 
-#: src/input/command.zig:702
+#: src/input/command.zig:708
 msgid "Toggle the background opacity of a window that started transparent."
 msgstr "Scoránaigh teimhneacht chúlra fuinneoige a bhí trédhearcach ar dtús."
 
-#: src/input/command.zig:707
+#: src/input/command.zig:713
 msgid "Check for Updates"
 msgstr "Lorg nuashonruithe"
 
-#: src/input/command.zig:708
+#: src/input/command.zig:714
 msgid "Check for updates to the application."
 msgstr "Lorg nuashonruithe ar an bhfeidhmchlár."
 
-#: src/input/command.zig:713
+#: src/input/command.zig:719
 msgid "Undo"
 msgstr "Cealaigh"
 
-#: src/input/command.zig:714
+#: src/input/command.zig:720
 msgid "Undo the last action."
 msgstr "Cealaigh an gníomh deireanach."
 
-#: src/input/command.zig:719
+#: src/input/command.zig:725
 msgid "Redo"
 msgstr "Athdhéan"
 
-#: src/input/command.zig:720
+#: src/input/command.zig:726
 msgid "Redo the last undone action."
 msgstr "Athdhéan an gníomh deireanach a cealaíodh."
 
-#: src/input/command.zig:726
+#: src/input/command.zig:732
 msgid "Quit the application."
 msgstr "Scoir an feidhmchlár."
 
-#: src/input/command.zig:732
+#: src/input/command.zig:738
 msgid "Put a little Ghostty in your terminal."
 msgstr "Cuir Ghosttín i do teirminéal."

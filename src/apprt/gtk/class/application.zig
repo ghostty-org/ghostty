@@ -41,10 +41,12 @@ const Surface = @import("surface.zig").Surface;
 const SplitTree = @import("split_tree.zig").SplitTree;
 const Window = @import("window.zig").Window;
 const Tab = @import("tab.zig").Tab;
+const ProgramStatusWindow = @import("program_status_window.zig").ProgramStatusWindow;
 const CloseConfirmationDialog = @import("close_confirmation_dialog.zig").CloseConfirmationDialog;
 const ConfigErrorsDialog = @import("config_errors_dialog.zig").ConfigErrorsDialog;
 const GlobalShortcuts = @import("global_shortcuts.zig").GlobalShortcuts;
 const OpenURI = @import("../portal.zig").OpenURI;
+const SearchProvider = @import("../search_provider.zig");
 const media = @import("../media.zig");
 const Overrides = @import("Overrides.zig");
 
@@ -217,6 +219,9 @@ pub const Application = extern struct {
         /// outside of our own lifecycle and that's okay.
         config_errors_dialog: WeakRef(ConfigErrorsDialog) = .empty,
 
+        /// The program status window, if it's open.
+        program_status_window: WeakRef(ProgramStatusWindow) = .empty,
+
         /// glib source for our signal handler.
         signal_source: ?c_uint = null,
 
@@ -232,6 +237,12 @@ pub const Application = extern struct {
         saved_language: ?[:0]const u8 = null,
 
         open_uri: OpenURI = undefined,
+
+        /// The GNOME Shell search provider. This is exported whenever we
+        /// have a D-Bus connection, but GNOME Shell can only reach it if
+        /// we also own our well-known bus name, which requires that we're
+        /// running as a single instance app.
+        search_provider: SearchProvider = .{},
 
         // The audio bell's MediaFile, reused across bells so we don't leak a
         // GStreamer pipeline (and its GL threads) on every ring. Built lazily
@@ -493,6 +504,14 @@ pub const Application = extern struct {
     /// this wherever possible so we get leak detection in debug/tests.
     pub fn allocator(self: *Self) std.mem.Allocator {
         return self.private().core_app.alloc;
+    }
+
+    /// A surface is going away, so remove its rows from the program
+    /// status window, if it's open.
+    pub fn programStatusSurfaceRemoved(self: *Self, surface: *Surface) void {
+        const win = self.private().program_status_window.get() orelse return;
+        defer win.unref();
+        win.removeSurface(surface);
     }
 
     /// Get the original language that Ghostty was launched with. This returns a
@@ -783,6 +802,9 @@ pub const Application = extern struct {
             .resize_window => return Action.resizeWindow(target, value),
 
             .ring_bell => Action.ringBell(target),
+
+            .program_status_changed => return Action.programStatusChanged(target),
+            .toggle_program_status => return Action.toggleProgramStatus(self),
 
             // GTK has no accessibility consumer for this yet.
             .selection_changed => {},
@@ -1183,6 +1205,7 @@ pub const Application = extern struct {
 
     fn syncActionAccelerators(self: *Self) void {
         self.syncActionAccelerator("app.quit", .{ .quit = {} });
+        self.syncActionAccelerator("app.toggle-program-status", .toggle_program_status);
         self.syncActionAccelerator("app.open-config::os-open", .{ .open_config = .os_open });
         self.syncActionAccelerator("app.open-config::new-window", .{ .open_config = .new_window });
         self.syncActionAccelerator("app.reload-config", .{ .reload_config = {} });
@@ -1500,6 +1523,7 @@ pub const Application = extern struct {
             .init("quit", actionQuit, null),
             .init("reload-config", actionReloadConfig, null),
             .init("toggle-quick-terminal", actionToggleQuickTerminal, null),
+            .init("toggle-program-status", actionToggleProgramStatus, null),
             .init("ring-bell", actionRingBell, null),
         };
 
@@ -1558,6 +1582,53 @@ pub const Application = extern struct {
         };
     }
 
+    /// Called while GApplication registers itself on the bus, before it
+    /// tries to own our bus name. This is the documented place to export
+    /// any extra objects we want on the bus.
+    fn dbusRegister(
+        self: *Self,
+        connection: *gio.DBusConnection,
+        object_path: [*:0]const u8,
+        err: ?*?*glib.Error,
+    ) callconv(.c) c_int {
+        // Let GApplication do its own registration first. If it fails then
+        // there's no point in us doing anything.
+        const result = gio.Application.virtual_methods.dbus_register.call(
+            Class.parent,
+            self.as(Parent),
+            connection,
+            object_path,
+            err,
+        );
+        if (result == 0) return result;
+
+        // Our search provider is a nice-to-have. If we can't export it then
+        // we log it and carry on: returning false here would abort startup
+        // and leave the user with no terminal at all.
+        self.private().search_provider.register(
+            self.allocator(),
+            connection,
+            object_path,
+        ) catch |e| log.warn("unable to register search provider err={}", .{e});
+
+        return result;
+    }
+
+    fn dbusUnregister(
+        self: *Self,
+        connection: *gio.DBusConnection,
+        object_path: [*:0]const u8,
+    ) callconv(.c) void {
+        self.private().search_provider.unregister(connection);
+
+        gio.Application.virtual_methods.dbus_unregister.call(
+            Class.parent,
+            self.as(Parent),
+            connection,
+            object_path,
+        );
+    }
+
     fn dispose(self: *Self) callconv(.c) void {
         const priv = self.private();
         if (priv.config_errors_dialog.get()) |diag| {
@@ -1565,6 +1636,11 @@ pub const Application = extern struct {
             diag.unref(); // strong ref from get()
         }
         priv.config_errors_dialog.deinit();
+        if (priv.program_status_window.get()) |win| {
+            win.as(gtk.Window).destroy();
+            win.unref(); // strong ref from get()
+        }
+        priv.program_status_window.deinit();
         if (priv.signal_source) |v| {
             if (glib.Source.remove(v) == 0) {
                 log.warn("unable to remove signal source", .{});
@@ -1808,6 +1884,17 @@ pub const Application = extern struct {
         const priv = self.private();
         priv.core_app.performAction(self.rt(), .toggle_quick_terminal) catch |err| {
             log.warn("error toggling quick terminal err={}", .{err});
+        };
+    }
+
+    fn actionToggleProgramStatus(
+        _: *gio.SimpleAction,
+        _: ?*glib.Variant,
+        self: *Self,
+    ) callconv(.c) void {
+        const priv = self.private();
+        priv.core_app.performAction(self.rt(), .toggle_program_status) catch |err| {
+            log.warn("error toggling program status window err={}", .{err});
         };
     }
 
@@ -2102,6 +2189,8 @@ pub const Application = extern struct {
 
             // Virtual methods
             gio.Application.virtual_methods.activate.implement(class, &activate);
+            gio.Application.virtual_methods.dbus_register.implement(class, &dbusRegister);
+            gio.Application.virtual_methods.dbus_unregister.implement(class, &dbusUnregister);
             gio.Application.virtual_methods.startup.implement(class, &startup);
             gobject.Object.virtual_methods.dispose.implement(class, &dispose);
             gobject.Object.virtual_methods.finalize.implement(class, &finalize);
@@ -2748,7 +2837,7 @@ const Action = struct {
         return switch (target) {
             .app => false,
             .surface => |v| surface: {
-                v.rt_surface.surface.present();
+                v.rt_surface.surface.present(0);
                 break :surface true;
             },
         };
@@ -2758,10 +2847,28 @@ const Action = struct {
         target: apprt.Target,
         value: terminal.osc.Command.ProgressReport,
     ) bool {
+        // The core maps progress reports onto the root program status
+        // record, so they are shown by programStatusChanged.
+        _ = value;
+        return switch (target) {
+            .app => false,
+            .surface => true,
+        };
+    }
+
+    pub fn programStatusChanged(target: apprt.Target) bool {
         return switch (target) {
             .app => false,
             .surface => |v| surface: {
-                v.rt_surface.surface.setProgressReport(value);
+                const surface = v.rt_surface.surface;
+                surface.updateProgramStatus();
+                if (ext.getAncestor(Tab, surface.as(gtk.Widget))) |tab| {
+                    tab.updateProgramStatus();
+                }
+                if (Application.default().private().program_status_window.get()) |win| {
+                    defer win.unref();
+                    win.refreshSurface(surface);
+                }
                 break :surface true;
             },
         };
@@ -3101,6 +3208,27 @@ const Action = struct {
             .app => {},
             .surface => |v| v.rt_surface.surface.toggleFullscreen(),
         }
+    }
+
+    /// Close the program status window if it's the active window, and
+    /// otherwise open it or bring it to the front.
+    pub fn toggleProgramStatus(self: *Application) bool {
+        const priv = self.private();
+        if (priv.program_status_window.get()) |win| {
+            defer win.unref();
+            if (win.as(gtk.Window).isActive() != 0) {
+                win.as(gtk.Window).close();
+            } else {
+                win.refreshAll();
+                win.present();
+            }
+            return true;
+        }
+
+        const win = ProgramStatusWindow.new(self);
+        priv.program_status_window.set(win);
+        win.present();
+        return true;
     }
 
     pub fn toggleQuickTerminal(self: *Application) bool {

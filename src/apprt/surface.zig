@@ -140,6 +140,11 @@ pub const Message = union(enum) {
     /// Report the progress of an action using a GUI element
     progress_report: terminal.osc.Command.ProgressReport,
 
+    /// The program status records (OSC 7501) changed. The records
+    /// themselves are read from the termio store under the renderer
+    /// state mutex.
+    program_status_changed,
+
     /// A command has started in the shell, start a timer.
     start_command,
 

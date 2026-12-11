@@ -582,6 +582,12 @@ fn actionCommands(action: Action.Key) []const Command {
             .description = i18n.N_("Show the on-screen keyboard if present."),
         }},
 
+        .toggle_program_status => comptime &.{.{
+            .action = .toggle_program_status,
+            .title = i18n.N_("Toggle Program Status"),
+            .description = i18n.N_("Show or hide the status that programs have reported."),
+        }},
+
         .open_config => comptime &.{
             .{
                 .action = .{ .open_config = .os_open },

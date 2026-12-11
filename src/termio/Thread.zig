@@ -73,6 +73,12 @@ sync_reset: xev.Timer,
 sync_reset_c: xev.Completion = .{},
 sync_reset_cancel_c: xev.Completion = .{},
 
+/// This timer sends throttled program status notifications and expires
+/// mapped OSC 9;4 progress reports. See `StreamHandler.programStatusTimer`.
+program_status: xev.Timer,
+program_status_c: xev.Completion = .{},
+program_status_cancel_c: xev.Completion = .{},
+
 flags: packed struct {
     /// This is set to true only when an abnormal exit is detected. It
     /// tells our mailbox system to drain and ignore all messages.
@@ -112,6 +118,10 @@ pub fn init(
     var sync_reset_h = try xev.Timer.init();
     errdefer sync_reset_h.deinit();
 
+    // This timer is used for program status notifications.
+    var program_status_h = try xev.Timer.init();
+    errdefer program_status_h.deinit();
+
     return Thread{
         .alloc = alloc,
         .loop = loop,
@@ -119,6 +129,7 @@ pub fn init(
         .scroll = scroll_h,
         .coalesce = coalesce_h,
         .sync_reset = sync_reset_h,
+        .program_status = program_status_h,
     };
 }
 
@@ -128,6 +139,7 @@ pub fn deinit(self: *Thread) void {
     self.scroll.deinit();
     self.coalesce.deinit();
     self.sync_reset.deinit();
+    self.program_status.deinit();
     self.stop.deinit();
     self.loop.deinit();
 }
@@ -310,6 +322,7 @@ fn drainMailbox(
         // the child prints in response queues its own redraw.
         redraw = redraw or switch (message) {
             .write_small, .write_stable, .write_alloc => false,
+            .program_status_timer => false,
             else => true,
         };
 
@@ -348,6 +361,7 @@ fn drainMailbox(
                 try io.kittyClipboardGrant(v.pw, .write);
             },
             .start_synchronized_output => self.startSynchronizedOutput(cb),
+            .program_status_timer => self.startProgramStatusTimer(cb),
             .linefeed_mode => |v| self.flags.linefeed_mode = v,
             .focused => |v| try io.focusGained(data, v),
             .write_small => |v| try io.queueWrite(
@@ -388,6 +402,65 @@ fn startSynchronizedOutput(self: *Thread, cb: *CallbackData) void {
         cb,
         syncResetCallback,
     );
+}
+
+fn startProgramStatusTimer(self: *Thread, cb: *CallbackData) void {
+    const deadline = deadline: {
+        cb.io.renderer_state.mutex.lockUncancelable(global.io());
+        defer cb.io.renderer_state.mutex.unlock(global.io());
+        break :deadline cb.io.terminal_stream.handler.program_status_timer;
+    } orelse return;
+
+    self.program_status.reset(
+        &self.loop,
+        &self.program_status_c,
+        &self.program_status_cancel_c,
+        programStatusDelay(deadline),
+        CallbackData,
+        cb,
+        programStatusCallback,
+    );
+}
+
+fn programStatusDelay(deadline: i64) u64 {
+    const now = termio.program_status.currentTime();
+    return @intCast(@max(0, deadline - now));
+}
+
+fn programStatusCallback(
+    cb_: ?*CallbackData,
+    _: *xev.Loop,
+    _: *xev.Completion,
+    r: xev.Timer.RunError!void,
+) xev.CallbackAction {
+    _ = r catch |err| switch (err) {
+        // The timer was set again. That run will do the work.
+        error.Canceled => return .disarm,
+        else => {
+            log.warn("error during program status callback err={}", .{err});
+            return .disarm;
+        },
+    };
+
+    const cb = cb_ orelse return .disarm;
+    const self = cb.self;
+
+    const next = next: {
+        cb.io.renderer_state.mutex.lockUncancelable(global.io());
+        defer cb.io.renderer_state.mutex.unlock(global.io());
+        break :next cb.io.terminal_stream.handler.programStatusTimer();
+    } orelse return .disarm;
+
+    self.program_status.run(
+        &self.loop,
+        &self.program_status_c,
+        programStatusDelay(next),
+        CallbackData,
+        cb,
+        programStatusCallback,
+    );
+
+    return .disarm;
 }
 
 fn handleResize(self: *Thread, cb: *CallbackData, resize: renderer.Size) void {

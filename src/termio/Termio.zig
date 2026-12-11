@@ -58,6 +58,11 @@ surface_mailbox: apprt.surface.Mailbox,
 /// The cached size info
 size: renderer.Size,
 
+/// The program status records (OSC 7501) reported by programs running
+/// in this terminal. Guarded by the renderer state mutex, like the
+/// terminal. See `termio.program_status`.
+program_status: termio.program_status.Store = .{},
+
 /// The mailbox implementation to use.
 mailbox: termio.Mailbox,
 
@@ -325,6 +330,7 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
         .clipboard_write_limit = opts.config.clipboard_write_limit,
         .enquiry_response = opts.config.enquiry_response,
         .xt_checksum_report = opts.config.xt_checksum_report,
+        .program_status = &self.program_status,
     };
 
     const thread_enter_state = try ThreadEnterState.create(
@@ -354,6 +360,7 @@ pub fn init(self: *Termio, alloc: Allocator, opts: termio.Options) !void {
 pub fn deinit(self: *Termio) void {
     self.backend.deinit();
     self.terminal.deinit(self.alloc);
+    self.program_status.deinit(self.alloc);
     self.config.deinit();
     self.mailbox.deinit(self.alloc);
 

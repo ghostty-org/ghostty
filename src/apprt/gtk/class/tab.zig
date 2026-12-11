@@ -19,6 +19,7 @@ const Surface = @import("surface.zig").Surface;
 const TitleDialog = @import("title_dialog.zig").TitleDialog;
 const tab_color_swatch = @import("tab_color_swatch.zig");
 const Overrides = @import("Overrides.zig");
+const ProgramStatus = @import("../program_status.zig");
 
 const log = std.log.scoped(.gtk_ghostty_window);
 
@@ -178,6 +179,15 @@ pub const Tab = extern struct {
         /// rendered when the color changes.
         tab_color_icon: ?*gdk.Texture = null,
 
+        /// The program status that wants the user's attention most across
+        /// every surface of this tab. See `updateProgramStatus`.
+        program_status: ?ProgramStatus.Summary = null,
+
+        /// True if the program status marked the page as needing
+        /// attention, so that it can unmark it again. The bell marks it
+        /// too, and that mark is left alone.
+        program_status_attention: bool = false,
+
         // Template bindings
         split_tree: *SplitTree,
 
@@ -287,13 +297,67 @@ pub const Tab = extern struct {
         self.syncColorIndicator();
     }
 
+    /// Show the indicator icon. A program that is blocked or failed
+    /// takes the place of the tab color until it's resolved, because it
+    /// needs the user.
     pub fn syncColorIndicator(self: *Self) void {
         const page = self.getTabPage() orelse return;
-        const icon = self.private().tab_color_icon orelse {
+        const priv = self.private();
+
+        if (priv.program_status) |status| switch (status.state) {
+            .blocked, .@"error" => {
+                const name = ProgramStatus.icon(status.state, status.kind).?;
+                const icon = gio.ThemedIcon.new(name);
+                defer icon.unref();
+                page.setIndicatorIcon(icon.as(gio.Icon));
+                page.setIndicatorTooltip(ProgramStatus.describe(status.state, status.kind));
+                return;
+            },
+            .idle, .working, .done => {},
+        };
+
+        page.setIndicatorTooltip("");
+        const icon = priv.tab_color_icon orelse {
             page.setIndicatorIcon(null);
             return;
         };
         page.setIndicatorIcon(icon.as(gio.Icon));
+    }
+
+    /// Show the program status of this tab's surfaces on its page: a
+    /// spinner while working, an indicator icon while blocked or failed,
+    /// and the needs-attention mark when the tab isn't selected and a
+    /// program is blocked, failed, or done. The surface that wants the
+    /// user's attention most speaks for the tab.
+    pub fn updateProgramStatus(self: *Self) void {
+        const priv = self.private();
+
+        var status: ?ProgramStatus.Summary = null;
+        if (self.getSurfaceTree()) |tree| {
+            var it = tree.iterator();
+            while (it.next()) |entry| {
+                status = .moreUrgent(status, entry.view.getProgramStatus());
+            }
+        }
+        priv.program_status = status;
+
+        const page = self.getTabPage() orelse return;
+        page.setLoading(@intFromBool(status != null and status.?.state == .working));
+        self.syncColorIndicator();
+
+        const attention = if (status) |v| v.needsAttention() else false;
+        if (attention and !priv.program_status_attention and page.getSelected() == 0) {
+            page.setNeedsAttention(@intFromBool(true));
+            priv.program_status_attention = true;
+        } else if (!attention and priv.program_status_attention) {
+            page.setNeedsAttention(@intFromBool(false));
+            priv.program_status_attention = false;
+        }
+    }
+
+    /// The page was selected, which clears its needs-attention mark.
+    pub fn clearProgramStatusAttention(self: *Self) void {
+        self.private().program_status_attention = false;
     }
 
     pub fn promptTabTitle(self: *Self) void {
@@ -403,6 +467,9 @@ pub const Tab = extern struct {
         self: *Self,
     ) callconv(.c) void {
         self.as(gobject.Object).notifyByPspec(properties.@"surface-tree".impl.param_spec);
+
+        // A surface may have come or gone.
+        self.updateProgramStatus();
 
         // If our tree is empty we close the tab.
         const tree: *const Surface.Tree = self.getSurfaceTree() orelse &.empty;

@@ -165,6 +165,12 @@ pub const App = struct {
 
     pub fn clearGlobalShortcuts(_: *App) void {}
 
+    /// Not needed on X11, so it always returns false. See
+    /// `winproto.App.forceActivate`.
+    pub fn forceActivate(_: *App, _: *gtk.Window) bool {
+        return false;
+    }
+
     pub fn supportsQuickTerminal(_: App) bool {
         log.warn("quick terminal is not yet supported on X11", .{});
         return false;
@@ -337,6 +343,14 @@ pub const Window = struct {
 
     pub fn setUrgent(self: *Window, urgent: bool) !void {
         self.x11_surface.setUrgencyHint(@intFromBool(urgent));
+    }
+
+    /// Not needed on X11, so it always returns false. See
+    /// `winproto.Window.forceActivate`. The caller falls back to
+    /// `gtk_window_present_with_time`, and on X11 the window manager
+    /// accepts the timestamp the trusted party gave us.
+    pub fn forceActivate(_: *Window) bool {
+        return false;
     }
 
     fn getWindowProperty(
