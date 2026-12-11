@@ -726,7 +726,8 @@ extension Ghostty {
             case GHOSTTY_ACTION_SELECTION_CHANGED:
                 selectionChanged(app, target: target)
 
-            case GHOSTTY_ACTION_PROGRAM_STATUS_CHANGED:
+            case GHOSTTY_ACTION_PROGRAM_STATUS_CHANGED,
+                 GHOSTTY_ACTION_TOGGLE_PROGRAM_STATUS:
                 // Not shown on macOS yet. Progress reports (OSC 9;4) still
                 // arrive through GHOSTTY_ACTION_PROGRESS_REPORT.
                 return false

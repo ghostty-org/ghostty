@@ -3924,9 +3924,38 @@ else
 @"desktop-notifications": bool = true,
 
 /// If `true` (default), applications running in the terminal can show
-/// graphical progress bars using the ConEmu OSC 9;4 escape sequence.
-/// If `false`, progress bar sequences are silently ignored.
+/// graphical progress bars using the ConEmu OSC 9;4 escape sequence, or
+/// the progress of the Program Status Protocol (OSC 7501).
+/// If `false`, progress bars are not shown.
 @"progress-style": bool = true,
+
+/// Which program status reports send a desktop notification.
+///
+/// Programs running in a terminal can report what they are doing with the
+/// Program Status Protocol (OSC 7501). A notification is sent when the
+/// status that a terminal shows changes to one of these, and only while
+/// that terminal isn't focused. Notifications from one terminal are
+/// limited to one every few seconds.
+///
+/// Available options:
+///
+/// * `blocked` - A program can't continue until you do something, such as
+///   approve an action, answer a question, or log in. Enabled by default.
+/// * `error` - A program failed and stopped. Disabled by default.
+/// * `done` - A program finished something you haven't seen yet.
+///   Disabled by default.
+///
+/// Options can be combined by listing them as a comma separated list.
+/// Options can be negated by prefixing them with `no-`. For example
+/// `blocked,error` or `no-blocked`. `false` disables all of them.
+///
+/// The `toggle_program_status` keybinding action shows everything that
+/// programs have reported.
+///
+/// Only implemented on Linux (GTK).
+///
+/// Available since: 1.5.0
+@"program-status-notify": ProgramStatusNotify = .{},
 
 /// Modifies the color used for bold text in the terminal.
 ///
@@ -10628,6 +10657,13 @@ pub const NotifyOnCommandFinish = enum {
 pub const NotifyOnCommandFinishAction = packed struct {
     bell: bool = true,
     notify: bool = false,
+};
+
+/// See program-status-notify
+pub const ProgramStatusNotify = packed struct {
+    blocked: bool = true,
+    @"error": bool = false,
+    done: bool = false,
 };
 
 test "parse duration" {

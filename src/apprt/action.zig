@@ -380,6 +380,10 @@ pub const Action = union(Key) {
     /// handles this action can ignore `progress_report`.
     program_status_changed,
 
+    /// Toggle the program status window, which lists the program status
+    /// records of every surface.
+    toggle_program_status,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -454,6 +458,7 @@ pub const Action = union(Key) {
         resize_window,
         set_window_theme,
         program_status_changed,
+        toggle_program_status,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
