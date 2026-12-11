@@ -44,3 +44,9 @@ GHOSTTY_VT_1.1 {
         ghostty_key_event_get_win32;
         ghostty_key_event_set_win32;
 } GHOSTTY_VT_1.0;
+
+GHOSTTY_VT_1.2 {
+    global:
+        ghostty_terminal_drag;
+        ghostty_terminal_drop;
+} GHOSTTY_VT_1.1;
