@@ -337,6 +337,7 @@ fn display(
         const parent = storage.resolveParent(
             io,
             terminal.screens.active,
+            img.id,
             child,
             d.parent_id,
             d.parent_placement_id,
