@@ -68,7 +68,13 @@ fn writeZshCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !
             try writer.writeAll(equals_required);
             try writer.writeAll("_files"); // todo check if this is needed
         } else {
-            switch (@typeInfo(@FieldType(Config, name))) {
+            const field_type = switch (@typeInfo(@FieldType(Config, name))) {
+                .optional => |optional| optional.child,
+                else => @FieldType(Config, name),
+            };
+
+            switch (@typeInfo(field_type)) {
+                .optional => unreachable,
                 .bool => {},
                 .@"enum" => |info| {
                     try writer.writeAll(equals_required);
@@ -80,7 +86,7 @@ fn writeZshCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !
                     try writer.writeAll(")");
                 },
                 .@"union" => {
-                    const values = completion.unionValues(@FieldType(Config, name), os);
+                    const values = completion.unionValues(field_type, os);
                     try writer.writeAll(equals_required);
                     try writer.writeAll("(");
                     for (values, 0..) |value, i| {
@@ -92,7 +98,7 @@ fn writeZshCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !
                 },
                 .@"struct" => |info| {
                     try writer.writeAll(equals_required);
-                    if (!@hasDecl(@FieldType(Config, name), "parseCLI") and info.layout == .@"packed") {
+                    if (!@hasDecl(field_type, "parseCLI") and info.layout == .@"packed") {
                         try writer.writeAll("(");
                         for (info.field_names, 0..) |field_name, i| {
                             if (i > 0) try writer.writeAll(" ");
@@ -193,7 +199,13 @@ fn writeZshCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !
                 try writer.writeAll(padding ++ "    '--");
                 try writer.writeAll(opt);
 
-                switch (@typeInfo(@FieldType(options, opt))) {
+                const opt_type = switch (@typeInfo(@FieldType(options, opt))) {
+                    .optional => |optional| optional.child,
+                    else => @FieldType(options, opt),
+                };
+
+                switch (@typeInfo(opt_type)) {
+                    .optional => unreachable,
                     .bool => {},
                     .@"enum" => |info| {
                         try writer.writeAll(equals_required);
@@ -203,24 +215,6 @@ fn writeZshCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !
                             try writer.writeAll(enum_name);
                         }
                         try writer.writeAll(")");
-                    },
-                    .optional => |optional| {
-                        try writer.writeAll(equals_required);
-                        switch (@typeInfo(optional.child)) {
-                            .@"enum" => |info| {
-                                try writer.writeAll("(");
-                                for (info.field_names, 0..) |enum_name, i| {
-                                    if (i > 0) try writer.writeAll(" ");
-                                    try writer.writeAll(enum_name);
-                                }
-                                try writer.writeAll(")");
-                            },
-                            else => {
-                                if (std.mem.eql(u8, "config-file", opt)) {
-                                    try writer.writeAll("_files");
-                                } else try writer.writeAll("( )");
-                            },
-                        }
                     },
                     else => {
                         try writer.writeAll(equals_required);
