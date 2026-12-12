@@ -450,7 +450,7 @@ pub const ImageStorage = struct {
             self.removePlacementsByImageId(s, img.id);
 
             // Relative placements parented to the removed placements go too.
-            _ = self.removeOrphans(s, null);
+            _ = self.removeOrphans(s, .keep);
 
             // Replacing an image drops its animation frames with it,
             // implementing the protocol rule that retransmitting the
@@ -719,7 +719,7 @@ pub const ImageStorage = struct {
         if (mutated) {
             // Placements deleted by clipping may orphan relative placements.
             // Orphans have no pins so this never touches the restores.
-            _ = self.removeOrphans(s, null);
+            _ = self.removeOrphans(s, .keep);
             self.markMutated(io);
         }
 
@@ -759,7 +759,7 @@ pub const ImageStorage = struct {
 
         // If we removed a placement, then also remove any orphan
         // children if this was a parent.
-        _ = self.removeOrphans(s, null);
+        _ = self.removeOrphans(s, .{ .anonymous = placing });
 
         self.markMutated(io);
     }
@@ -803,7 +803,7 @@ pub const ImageStorage = struct {
         }
         if (!removed) return;
 
-        _ = self.removeOrphans(s, null);
+        _ = self.removeOrphans(s, .{ .anonymous = null });
         self.markMutated(io);
     }
 
@@ -840,16 +840,25 @@ pub const ImageStorage = struct {
         self.placements.removeByPtr(entry.key_ptr);
     }
 
+    /// What `removeOrphans` does with the image of each placement it
+    /// removes, once that image has no placements left.
+    const OrphanImages = union(enum) {
+        /// Keep the image.
+        keep,
+        /// Delete the image.
+        unused: Allocator,
+        /// Delete the image if it was sent without an ID or number,
+        /// except the given image, which the caller is about to place.
+        anonymous: ?u32,
+    };
+
     /// Remove relative placements whose parent placement no longer
     /// exists, keeping a relative placement's lifetime tied to its
     /// parent chain. Chains can be several links deep, so this loops
     /// until a pass removes nothing to take out entire orphaned
     /// subtrees. Returns true if anything was removed.
     ///
-    /// If `delete_unused` is non-null, an image left without placements
-    /// by the reap is freed using it. This matches uppercase delete
-    /// semantics; every other removal path retains image data and
-    /// passes null.
+    /// `images` says what happens to an image left without placements.
     ///
     /// This must be called, outside of any placements iteration, after
     /// every operation that removes placements. Kitty gets the same
@@ -859,7 +868,7 @@ pub const ImageStorage = struct {
     fn removeOrphans(
         self: *ImageStorage,
         s: *terminal.Screen,
-        delete_unused: ?Allocator,
+        images: OrphanImages,
     ) bool {
         var removed_any = false;
         var removed = true;
@@ -879,10 +888,12 @@ pub const ImageStorage = struct {
                 removed = true;
                 removed_any = true;
 
-                if (delete_unused) |alloc| self.deleteIfUnused(
-                    alloc,
-                    image_id,
-                );
+                switch (images) {
+                    .keep => {},
+                    .unused => |alloc| self.deleteIfUnused(alloc, image_id),
+                    .anonymous => |placing| if (image_id != placing)
+                        self.deleteIfAnonymousUnused(s.alloc, image_id),
+                }
             }
         }
 
@@ -1389,7 +1400,7 @@ pub const ImageStorage = struct {
         // placements must be reaped before the image sweep so that
         // their images are reclaimable too.
         self.deleteVisiblePlacements(alloc, t, true);
-        _ = self.removeOrphans(t.screens.active, null);
+        _ = self.removeOrphans(t.screens.active, .keep);
         var image_it = self.images.iterator();
         while (image_it.next()) |entry| {
             self.deleteIfUnused(alloc, entry.key_ptr.*);
@@ -1613,7 +1624,7 @@ pub const ImageStorage = struct {
         };
         _ = self.removeOrphans(
             t.screens.active,
-            if (delete_unused) alloc else null,
+            if (delete_unused) .{ .unused = alloc } else .keep,
         );
     }
 
@@ -1884,7 +1895,7 @@ pub const ImageStorage = struct {
         // other images, which must be reaped along with them.
         const images_before = self.images.count();
         defer if (self.images.count() != images_before) {
-            _ = self.removeOrphans(s, null);
+            _ = self.removeOrphans(s, .keep);
             self.markMutated(io);
         };
 
@@ -2494,6 +2505,52 @@ test "storage: reaping a pruned placement frees its anonymous image" {
     try testing.expect(s.imageById(1) != null);
     try testing.expect(s.imageById(2) == null);
     try testing.expect(s.imageById(3) != null);
+}
+
+test "storage: reaping a pruned parent frees anonymous child images" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+
+    // Image 1 is the parent. Images 2 and 3 were sent without an ID and
+    // image 4 with one. Their only placements are children of image 1's.
+    for ([_]u32{ 1, 4 }) |id| try s.addImage(io, alloc, t.screens.active, .{ .id = id });
+    for ([_]u32{ 2, 3 }) |id| {
+        try s.addImage(io, alloc, t.screens.active, .{
+            .id = id,
+            .metadata = .{ .implicit_id = true },
+        });
+    }
+    const pin = try trackPin(&t, .{ .x = 0, .y = 0 });
+    try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+        .location = .{ .pin = pin },
+    });
+    for ([_]u32{ 2, 3, 4 }) |id| {
+        try s.addPlacement(io, alloc, t.screens.active, id, 1, .{
+            .location = .{ .relative = .{ .parent = .{
+                .image_id = 1,
+                .placement_id = .{ .tag = .external, .id = 1 },
+            } } },
+        });
+    }
+    pin.garbage = true;
+
+    // Placing image 3 reaps the parent and its children, but keeps
+    // image 3 itself and image 4, which has an ID.
+    try s.addPlacement(io, alloc, t.screens.active, 3, 0, .{
+        .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 1 }) },
+    });
+
+    try testing.expectEqual(@as(usize, 1), s.placements.count());
+    try testing.expect(s.imageById(1) != null);
+    try testing.expect(s.imageById(2) == null);
+    try testing.expect(s.imageById(3) != null);
+    try testing.expect(s.imageById(4) != null);
 }
 
 test "storage: placement count limit permits replacement" {
@@ -3354,14 +3411,27 @@ test "storage: erase scrollback removes placements in history" {
     t.height_px = 2;
 
     const s = &t.screens.active.kitty_images;
-    try s.addImage(io, alloc, t.screens.active, .{
-        .id = 1,
+    try s.addImage(io, alloc, t.screens.active, .{ .id = 1, .width = 1, .height = 1 });
+    try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+        .location = .{ .pin = try trackPin(&t, .{ .y = 0 }) },
+    });
+
+    // Images 3 and 4 were sent without an ID. Image 3 has its own
+    // placement in history and image 4 is a child of image 1's.
+    for ([_]u32{ 3, 4 }) |id| try s.addImage(io, alloc, t.screens.active, .{
+        .id = id,
         .width = 1,
         .height = 1,
         .metadata = .{ .implicit_id = true },
     });
-    try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
-        .location = .{ .pin = try trackPin(&t, .{ .y = 0 }) },
+    try s.addPlacement(io, alloc, t.screens.active, 3, 1, .{
+        .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 0 }) },
+    });
+    try s.addPlacement(io, alloc, t.screens.active, 4, 1, .{
+        .location = .{ .relative = .{ .parent = .{
+            .image_id = 1,
+            .placement_id = .{ .tag = .external, .id = 1 },
+        } } },
     });
     try t.scrollUp(1);
     try s.addImage(io, alloc, t.screens.active, .{ .id = 2, .width = 1, .height = 1 });
@@ -3378,8 +3448,10 @@ test "storage: erase scrollback removes placements in history" {
         .placement_id = .{ .tag = .external, .id = 1 },
     }));
 
-    // Image 1 was sent without an ID, so nothing can place it again.
-    try testing.expect(s.imageById(1) == null);
+    // Image 1 has an ID and can be placed again, the anonymous ones can't.
+    try testing.expect(s.imageById(1) != null);
+    try testing.expect(s.imageById(3) == null);
+    try testing.expect(s.imageById(4) == null);
 }
 
 test "storage: partial history erase keeps later history placements" {
