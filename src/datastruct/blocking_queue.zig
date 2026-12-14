@@ -4,7 +4,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
-const compat_thread = @import("../lib/compat/thread.zig");
 
 /// Returns a blocking queue implementation for type T.
 ///
@@ -126,8 +125,7 @@ pub fn BlockingQueue(
                     .ns => |ns| {
                         self.not_full_waiters += 1;
                         defer self.not_full_waiters -= 1;
-                        compat_thread.waitTimeout(
-                            &self.cond_not_full,
+                        self.cond_not_full.waitTimeout(
                             io,
                             &self.mutex,
                             .{
