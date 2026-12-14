@@ -1074,6 +1074,68 @@ pub const Action = union(enum) {
         pub const default: SplitDirection = .auto;
     };
 
+    pub const NewSplit = struct {
+        direction: NewSplit.Direction,
+        size: ?Size = null,
+
+        /// Contains the different size units supported when creating a new split.
+        pub const Size = union(enum) {
+            percentage: f32,
+        };
+
+        pub const right: NewSplit = .{ .direction = .right };
+        pub const down: NewSplit = .{ .direction = .down };
+        pub const left: NewSplit = .{ .direction = .left };
+        pub const up: NewSplit = .{ .direction = .up };
+        pub const auto: NewSplit = .{ .direction = .auto };
+
+        pub const default: NewSplit = .auto;
+
+        pub const Direction = enum {
+            right,
+            down,
+            left,
+            up,
+            auto, // splits along the larger direction
+        };
+
+        pub fn parse(input: []const u8) !NewSplit {
+            const idx = std.mem.indexOfScalar(u8, input, ',') orelse return .{
+                .direction = try Binding.Action.parseEnum(
+                    NewSplit.Direction,
+                    input,
+                ),
+            };
+            const direction = try Binding.Action.parseEnum(
+                NewSplit.Direction,
+                input[0..idx],
+            );
+
+            return .{
+                .direction = direction,
+            };
+        }
+
+        pub fn clone(
+            self: NewSplit,
+            alloc: Allocator,
+        ) Allocator.Error!NewSplit {
+            _ = alloc;
+            return self;
+        }
+
+        pub fn format(self: NewSplit, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            if (self.size) |size| switch (size) {
+                .percentage => |v| try writer.print("{t},{d}%", .{
+                    self.direction,
+                    v,
+                }),
+            } else {
+                try writer.print("{t}", .{self.direction});
+            }
+        }
+    };
+
     pub const SplitFocusDirection = enum {
         previous,
         next,
