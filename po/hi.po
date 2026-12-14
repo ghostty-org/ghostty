@@ -102,7 +102,7 @@ msgstr "अगला मिलान"
 
 #: src/apprt/gtk/ui/1.2/surface.blp:7
 msgid "Oh, no."
-msgstr "अरे नहीं ।"
+msgstr "अरे नहीं।"
 
 #: src/apprt/gtk/ui/1.2/surface.blp:8
 msgid "Unable to acquire an OpenGL context for rendering."
@@ -1140,7 +1140,7 @@ msgstr "फिर से करें"
 
 #: src/input/command.zig:697
 msgid "Redo the last undone action."
-msgstr "पिछली पूर्ववत् की गई कार्रवाई को फिर से करें"
+msgstr "पिछली पूर्ववत् की गई कार्रवाई को फिर से करें।"
 
 #: src/input/command.zig:703
 msgid "Quit the application."
