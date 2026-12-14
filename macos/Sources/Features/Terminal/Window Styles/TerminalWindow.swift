@@ -171,8 +171,14 @@ class TerminalWindow: NSWindow {
         stackView.addArrangedSubview(resetZoomTabButton)
         tab.accessoryView = stackView
 
-        // Get our saved level
-        level = UserDefaults.ghostty.value(forKey: Self.defaultLevelKey) as? NSWindow.Level ?? .normal
+        // Get our saved level. An explicit "window-always-on-top" config
+        // takes precedence over the level persisted by the "Use as Default"
+        // menu item.
+        if let alwaysOnTop = derivedConfig.windowAlwaysOnTop {
+            level = alwaysOnTop ? .floating : .normal
+        } else {
+            level = UserDefaults.ghostty.value(forKey: Self.defaultLevelKey) as? NSWindow.Level ?? .normal
+        }
     }
 
     // Both of these must be true for windows without decorations to be able to
@@ -650,6 +656,10 @@ class TerminalWindow: NSWindow {
         let macosTitlebarStyle: Ghostty.Config.MacOSTitlebarStyle
         let windowCornerRadius: CGFloat
 
+        /// Whether new windows should be created on top of other windows.
+        /// Nil means the user did not configure it.
+        let windowAlwaysOnTop: Bool?
+
         init() {
             self.title = nil
             self.backgroundColor = NSColor.windowBackgroundColor
@@ -658,6 +668,7 @@ class TerminalWindow: NSWindow {
             self.backgroundBlur = .disabled
             self.macosTitlebarStyle = .default
             self.windowCornerRadius = 16
+            self.windowAlwaysOnTop = nil
         }
 
         init(_ config: Ghostty.Config) {
@@ -667,6 +678,7 @@ class TerminalWindow: NSWindow {
             self.macosWindowButtons = config.macosWindowButtons
             self.backgroundBlur = config.backgroundBlur
             self.macosTitlebarStyle = config.macosTitlebarStyle
+            self.windowAlwaysOnTop = config.windowAlwaysOnTop
 
             // Set corner radius based on macos-titlebar-style
             // Native, transparent, and hidden styles use 16pt radius

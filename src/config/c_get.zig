@@ -238,3 +238,24 @@ test "c_get: split-preserve-zoom" {
     try testing.expect(get(&c, .@"split-preserve-zoom", @ptrCast(&bits)));
     try testing.expectEqual(@as(c_uint, 1), bits);
 }
+
+test "c_get: optional bool" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var c = try Config.default(alloc);
+    defer c.deinit();
+
+    {
+        c.@"window-always-on-top" = null;
+        var cval: bool = undefined;
+        try testing.expect(!get(&c, .@"window-always-on-top", @ptrCast(&cval)));
+    }
+
+    {
+        c.@"window-always-on-top" = true;
+        var cval: bool = undefined;
+        try testing.expect(get(&c, .@"window-always-on-top", @ptrCast(&cval)));
+        try testing.expectEqual(true, cval);
+    }
+}

@@ -234,6 +234,16 @@ extension Ghostty {
             return ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) ? v : nil
         }
 
+        /// Whether new windows should be created on top of other windows.
+        /// This is nil if the user did not specify the option, in which case
+        /// the level persisted by the "Use as Default" menu item is used.
+        var windowAlwaysOnTop: Bool? {
+            guard let config = self.config else { return nil }
+            var v = false
+            let key = "window-always-on-top"
+            return ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) ? v : nil
+        }
+
         var windowNewTabPosition: String {
             guard let config = self.config else { return "" }
             var v: UnsafePointer<Int8>?

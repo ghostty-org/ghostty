@@ -2269,6 +2269,19 @@ keybind: Keybinds = .{},
 @"window-position-x": ?i16 = null,
 @"window-position-y": ?i16 = null,
 
+/// Whether new terminal windows should be created on top of other windows.
+///
+/// This is the declarative equivalent of the "Float on Top" menu item. When
+/// this is set, every new terminal window is created with the floating
+/// window level, which places it above other windows.
+///
+/// When this is set to a value, it takes precedence over the window level
+/// persisted by the "Use as Default" menu item. Individual windows can still
+/// be changed at runtime with the "Float on Top" menu item.
+///
+/// Note: this is only supported on macOS. This has no effect on Linux.
+@"window-always-on-top": ?bool = null,
+
 /// Whether to enable saving and restoring window state. Window state includes
 /// their position, size, tabs, splits, etc. Some window state requires shell
 /// integration, such as preserving working directories. See `shell-integration`
@@ -4249,6 +4262,55 @@ test "window-close-tab-focus" {
             WindowCloseTabFocus.left,
             cfg.@"window-close-tab-focus",
         );
+    }
+}
+
+test "window-always-on-top" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Default is unset.
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        try cfg.finalize();
+        try testing.expect(cfg.@"window-always-on-top" == null);
+    }
+
+    // Explicit true parses.
+    {
+        const data = "window-always-on-top = true\n";
+        var reader: std.Io.Reader = .fixed(data);
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        try cfg.loadReader(
+            alloc,
+            &reader,
+            "/home/ghostty/.config/ghostty/config.ghostty",
+        );
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        const alwaysOnTop = cfg.@"window-always-on-top" orelse
+            return error.TestExpectedEqual;
+        try testing.expectEqual(true, alwaysOnTop);
+    }
+
+    // Explicit false parses.
+    {
+        const data = "window-always-on-top = false\n";
+        var reader: std.Io.Reader = .fixed(data);
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        try cfg.loadReader(
+            alloc,
+            &reader,
+            "/home/ghostty/.config/ghostty/config.ghostty",
+        );
+        try cfg.finalize();
+        try testing.expect(cfg._diagnostics.empty());
+        const alwaysOnTop = cfg.@"window-always-on-top" orelse
+            return error.TestExpectedEqual;
+        try testing.expectEqual(false, alwaysOnTop);
     }
 }
 
