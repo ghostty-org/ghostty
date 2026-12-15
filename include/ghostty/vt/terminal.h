@@ -2656,7 +2656,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Enable Kitty indexed image formats f=8 and f=16 on all screens.
    * Enable this only if the renderer supports both formats. Disabled by
    * default. Passing NULL or false disables both, discards indexed images
-   * and placements, and cancels partial indexed transmissions.
+   * and placements, and cancels partial indexed transmissions. Cancelling
+   * a replacement also removes the image whose ID was explicitly reused.
    * Returns GHOSTTY_UNSUPPORTED when Kitty graphics are built out.
    *
    * Input type: bool*

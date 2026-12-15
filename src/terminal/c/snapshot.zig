@@ -72,6 +72,7 @@ pub const DecoderData = enum(c_int) {
     kitty_images_alternate = 16,
     kitty_pending_bytes_primary = 17,
     kitty_pending_bytes_alternate = 18,
+    kitty_image_indexed = 19,
     _,
 
     /// Return the Zig type stored through the C API output pointer for a key.
@@ -83,7 +84,7 @@ pub const DecoderData = enum(c_int) {
             .progress_screen => terminal_c.TerminalScreen,
             .progress_rows => usize,
             .progress_remaining => u32,
-            .retain_continuation, .compress_history => bool,
+            .retain_continuation, .compress_history, .kitty_image_indexed => bool,
             .kitty_image_storage_limit => u64,
             .progress_kind => DecoderProgressKind,
             .progress_image_id, .progress_image_frame => u32,
@@ -303,6 +304,7 @@ pub fn decoder_get(
         .retain_continuation,
         .compress_history,
         .kitty_image_storage_limit,
+        .kitty_image_indexed,
         .progress_kind,
         .progress_image_id,
         .progress_image_frame,
@@ -350,6 +352,10 @@ fn decoderGetTyped(
             if (decoderFailed(decoder)) return .no_value;
             out.* = decoder.kitty_image_storage_limit orelse
                 defaultKittyImageStorageLimit();
+        },
+        .kitty_image_indexed => {
+            if (decoderFailed(decoder)) return .no_value;
+            out.* = decoder.kitty_image_indexed;
         },
 
         // Kitty graphics totals at READY, for screens the snapshot declares.
@@ -931,12 +937,21 @@ test "decoder option and empty source" {
         &storage_limit,
     ));
 
+    var indexed = true;
+    try testing.expectEqual(Result.success, decoder_get(decoder, .kitty_image_indexed, &indexed));
+    try testing.expect(!indexed);
+    const on = true;
+    try testing.expectEqual(Result.success, decoder_set(decoder, .kitty_image_indexed, &on));
+    try testing.expectEqual(Result.success, decoder_get(decoder, .kitty_image_indexed, &indexed));
+    try testing.expect(indexed);
+
     // A NULL value restores each default.
     inline for (.{
         DecoderOption.max_continuation_bytes,
         DecoderOption.retain_continuation,
         DecoderOption.compress_history,
         DecoderOption.kitty_image_storage_limit,
+        DecoderOption.kitty_image_indexed,
     }) |option| {
         try testing.expectEqual(Result.success, decoder_set(decoder, option, null));
     }
@@ -944,6 +959,8 @@ test "decoder option and empty source" {
     try testing.expect(!decoder.?.retain_continuation);
     try testing.expect(!decoder.?.compress_history);
     try testing.expectEqual(null, decoder.?.kitty_image_storage_limit);
+    try testing.expectEqual(Result.success, decoder_get(decoder, .kitty_image_indexed, &indexed));
+    try testing.expect(!indexed);
     try testing.expectEqual(Result.unsupported, decoder_set(decoder, @fromBackingInt(@intCast(9999)), null));
 
     var written: usize = 99;
@@ -962,6 +979,7 @@ test "decoder option and empty source" {
         &terminal,
     ));
     try testing.expectEqual(null, terminal);
+    try testing.expectEqual(Result.no_value, decoder_get(decoder, .kitty_image_indexed, &indexed));
 }
 
 test "snapshot C API full round trip restores continuation" {
@@ -2062,6 +2080,31 @@ test "indexed snapshot decoder opt-in controls stored and partial images" {
         try testing.expectEqual(@as(usize, if (enabled) 2 else 0), storage.placements.count());
         try testing.expectEqual(enabled, storage.imageById(1) != null);
         try testing.expectEqual(enabled, storage.loading != null);
-        try testing.expect(storage.imageById(2) != null);
+
+        var images: u32 = 0;
+        var pending: u64 = 0;
+        try testing.expectEqual(Result.success, decoder_get(decoder, .kitty_images_primary, &images));
+        try testing.expectEqual(Result.success, decoder_get(decoder, .kitty_pending_bytes_primary, &pending));
+        try testing.expectEqual(@as(u32, if (enabled) 2 else 1), images);
+        try testing.expectEqual(@as(u64, if (enabled) 4 else 3), pending);
+
+        // Skipped payloads still produce progress events with zero bytes.
+        for (0..2) |_| {
+            try testing.expectEqual(Result.success, decoder_next(decoder));
+            var id: u32 = 0;
+            var bytes: usize = 0;
+            try testing.expectEqual(Result.success, decoder_get(decoder, .progress_image_id, &id));
+            try testing.expectEqual(Result.success, decoder_get(decoder, .progress_image_bytes, &bytes));
+            try testing.expect(id == 1 or id == 2);
+            try testing.expectEqual(@as(usize, if (id == 2) 3 else @intFromBool(enabled)), bytes);
+        }
+        try testing.expectEqual(Result.no_value, decoder_next(decoder));
+        try testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, storage.imageById(2).?.data.bytes().?);
+        if (enabled) {
+            try testing.expectEqualSlices(u8, &.{1}, storage.imageById(1).?.data.bytes().?);
+            const end = "\x1b_Gm=0;gA==\x1b\\";
+            terminal_c.vt_write(restored, end, end.len);
+            try testing.expectEqualSlices(u8, &.{ 1, 255, 2, 128 }, storage.imageById(3).?.data.bytes().?);
+        }
     }
 }

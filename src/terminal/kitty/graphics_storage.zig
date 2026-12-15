@@ -1767,22 +1767,34 @@ pub const ImageStorage = struct {
         }
     }
 
+    /// Match the uppercase ID delete used when a live transfer is abandoned.
+    /// A snapshot or option change can affect an inactive screen.
+    pub fn abandonReplacement(
+        self: *ImageStorage,
+        screen: *terminal.Screen,
+        loading: *const LoadingImage,
+    ) void {
+        const id = loading.replacedImageId() orelse return;
+        if (!self.images.contains(id)) return;
+        self.deleteById(screen.alloc, screen, id, 0, true);
+        _ = self.removeOrphans(screen, screen.alloc);
+        self.markMutated(screen.io);
+    }
+
     /// Disabling indexed formats also removes existing images and partial
     /// transmissions, so the renderer cannot see unsupported pixels later.
     pub fn setIndexed(self: *ImageStorage, screen: *terminal.Screen, enabled_: bool) void {
         if (self.image_limits.indexed == enabled_) return;
         self.image_limits.indexed = enabled_;
         if (enabled_) return;
-        const before = self.images.count();
         if (self.loading) |loading| {
             if (loading.image.isIndexed()) {
-                // Abandoning a transmission also deletes the old image
-                // if the client explicitly reused its ID.
-                if (loading.replacedImageId()) |id| self.deleteById(screen.alloc, screen, id, 0, true);
+                self.abandonReplacement(screen, loading);
                 loading.destroy(screen.alloc);
                 self.loading = null;
             }
         }
+        const before = self.images.count();
         // Drop the placements first in a single pass, including relative
         // children of indexed parents. Keep any non-indexed image data.
         var placements = self.placements.iterator();

@@ -1337,7 +1337,7 @@ pub fn decodeStorage(
         reader,
         record_reader.header.payload_len,
         alloc,
-        storage,
+        screen,
     );
     try record_reader.finish();
 
@@ -1649,8 +1649,9 @@ fn decodeLoading(
     reader: *std.Io.Reader,
     payload_len: u32,
     alloc: Allocator,
-    storage: *ImageStorage,
+    screen: *TerminalScreen,
 ) DecodeError!void {
+    const storage = &screen.kitty_images;
     const id = try io.readInt(reader, u32);
     const number = try io.readInt(reader, u32);
     const width = try io.readInt(reader, u32);
@@ -1758,7 +1759,6 @@ fn decodeLoading(
     try reader.readSliceAll(data);
 
     if (!valid or !storage.enabled()) return;
-    if (!storage.image_limits.indexed and graphics_command.Transmission.isIndexed(format.?)) return;
 
     var loading: LoadingImage = .{
         .image = .{
@@ -1783,16 +1783,23 @@ fn decodeLoading(
     };
     errdefer loading.deinit(alloc);
 
-    // A frame load completes only against the image it started on, which
-    // is identified by its generation. Stamps are process-local, so use
-    // the restored image's fresh one.
-    if (frame) |f| loading.frame = .{
-        .cmd = f,
-        .image_generation = if (storage.imagePtrByIdOrNumber(id, number)) |img|
-            img.generation
-        else
-            0,
-    };
+    if (frame) |f| {
+        // Indexed images are static. Neither the frame nor its target
+        // can use an indexed format, even when the decoder opts in.
+        const target = storage.imagePtrByIdOrNumber(id, number);
+        if (loading.image.isIndexed() or
+            graphics_command.Transmission.isIndexed(f.transmission.format) or
+            (target != null and target.?.isIndexed())) return;
+
+        // Generations are process-local. Pin the frame to the restored image.
+        loading.frame = .{
+            .cmd = f,
+            .image_generation = if (target) |img| img.generation else 0,
+        };
+    } else if (loading.image.isIndexed() and !storage.image_limits.indexed) {
+        storage.abandonReplacement(screen, &loading);
+        return;
+    }
 
     // addData enforces the same size bound as live loading.
     loading.addData(alloc, data) catch |err| switch (err) {
@@ -2285,6 +2292,82 @@ test "golden snapshot with indexed and indexed alpha images" {
     try testCommand(&t, "a=t,f=16,s=2,v=1,i=2,q=2", &.{ 255, 0, 2, 127 });
     try testing.expectEqual(2, t.screens.active.kitty_images.images.count());
     try testGolden(&t, "kitty-indexed", &test_indexed_fixture);
+}
+
+test "indexed opt-out abandons an explicit replacement live and on restore" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try testTerminal(4, 2);
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+    try testCommand(&t, "a=T,f=24,i=1,p=1,s=1,v=1,q=2", &.{ 255, 0, 0 });
+    try testCommand(&t, "a=T,f=24,i=2,p=2,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 255, 0 });
+    try testCommand(&t, "a=t,f=16,i=1,s=2,v=1,m=1,q=2", &.{ 1, 255, 2 });
+    try testing.expectEqual(2, t.screens.active.kitty_images.placements.count());
+    try testing.expect(t.screens.active.kitty_images.loading != null);
+    const encoded = try testEncode(&t);
+    defer testing.allocator.free(encoded);
+
+    t.setKittyGraphicsIndexed(false);
+    var restored = try testDecode(encoded, test_decode_options);
+    defer restored.deinit(testing.allocator);
+    // Cancelling the replacement deletes the old image and the child
+    // whose only placement depended on it, as with a=d,d=I.
+    for ([_]*Terminal{ &t, &restored }) |target| {
+        const storage = &target.screens.active.kitty_images;
+        try testing.expect(storage.loading == null);
+        try testing.expectEqual(0, storage.placements.count());
+        try testing.expectEqual(0, storage.images.count());
+        try testing.expectEqual(0, storage.total_bytes);
+    }
+}
+
+test "indexed snapshot drops impossible partial animation frames" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try testTerminal(4, 2);
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+    try testCommand(&t, "a=t,f=24,i=1,s=1,v=1,q=2", &.{ 255, 0, 0 });
+    try testCommand(&t, "a=t,f=8,i=2,s=1,v=1,q=2", &.{1});
+    try testCommand(&t, "a=f,f=24,i=1,s=1,v=1,m=1,q=2", &.{255});
+    const loading = t.screens.active.kitty_images.loading.?;
+    var options = test_decode_options;
+    options.kitty_image_indexed = true;
+    // A corrupt snapshot can disagree about the pixels, command or target.
+    const Case = enum { valid, pixels, command, target };
+    for ([_]Case{ .valid, .pixels, .command, .target }) |case| {
+        loading.image.format = if (case == .pixels) .indexed else .rgb;
+        loading.frame.?.cmd.transmission.format = if (case == .command) .indexed_alpha else .rgb;
+        loading.image.id = if (case == .target) 2 else 1;
+        const encoded = try testEncode(&t);
+        defer testing.allocator.free(encoded);
+        var restored = try testDecode(encoded, options);
+        defer restored.deinit(testing.allocator);
+        const storage = &restored.screens.active.kitty_images;
+        try testing.expectEqual(case == .valid, storage.loading != null);
+        try testing.expectEqual(2, storage.images.count());
+    }
+}
+
+test "indexed opt-in controls history placements and relative children" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try testHistoryTerminal();
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+    try testCommand(&t, "a=t,f=8,i=1,s=1,v=1,q=2", &.{1});
+    try testPlace(&t, t.screens.active.pages.pages.first.?, 1, 1, 1, 1);
+    try testCommand(&t, "a=T,f=24,i=2,p=2,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 255, 0 });
+    const encoded = try testEncode(&t);
+    defer testing.allocator.free(encoded);
+    for ([_]bool{ false, true }) |enabled| {
+        var options = test_decode_options;
+        options.kitty_image_indexed = enabled;
+        var restored = try testDecode(encoded, options);
+        defer restored.deinit(testing.allocator);
+        const storage = &restored.screens.active.kitty_images;
+        try testing.expectEqual(@as(usize, if (enabled) 2 else 0), storage.placements.count());
+        try testing.expectEqual(enabled, storage.imageById(1) != null);
+        try testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, storage.imageById(2).?.data.bytes().?);
+    }
 }
 
 test "indexed snapshot dimensions match image loading limits" {

@@ -4083,6 +4083,7 @@
         "KITTY_IMAGES_ALTERNATE": 16,
         "KITTY_PENDING_BYTES_PRIMARY": 17,
         "KITTY_PENDING_BYTES_ALTERNATE": 18,
+        "KITTY_IMAGE_INDEXED": 19,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4157,6 +4158,10 @@
         "KITTY_PENDING_BYTES_ALTERNATE": {
           "direction": "out",
           "type": "u64"
+        },
+        "KITTY_IMAGE_INDEXED": {
+          "direction": "out",
+          "type": "bool"
         }
       }
     },

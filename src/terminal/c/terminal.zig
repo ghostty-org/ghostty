@@ -2681,6 +2681,7 @@ test "set null restores the defaults new starts with" {
         .{ Option.kitty_image_storage_limit, TerminalData.kitty_image_storage_limit, @as(u64, 1234) },
         .{ Option.kitty_image_medium_file, TerminalData.kitty_image_medium_file, true },
         .{ Option.kitty_image_medium_shared_mem, TerminalData.kitty_image_medium_shared_mem, true },
+        .{ Option.kitty_image_indexed, TerminalData.kitty_image_indexed, true },
         .{ Option.continuation_max_bytes, TerminalData.continuation_max_bytes, @as(usize, 4096) },
         .{ Option.clipboard_write_max_bytes, TerminalData.clipboard_write_max_bytes, @as(usize, 1) },
     }) |case| {
@@ -2688,6 +2689,7 @@ test "set null restores the defaults new starts with" {
             .kitty_image_storage_limit,
             .kitty_image_medium_file,
             .kitty_image_medium_shared_mem,
+            .kitty_image_indexed,
             => true,
             else => false,
         };

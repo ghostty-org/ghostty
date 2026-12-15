@@ -5988,6 +5988,38 @@ test "placements_generation: changes on viewport scroll with a fixed placement" 
     try testing.expectEqual(scrolled, state.imagePlacementsGeneration());
 }
 
+test "placements_generation: revoking indexed images preserves an RGB transfer" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var t = try Terminal.init(testing.io, alloc, .{ .rows = 5, .cols = 10 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsIndexed(true);
+    t.fullReset();
+    t.width_px = 100;
+    t.height_px = 50;
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("\x1b_Ga=T,f=8,i=1,p=1,s=1,v=1,q=2;AQ==\x1b\\" ++
+        "\x1b_Ga=p,i=1,p=2,U=1,c=1,r=1,q=2\x1b\\" ++
+        "\x1b_Ga=t,f=24,i=2,s=2,v=1,m=1,q=2;/wAA\x1b\\");
+    const storage = &t.screens.active.kitty_images;
+    try testing.expectEqual(2, storage.placements.count());
+    var state: RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+    try testing.expectEqual(1, testPlacementCount(&state));
+    const generation = state.imagePlacementsGeneration();
+
+    t.setKittyGraphicsIndexed(false);
+    try state.update(alloc, &t);
+    try testing.expect(generation != state.imagePlacementsGeneration());
+    try testing.expectEqual(0, testPlacementCount(&state));
+    try testing.expectEqual(0, storage.placements.count());
+    stream.nextSlice("\x1b_Gm=0;AP8A\x1b\\");
+    try testing.expectEqualSlices(u8, &.{ 255, 0, 0, 0, 255, 0 }, storage.imageById(2).?.data.bytes().?);
+}
+
 test "placements_generation: changes on a storage mutation" {
     if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
     const testing = std.testing;
