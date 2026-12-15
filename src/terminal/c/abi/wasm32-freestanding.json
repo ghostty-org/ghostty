@@ -2862,6 +2862,8 @@
         "PNG": 2,
         "GRAY_ALPHA": 3,
         "GRAY": 4,
+        "INDEXED": 5,
+        "INDEXED_ALPHA": 6,
         "MAX_VALUE": 2147483647
       }
     },
@@ -4170,6 +4172,7 @@
         "RETAIN_CONTINUATION": 2,
         "COMPRESS_HISTORY": 3,
         "KITTY_IMAGE_STORAGE_LIMIT": 4,
+        "KITTY_IMAGE_INDEXED": 5,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4188,6 +4191,10 @@
         "KITTY_IMAGE_STORAGE_LIMIT": {
           "direction": "in",
           "type": "u64"
+        },
+        "KITTY_IMAGE_INDEXED": {
+          "direction": "in",
+          "type": "bool"
         }
       }
     },
@@ -4357,6 +4364,7 @@
         "MEMORY_USAGE": 42,
         "MOUSE_SHIFT_CAPTURE": 43,
         "MODIFY_OTHER_KEYS_STATE_2": 44,
+        "KITTY_IMAGE_INDEXED": 45,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4539,6 +4547,10 @@
         "MODIFY_OTHER_KEYS_STATE_2": {
           "direction": "out",
           "type": "bool"
+        },
+        "KITTY_IMAGE_INDEXED": {
+          "direction": "out",
+          "type": "bool"
         }
       }
     },
@@ -4598,6 +4610,7 @@
         "XT_CHECKSUM_EXTENSION": 46,
         "PROGRAM_STATUS": 47,
         "RESIZE_WINDOW": 48,
+        "KITTY_IMAGE_INDEXED": 49,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4794,6 +4807,10 @@
         "RESIZE_WINDOW": {
           "direction": "in",
           "type": "GhosttyTerminalResizeWindowFn"
+        },
+        "KITTY_IMAGE_INDEXED": {
+          "direction": "in",
+          "type": "bool"
         }
       }
     },

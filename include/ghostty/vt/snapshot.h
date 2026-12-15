@@ -145,6 +145,15 @@ typedef enum GHOSTTY_ENUM_TYPED {
    */
   GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT = 4,
 
+  /**
+   * Restore indexed images and enable GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_INDEXED
+   * on the returned terminal. False or NULL (the default) skips indexed
+   * images and partial indexed transmissions.
+   *
+   * Input type: bool*
+   */
+  GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_INDEXED = 5,
+
   GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttySnapshotDecoderOption;
 

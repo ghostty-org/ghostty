@@ -342,6 +342,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
    *  with the protocol and image ID: if it matches the texture you have,
    *  you don't need to read the pixels again. For Kitty graphics, this
    *  is the same value as GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION.
+   *  Indexed images also depend on terminal colors, which can change
+   *  independently of the image and placement generations.
    *
    *  To know when the list of placements as a whole changed, use
    *  GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION. */

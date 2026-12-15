@@ -26,13 +26,14 @@ pub const DecoderOption = enum(c_int) {
     retain_continuation = 2,
     compress_history = 3,
     kitty_image_storage_limit = 4,
+    kitty_image_indexed = 5,
     _,
 
     /// The type that a `decoder_set` value points to.
     pub fn InType(comptime self: DecoderOption) type {
         return switch (self) {
             .max_continuation_bytes => usize,
-            .retain_continuation, .compress_history => bool,
+            .retain_continuation, .compress_history, .kitty_image_indexed => bool,
             .kitty_image_storage_limit => u64,
             .invalid, _ => void,
         };
@@ -150,6 +151,7 @@ const DecoderWrapper = struct {
     max_continuation_bytes: usize,
     retain_continuation: bool,
     compress_history: bool,
+    kitty_image_indexed: bool,
 
     /// The Kitty graphics image storage limit for restored screens, or null
     /// for the default limit of a new screen.
@@ -226,6 +228,7 @@ fn decoderNewSource(
     wrapper.max_continuation_bytes = default_max_continuation_bytes;
     wrapper.retain_continuation = false;
     wrapper.compress_history = false;
+    wrapper.kitty_image_indexed = false;
     wrapper.kitty_image_storage_limit = null;
     wrapper.decoder = .init(wrapper.source.reader());
     out.* = wrapper;
@@ -271,6 +274,8 @@ pub fn decoder_set(
             if (value_) |v| @as(*const DecoderOption.retain_continuation.InType(), @ptrCast(@alignCast(v))).* else false,
         .compress_history => decoder.compress_history =
             if (value_) |v| @as(*const DecoderOption.compress_history.InType(), @ptrCast(@alignCast(v))).* else false,
+        .kitty_image_indexed => decoder.kitty_image_indexed =
+            if (value_) |v| @as(*const DecoderOption.kitty_image_indexed.InType(), @ptrCast(@alignCast(v))).* else false,
         .kitty_image_storage_limit => decoder.kitty_image_storage_limit =
             if (value_) |v| @as(*const DecoderOption.kitty_image_storage_limit.InType(), @ptrCast(@alignCast(v))).* else null,
         .invalid, _ => unreachable,
@@ -605,6 +610,7 @@ fn decoderReadyTerminal(decoder: *DecoderWrapper) anyerror!ReadyTerminal {
         io.io(),
         .{
             .max_continuation_bytes = decoder.max_continuation_bytes,
+            .kitty_image_indexed = decoder.kitty_image_indexed,
             .compress_history = decoder.compress_history,
             .kitty_image_storage_limit = if (decoder.kitty_image_storage_limit) |limit|
                 std.math.cast(usize, limit) orelse std.math.maxInt(usize)
@@ -2023,4 +2029,39 @@ test "snapshot decoder restores Kitty graphics images and reports their payloads
         @ptrCast(&pixels),
     ));
     try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 255, 0, 0, 0, 255 }, pixels.ptr[0..pixels.len]);
+}
+
+test "indexed snapshot decoder opt-in controls stored and partial images" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var source: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(&lib.alloc.test_allocator, &source, 20, 5));
+    defer terminal_c.free(source);
+    const on = true;
+    try testing.expectEqual(Result.success, terminal_c.set(source, .kitty_image_indexed, &on));
+    try testing.expectEqual(Result.success, terminal_c.resize(source, 20, 5, 10, 20));
+    const commands = "\x1b_Ga=T,f=8,i=1,p=1,s=1,v=1,q=2;AQ==\x1b\\" ++
+        "\x1b_Ga=T,f=24,i=2,p=2,P=1,Q=1,s=1,v=1,q=2;/wAA\x1b\\" ++
+        "\x1b_Ga=t,f=16,i=3,s=2,v=1,m=1,q=2;Af8C\x1b\\";
+    terminal_c.vt_write(source, commands, commands.len);
+    var ptr: ?[*]u8 = null;
+    var len: usize = 0;
+    try testing.expectEqual(Result.success, encode_alloc(source, &lib.alloc.test_allocator, &ptr, &len));
+    defer lib.alloc.default(&lib.alloc.test_allocator).free(ptr.?[0..len]);
+    for ([_]bool{ false, true }) |enabled| {
+        var decoder: Decoder = null;
+        try testing.expectEqual(Result.success, decoder_new_buf(&lib.alloc.test_allocator, &decoder, ptr.?, len));
+        defer decoder_free(decoder);
+        if (enabled) try testing.expectEqual(Result.success, decoder_set(decoder, .kitty_image_indexed, &on));
+        var restored: terminal_c.Terminal = null;
+        try testing.expectEqual(Result.success, decoder_ready(decoder, &restored));
+        defer terminal_c.free(restored);
+        const storage = &restored.?.terminal.screens.active.kitty_images;
+        var actual: bool = undefined;
+        try testing.expectEqual(Result.success, terminal_c.get(restored, .kitty_image_indexed, &actual));
+        try testing.expectEqual(enabled, actual);
+        try testing.expectEqual(@as(usize, if (enabled) 2 else 0), storage.placements.count());
+        try testing.expectEqual(enabled, storage.imageById(1) != null);
+        try testing.expectEqual(enabled, storage.loading != null);
+        try testing.expect(storage.imageById(2) != null);
+    }
 }
