@@ -33,7 +33,9 @@ struct SplitView<L: View, R: View>: View {
     /// The visible size of the splitter, in points. The invisible size is a transparent hitbox that can still
     /// be used for getting a resize handle. The total width/height of the splitter is the sum of both.
     private let splitterVisibleSize: CGFloat = 1
-    private let splitterInvisibleSize: CGFloat = 6
+    // The divider's hit band is visible + invisible size (12pt), wide enough to
+    // grab with a finger. It's only the hit area; the drawn line stays 1pt.
+    private let splitterInvisibleSize: CGFloat = 11
 
     var body: some View {
         GeometryReader { geo in

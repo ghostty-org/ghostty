@@ -31,11 +31,16 @@ extension Ghostty {
         /// Binding that reflects whether the mouse is hovering over this view.
         @Binding var isHovering: Bool
 
+        /// Binding that reflects whether a touch revealed the handle. Kept separate
+        /// from hover, which a touch does not produce.
+        @Binding var isTouchRevealed: Bool
+
         var body: some View {
             SurfaceDragSourceViewRepresentable(
                 surfaceView: surfaceView,
                 isDragging: $isDragging,
-                isHovering: $isHovering)
+                isHovering: $isHovering,
+                isTouchRevealed: $isTouchRevealed)
             .preference(key: DraggingSurfaceKey.self, value: isDragging ? surfaceView.id : nil)
         }
     }
@@ -46,9 +51,19 @@ extension Ghostty {
         let surfaceView: SurfaceView
         @Binding var isDragging: Bool
         @Binding var isHovering: Bool
+        @Binding var isTouchRevealed: Bool
 
         func makeNSView(context: Context) -> SurfaceDragSourceView {
             let view = SurfaceDragSourceView()
+            configure(view)
+            return view
+        }
+
+        func updateNSView(_ nsView: SurfaceDragSourceView, context: Context) {
+            configure(nsView)
+        }
+
+        private func configure(_ view: SurfaceDragSourceView) {
             view.surfaceView = surfaceView
             view.onDragStateChanged = { dragging in
                 isDragging = dragging
@@ -58,17 +73,9 @@ extension Ghostty {
                     isHovering = hovering
                 }
             }
-            return view
-        }
-
-        func updateNSView(_ nsView: SurfaceDragSourceView, context: Context) {
-            nsView.surfaceView = surfaceView
-            nsView.onDragStateChanged = { dragging in
-                isDragging = dragging
-            }
-            nsView.onHoverChanged = { hovering in
+            view.onTouchRevealChanged = { revealed in
                 withAnimation(.easeInOut(duration: 0.15)) {
-                    isHovering = hovering
+                    isTouchRevealed = revealed
                 }
             }
         }
@@ -105,10 +112,38 @@ extension Ghostty {
         /// Whether the current drag was cancelled by pressing escape.
         private var dragCancelledByEscape: Bool = false
 
+        /// Callback invoked when a touch reveals the handle or the reveal ends.
+        var onTouchRevealChanged: ((Bool) -> Void)?
+
+        /// How long a touch-revealed handle stays visible without further interaction.
+        private static let touchRevealDuration: TimeInterval = 3
+
+        /// Whether a touch revealed the handle. Kept separate from mouse hover.
+        private var isTouchRevealed: Bool = false
+
+        /// Hides the touch reveal after a period of inactivity.
+        private var revealTimer: Timer?
+
+        /// Mouse-moved monitors installed only while the handle is touch-revealed.
+        private var moveMonitors: [Any] = []
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            if #available(macOS 27.0, *) {
+                setUpTouch()
+            }
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) is not supported for this view")
+        }
+
         deinit {
             if let escapeMonitor {
                 NSEvent.removeMonitor(escapeMonitor)
             }
+            revealTimer?.invalidate()
+            moveMonitors.forEach { NSEvent.removeMonitor($0) }
         }
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
@@ -151,10 +186,24 @@ extension Ghostty {
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard !isTracking, let surfaceView = surfaceView else { return }
+            guard !isTracking else { return }
+            guard let item = makeDraggingItem(at: convert(event.locationInWindow, from: nil)) else { return }
+
+            onDragStateChanged?(true)
+            let session = beginDraggingSession(with: [item], event: event, source: self)
+
+            // We need to disable this so that endedAt happens immediately for our
+            // drags outside of any targets.
+            session.animatesToStartingPositionsOnCancelOrFail = false
+        }
+
+        /// Builds the dragging item for the surface, with a scaled snapshot centered on
+        /// `location` (in this view's coordinates).
+        private func makeDraggingItem(at location: NSPoint) -> NSDraggingItem? {
+            guard let surfaceView else { return nil }
 
             // Create our dragging item from our transferable
-            guard let pasteboardItem = surfaceView.pasteboardItem() else { return }
+            guard let pasteboardItem = surfaceView.pasteboardItem() else { return nil }
             let item = NSDraggingItem(pasteboardWriter: pasteboardItem)
 
             // Create a scaled preview image from the surface snapshot
@@ -177,10 +226,9 @@ extension Ghostty {
                 // I personally like the top middle or top left corner best but
                 // this matches macOS native tab dragging behavior (at least, as of
                 // macOS 26.2 on Dec 29, 2025).
-                let mouseLocation = convert(event.locationInWindow, from: nil)
                 let origin = NSPoint(
-                    x: mouseLocation.x - imageSize.width / 2,
-                    y: mouseLocation.y - imageSize.height / 2
+                    x: location.x - imageSize.width / 2,
+                    y: location.y - imageSize.height / 2
                 )
                 item.setDraggingFrame(
                     NSRect(origin: origin, size: imageSize),
@@ -188,12 +236,103 @@ extension Ghostty {
                 )
             }
 
-            onDragStateChanged?(true)
-            let session = beginDraggingSession(with: [item], event: event, source: self)
+            return item
+        }
 
-            // We need to disable this so that endedAt happens immediately for our
-            // drags outside of any targets.
+        // MARK: Touch
+
+        /// Installs the touch-only recognizers. The mouse keeps using the responder
+        /// methods above. Because this view has touch recognizers of its own, AppKit doesn't
+        /// also emulate mouse events for touches on it, so a touch never starts two drags.
+        @available(macOS 27.0, *)
+        private func setUpTouch() {
+            let reveal = NSClickGestureRecognizer(target: self, action: #selector(handleTouchReveal(_:)))
+            reveal.buttonMask = 0x0
+            reveal.allowedTouchTypes = .direct
+            reveal.delaysPrimaryMouseButtonEvents = false
+            addGestureRecognizer(reveal)
+
+            let drag = NSPanGestureRecognizer(target: self, action: #selector(handleTouchDrag(_:)))
+            drag.buttonMask = 0x0
+            drag.allowedTouchTypes = .direct
+            drag.minimumNumberOfTouches = 1
+            drag.maximumNumberOfTouches = 1
+            drag.delaysPrimaryMouseButtonEvents = false
+            addGestureRecognizer(drag)
+        }
+
+        /// A tap reveals the handle in its larger, touch-sized form.
+        @objc private func handleTouchReveal(_ sender: NSClickGestureRecognizer) {
+            guard sender.state == .ended else { return }
+            setTouchRevealed(true)
+        }
+
+        @available(macOS 27.0, *)
+        @objc private func handleTouchDrag(_ sender: NSPanGestureRecognizer) {
+            // Once a session exists the drag system tracks the finger; this recognizer
+            // only starts it.
+            guard sender.state == .began, !isTracking else { return }
+            guard let item = makeDraggingItem(at: sender.location(in: self)) else { return }
+
+            // Keep the handle revealed for the whole drag.
+            cancelRevealTimer()
+            onDragStateChanged?(true)
+            guard let session = beginDraggingSession(items: [item], gesture: sender, source: self) else {
+                // No drag began: undo what we just changed.
+                onDragStateChanged?(false)
+                if isTouchRevealed { scheduleRevealTimer() }
+                return
+            }
             session.animatesToStartingPositionsOnCancelOrFail = false
+        }
+
+        private func setTouchRevealed(_ revealed: Bool) {
+            if revealed {
+                // Restart the idle timer on every reveal tap.
+                scheduleRevealTimer()
+            } else {
+                cancelRevealTimer()
+            }
+
+            guard revealed != isTouchRevealed else { return }
+            isTouchRevealed = revealed
+            onTouchRevealChanged?(revealed)
+
+            if revealed {
+                // The pointer has no tracking area to hide a touch reveal, so hide it as
+                // soon as the mouse or trackpad moves again.
+                moveMonitors = [
+                    NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                        self?.setTouchRevealed(false)
+                        return event
+                    },
+                    NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
+                        self?.setTouchRevealed(false)
+                    },
+                ].compactMap { $0 }
+            } else {
+                removeMoveMonitors()
+            }
+        }
+
+        private func scheduleRevealTimer() {
+            cancelRevealTimer()
+            let timer = Timer(timeInterval: Self.touchRevealDuration, repeats: false) { [weak self] _ in
+                guard let self, !self.isTracking else { return }
+                self.setTouchRevealed(false)
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            revealTimer = timer
+        }
+
+        private func cancelRevealTimer() {
+            revealTimer?.invalidate()
+            revealTimer = nil
+        }
+
+        private func removeMoveMonitors() {
+            moveMonitors.forEach { NSEvent.removeMonitor($0) }
+            moveMonitors = []
         }
 
         // MARK: NSDraggingSource
@@ -253,6 +392,9 @@ extension Ghostty {
 
             isTracking = false
             onDragStateChanged?(false)
+
+            // A touch reveal ends with the drag it was revealed for.
+            setTouchRevealed(false)
         }
     }
 }
