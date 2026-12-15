@@ -3096,6 +3096,18 @@ keybind: Keybinds = .{},
 /// Available since: 1.4.0
 @"vt-window-resize-allowed": bool = false,
 
+/// If true, allows DECCOLM (DEC mode 3) to resize the terminal grid to 80
+/// or 132 columns after the running program enables DEC mode 40. Even
+/// without resizing, DECCOLM clears the screen, resets the margins and
+/// homes the cursor.
+///
+/// This is disabled by default because it lets any program, including one
+/// running on a remote machine, leave the grid at a width that doesn't
+/// match your window.
+///
+/// Available since: 1.5.0
+@"vt-deccolm-resize-allowed": bool = false,
+
 /// Enables or disables checksum reporting (DECRQCRA, `CSI Pi ; Pg ; Pt ;
 /// Pl ; Pb ; Pr * y`). This escape sequence allows the running program to
 /// ask for a checksum of an area of the screen. Terminal test suites use it

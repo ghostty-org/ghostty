@@ -1504,6 +1504,7 @@ pub const Option = enum(c_int) {
     xt_checksum_extension = 46,
     program_status = 47,
     resize_window = 48,
+    deccolm_resize = 49,
 
     _,
 
@@ -1541,6 +1542,7 @@ pub const Option = enum(c_int) {
             .title_report,
             .xt_checksum_report,
             .resize_pull_scrollback,
+            .deccolm_resize,
             => ?*const bool,
             .kitty_image_medium_temp_file => ?*const lib.String,
             .apc_max_bytes,
@@ -1790,6 +1792,8 @@ fn setTyped(
             if (value) |ptr| ptr.* else kitty_clipboard.max_write_size,
         .resize_pull_scrollback => wrapper.terminal.flags.resize_pull_scrollback =
             if (value) |ptr| ptr.* else true,
+        .deccolm_resize => wrapper.terminal.flags.deccolm_resize =
+            if (value) |ptr| ptr.* else false,
         .xt_checksum_extension => {
             const bits = if (value) |ptr| ptr.* else 0;
             const flags = std.math.cast(u5, bits) orelse return .invalid_value;
@@ -4677,6 +4681,28 @@ test "set default cursor style and blink" {
     reset(t);
     try testing.expectEqual(Screen.CursorStyle.underline, t.?.terminal.screens.active.cursor.cursor_style);
     try testing.expect(t.?.terminal.modes.get(.cursor_blinking));
+}
+
+test "set deccolm resize" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer free(t);
+    try testing.expect(!t.?.terminal.flags.deccolm_resize);
+
+    // The option survives a full reset.
+    const enabled = true;
+    try testing.expectEqual(Result.success, set(t, .deccolm_resize, &enabled));
+    reset(t);
+    try testing.expect(t.?.terminal.flags.deccolm_resize);
+
+    // NULL restores the default.
+    try testing.expectEqual(Result.success, set(t, .deccolm_resize, null));
+    try testing.expect(!t.?.terminal.flags.deccolm_resize);
 }
 
 test "set resize pull scrollback" {

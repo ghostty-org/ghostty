@@ -4598,6 +4598,7 @@
         "XT_CHECKSUM_EXTENSION": 46,
         "PROGRAM_STATUS": 47,
         "RESIZE_WINDOW": 48,
+        "DECCOLM_RESIZE": 49,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4794,6 +4795,10 @@
         "RESIZE_WINDOW": {
           "direction": "in",
           "type": "GhosttyTerminalResizeWindowFn"
+        },
+        "DECCOLM_RESIZE": {
+          "direction": "in",
+          "type": "bool"
         }
       }
     },

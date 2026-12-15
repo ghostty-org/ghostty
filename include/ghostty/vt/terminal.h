@@ -2651,6 +2651,18 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Input type: GhosttyTerminalResizeWindowFn
    */
   GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW = 48,
+
+  /**
+   * Allow DECCOLM (DEC mode 3) to resize the grid to 80 or 132 columns
+   * when DEC mode 40 is set. The grid is resized directly, without calling
+   * GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW. DECCOLM still clears the screen,
+   * resets the margins and homes the cursor.
+   *
+   * Disabled by default, and a NULL value pointer disables it again.
+   *
+   * Input type: bool*
+   */
+  GHOSTTY_TERMINAL_OPT_DECCOLM_RESIZE = 49,
   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalOption;
 

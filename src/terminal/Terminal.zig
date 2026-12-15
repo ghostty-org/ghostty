@@ -146,6 +146,10 @@ flags: packed struct {
     /// rather than terminal state so it is preserved across a full reset.
     resize_pull_scrollback: bool = true,
 
+    /// Whether DECCOLM may resize the grid when DEC mode 40 is set. This
+    /// is configuration, so it is preserved across a full reset.
+    deccolm_resize: bool = false,
+
     /// True if the terminal is in a password entry mode. This is set
     /// to true based on termios state. This is set
     /// to true based on termios state.
@@ -4921,8 +4925,7 @@ pub const DeccolmMode = enum(u1) {
 };
 
 /// DECCOLM changes the terminal width between 80 and 132 columns. This
-/// function call will do NOTHING unless `setDeccolmSupported` has been
-/// called with "true".
+/// function call will not resize unless `flags.deccolm_resize` is set.
 ///
 /// This breaks the expectation around modern terminals that they resize
 /// with the window. This will fix the grid at either 80 or 132 columns.
@@ -4940,13 +4943,21 @@ pub fn deccolm(self: *Terminal, alloc: Allocator, mode: DeccolmMode) !void {
     self.modes.set(.@"132_column", mode == .@"132_cols");
 
     // Resize to the requested size
-    try self.resize(alloc, .{
+    if (self.flags.deccolm_resize) try self.resize(alloc, .{
         .cols = switch (mode) {
             .@"132_cols" => 132,
             .@"80_cols" => 80,
         },
         .rows = self.rows,
     });
+
+    // Reset margins, even when the grid size didn't change
+    self.scrolling_region = .{
+        .top = 0,
+        .bottom = self.rows - 1,
+        .left = 0,
+        .right = self.cols - 1,
+    };
 
     // Erase our display and move our cursor.
     self.eraseDisplay(.complete, false);
@@ -5977,6 +5988,8 @@ pub fn fullReset(self: *Terminal) void {
         // This is configuration based on the pty rather than terminal
         // state, so a terminal reset must not change it.
         .resize_pull_scrollback = self.flags.resize_pull_scrollback,
+
+        .deccolm_resize = self.flags.deccolm_resize,
 
         .xt_checksum = self.default_xt_checksum,
     };
@@ -19376,6 +19389,7 @@ test "Terminal: DECCOLM without DEC mode 40" {
     var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
     defer t.deinit(alloc);
 
+    t.flags.deccolm_resize = true;
     t.modes.set(.@"132_column", true);
     try t.deccolm(alloc, .@"132_cols");
     try testing.expectEqual(@as(usize, 5), t.cols);
@@ -19389,6 +19403,7 @@ test "Terminal: DECCOLM unset" {
     var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
     defer t.deinit(alloc);
 
+    t.flags.deccolm_resize = true;
     t.modes.set(.enable_mode_3, true);
     try t.deccolm(alloc, .@"80_cols");
     try testing.expectEqual(@as(usize, 80), t.cols);
@@ -19404,6 +19419,7 @@ test "Terminal: DECCOLM resets pending wrap" {
     for ("ABCDE") |c| try t.print(c);
     try testing.expect(t.screens.active.cursor.pending_wrap);
 
+    t.flags.deccolm_resize = true;
     t.modes.set(.enable_mode_3, true);
     try t.deccolm(alloc, .@"80_cols");
     try testing.expectEqual(@as(usize, 80), t.cols);
@@ -19449,11 +19465,12 @@ test "Terminal: DECCOLM resets scroll region" {
     t.modes.set(.enable_mode_3, true);
     try t.deccolm(alloc, .@"80_cols");
 
+    try testing.expectEqual(@as(usize, 5), t.cols);
     try testing.expect(t.modes.get(.enable_left_and_right_margin));
     try testing.expectEqual(@as(usize, 0), t.scrolling_region.top);
     try testing.expectEqual(@as(usize, 4), t.scrolling_region.bottom);
     try testing.expectEqual(@as(usize, 0), t.scrolling_region.left);
-    try testing.expectEqual(@as(usize, 79), t.scrolling_region.right);
+    try testing.expectEqual(@as(usize, 4), t.scrolling_region.right);
 }
 
 test "Terminal: mode 47 alt screen plain" {

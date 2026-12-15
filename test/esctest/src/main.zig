@@ -187,6 +187,7 @@ fn run(init: std.process.Init) !void {
         .default_xt_checksum = xt_checksum,
     });
     defer t.deinit(init.gpa);
+    t.flags.deccolm_resize = true;
 
     var stream = t.vtStream();
     defer stream.deinit();
