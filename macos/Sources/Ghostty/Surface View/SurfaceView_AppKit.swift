@@ -205,6 +205,10 @@ extension Ghostty {
         // or matching mouse-up to the terminal.
         private var suppressLeftMouseUntilRelease: Bool = false
 
+        // Direct-touch recognizers (macOS 27+). Typed as AnyObject because the handler
+        // type is only available on macOS 27. See SurfaceView+Touch.swift.
+        private var touchHandler: AnyObject?
+
         // A small delay that is introduced before a title change to avoid flickers
         private var titleChangeTimer: Timer?
 
@@ -396,6 +400,12 @@ extension Ghostty {
 
             // Setup our tracking area so we get mouse moved events
             updateTrackingAreas()
+
+            // Touch displays are only supported on macOS 27 and later. The mouse and
+            // trackpad keep using the responder methods below.
+            if #available(macOS 27.0, *) {
+                touchHandler = SurfaceTouchHandler(view: self)
+            }
 
             // The UTTypes that can be dragged onto this view.
             registerForDraggedTypes(Array(Self.dropTypes))
@@ -1614,6 +1624,63 @@ extension Ghostty {
                 return nil
             }
 
+            return contextMenu()
+        }
+
+        // MARK: Touch support (see SurfaceView+Touch.swift)
+
+        /// Makes this surface the first responder for a touch. Returns true when the touch only
+        /// transfers split focus and should not reach the terminal, matching what a click does
+        /// in `localEventLeftMouseDown`. That event monitor never sees touches, which are
+        /// handled by gesture recognizers rather than mouse events.
+        ///
+        /// A touch on an inactive window is also focus-only. `acceptsFirstMouse(for:)` lets
+        /// touches through so a swipe can scroll without activating the window, so a tap that
+        /// activates the window must not also click, just as a click on an inactive window doesn't.
+        func transferFocusForTouch() -> Bool {
+            guard let window else { return false }
+            let windowActive = NSApp.isActive && window.isKeyWindow
+            let wasFirstResponder = window.firstResponder === self
+            if !wasFirstResponder {
+                window.makeFirstResponder(self)
+            }
+            return !windowActive || !wasFirstResponder
+        }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+            // Mouse clicks on an inactive window only activate it and never reach the
+            // terminal (see localEventLeftMouseDown). Direct touches are let through, so a
+            // swipe scrolls an inactive window the way the scroll wheel does, as in
+            // Terminal.app. A tap stays focus-only via transferFocusForTouch.
+            guard #available(macOS 27.0, *), let event else { return false }
+            switch event.type {
+            case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+                return event.subtype == .touch
+            default:
+                return true
+            }
+        }
+
+        /// Shows the context menu for a touch long press at a point in this view. Like a
+        /// right-click, the right press goes to the terminal first, and a program that
+        /// captures it (mouse reporting) gets it instead of the menu.
+        func showContextMenuForTouch(at point: NSPoint) {
+            guard let surfaceModel, let surface else { return }
+            let mods = Ghostty.ghosttyMods(NSEvent.modifierFlags)
+            surfaceModel.sendMousePos(.init(
+                x: point.x,
+                y: frame.height - point.y,
+                mods: .init(nsFlags: NSEvent.modifierFlags)))
+            let consumed = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT, mods)
+            if !consumed {
+                // Blocks until the menu closes.
+                contextMenu().popUp(positioning: nil, at: point, in: self)
+            }
+            ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_RIGHT, mods)
+        }
+
+        /// Builds the terminal context menu. Shared by `menu(for:)` and the touch long press.
+        private func contextMenu() -> NSMenu {
             let menu = NSMenu()
 
             // We just use a floating var so we can easily setup metadata on each item

@@ -6,14 +6,27 @@ extension Ghostty {
         // Size of the actual drag handle; the hover reveal region is larger.
         private static let handleSize = CGSize(width: 80, height: 12)
 
+        // Size of the handle after a touch reveals it: a transient, finger-sized
+        // target (at least 24pt tall) that's easier to drag. The mouse never triggers it.
+        private static let touchRevealedHandleSize = CGSize(width: 120, height: 28)
+
         // Reveal the handle anywhere within the top % of the pane height.
         private static let hoverHeightFactor: CGFloat = 0.2
 
         @ObservedObject var surfaceView: SurfaceView
         let dragHandle: Ghostty.Config.DragHandle
 
+        /// Whether this pane is the focused split. A focused pane shows the handle without
+        /// hover, so touch users, who can't hover, can find it.
+        let isFocused: Bool
+
         @State private var isHovering: Bool = false
         @State private var isDragging: Bool = false
+        @State private var isTouchRevealed: Bool = false
+
+        private var currentHandleSize: CGSize {
+            isTouchRevealed ? Self.touchRevealedHandleSize : Self.handleSize
+        }
 
         private var handleVisible: Bool {
             switch dragHandle {
@@ -42,10 +55,13 @@ extension Ghostty {
             case .auto:
                 break
             }
+            // A touch reveal or an active drag always shows the handle. A touch doesn't
+            // move the mouse cursor, so this comes before the cursor visibility check.
+            if isTouchRevealed || isDragging { return true }
             // If the cursor isn't visible, never show the handle
             guard surfaceView.cursorVisible else { return false }
-            // If we're hovering or actively dragging, always visible
-            if isHovering || isDragging { return true }
+            // If we're hovering, or this is the focused pane, it's visible
+            if isHovering || isFocused { return true }
 
             // Require our mouse location to be within the top area of the
             // surface.
@@ -56,19 +72,29 @@ extension Ghostty {
         var body: some View {
             if handleVisible {
                 ZStack {
+                    // A touch-revealed handle draws a pill so its larger target is visible.
+                    if isTouchRevealed {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.15))
+                            .frame(width: currentHandleSize.width, height: currentHandleSize.height)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
+
                     SurfaceDragSource(
                         surfaceView: surfaceView,
                         isDragging: $isDragging,
-                        isHovering: $isHovering
+                        isHovering: $isHovering,
+                        isTouchRevealed: $isTouchRevealed
                     )
-                    .frame(width: Self.handleSize.width, height: Self.handleSize.height)
+                    .frame(width: currentHandleSize.width, height: currentHandleSize.height)
                     .contentShape(Rectangle())
 
                     if ellipsisVisible {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.primary.opacity(isHovering ? 0.8 : 0.3))
-                            .offset(y: -3)
+                            .font(.system(size: isTouchRevealed ? 16 : 10, weight: .semibold))
+                            .foregroundColor(.primary.opacity(isHovering || isTouchRevealed ? 0.8 : 0.3))
+                            .offset(y: isTouchRevealed ? 0 : -3)
                             .allowsHitTesting(false)
                             .transition(.opacity)
                     }

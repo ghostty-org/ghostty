@@ -44,6 +44,13 @@ class SurfaceScrollView: NSView {
         // (we currently only use overlay scrollers, but might as well
         // configure the views correctly in case we change our mind)
         scrollView.contentView.clipsToBounds = false
+        // The surface handles touch swipes itself (SurfaceView+Touch.swift) and sends
+        // them through the same scroll path as the trackpad, which also works in
+        // alternate-screen programs. Turn off the scroll view's own touch scrolling
+        // so a swipe isn't handled twice. Mouse and trackpad scrolling don't use it.
+        if #available(macOS 27.0, *) {
+            scrollView.isTouchScrollingEnabled = false
+        }
 
         // The document view is what the scrollview is actually going
         // to be directly scrolling. We set it up to a "blank" NSView
