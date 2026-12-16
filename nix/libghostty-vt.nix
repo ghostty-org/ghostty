@@ -31,7 +31,6 @@ stdenv.mkDerivation (finalAttrs: {
         ../nix/libghostty-vt.nix
         ../pkg
         ../src
-        ../vendor
         ../build.zig
         ../build.zig.zon
         ../deps/packages.nix
