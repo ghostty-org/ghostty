@@ -13,6 +13,7 @@ const renderer = @import("../renderer.zig");
 const math = @import("../math.zig");
 const Surface = @import("../Surface.zig");
 const link = @import("link.zig");
+const atlas_texture = @import("atlas_texture.zig");
 const cellpkg = @import("cell.zig");
 const noMinContrast = cellpkg.noMinContrast;
 const constraintWidth = cellpkg.constraintWidth;
@@ -1881,16 +1882,24 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 if (modified <= frame.grayscale_modified) break :texture;
                 self.font_grid.lock.lockSharedUncancelable(global.io());
                 defer self.font_grid.lock.unlockShared(global.io());
-                frame.grayscale_modified = self.font_grid.atlas_grayscale.modified.load(.monotonic);
-                try self.syncAtlasTexture(&self.font_grid.atlas_grayscale, &frame.grayscale);
+                try atlas_texture.sync(
+                    &self.api,
+                    &self.font_grid.atlas_grayscale,
+                    &frame.grayscale,
+                    &frame.grayscale_modified,
+                );
             }
             texture: {
                 const modified = self.font_grid.atlas_color.modified.load(.monotonic);
                 if (modified <= frame.color_modified) break :texture;
                 self.font_grid.lock.lockSharedUncancelable(global.io());
                 defer self.font_grid.lock.unlockShared(global.io());
-                frame.color_modified = self.font_grid.atlas_color.modified.load(.monotonic);
-                try self.syncAtlasTexture(&self.font_grid.atlas_color, &frame.color);
+                try atlas_texture.sync(
+                    &self.api,
+                    &self.font_grid.atlas_color,
+                    &frame.color,
+                    &frame.color_modified,
+                );
             }
 
             // Get a frame context from the graphics API.
@@ -3658,25 +3667,6 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             if (cp.wide and coord.x < self.cells.size.columns - 1) {
                 try self.addUnderline(@intCast(coord.x + 1), @intCast(coord.y), .single, screen_fg, 255);
             }
-        }
-
-        /// Sync the atlas data to the given texture. This copies the bytes
-        /// associated with the atlas to the given texture. If the atlas no
-        /// longer fits into the texture, the texture will be resized.
-        fn syncAtlasTexture(
-            self: *const Self,
-            atlas: *const font.Atlas,
-            texture: *Texture,
-        ) !void {
-            if (atlas.size > texture.width) {
-                // Free our old texture
-                texture.*.deinit();
-
-                // Reallocate
-                texture.* = try self.api.initAtlasTexture(atlas);
-            }
-
-            try texture.replaceRegion(0, 0, atlas.size, atlas.size, atlas.data);
         }
     };
 }

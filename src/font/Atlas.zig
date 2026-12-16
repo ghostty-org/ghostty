@@ -50,7 +50,7 @@ modified: std.atomic.Value(usize) = .{ .raw = 0 },
 
 /// Ring buffer of modified row ranges, indexed by generation.
 /// Generation g is stored at (g - 1) % modified_history_len.
-modified_rows: [modified_history_len]Rows = [_]Rows{.{ .start = 0, .end = 0 }} ** modified_history_len,
+modified_rows: [modified_history_len]Rows = @splat(.{ .start = 0, .end = 0 }),
 
 /// Generation of the most recent clear or grow operation.
 /// Readers older than this generation require a full atlas upload.
@@ -1006,7 +1006,7 @@ test "modified rows synchronize delayed readers in every format" {
         var shadows: [3][]u8 = undefined;
         for (&shadows) |*shadow| shadow.* = try alloc.dupe(u8, atlas.data);
         defer for (shadows) |shadow| alloc.free(shadow);
-        var generations = [_]usize{atlas.modified.load(.monotonic)} ** 3;
+        var generations: [shadows.len]usize = @splat(atlas.modified.load(.monotonic));
 
         // The first reader consumes the initial two-row write immediately.
         var pixels: [16]u8 = undefined;
@@ -1039,4 +1039,49 @@ test "modified rows synchronize delayed readers in every format" {
         try testing.expectEqual(previous + 1, atlas.modified.load(.monotonic));
         try testing.expectEqual(@as(?Rows, null), atlas.modifiedRows(previous));
     }
+}
+
+test "modified rows at and beyond history capacity" {
+    const alloc = testing.allocator;
+    var atlas = try init(alloc, 16, .grayscale);
+    defer atlas.deinit(alloc);
+
+    // At capacity the ring still excludes this already observed write.
+    atlas.set(.{ .x = 1, .y = 14, .width = 1, .height = 1 }, &.{1});
+    const since = atlas.modified.load(.monotonic);
+    atlas.set(.{ .x = 1, .y = 2, .width = 1, .height = 1 }, &.{1});
+    for (1..modified_history_len) |_| {
+        atlas.set(.{ .x = 1, .y = 12, .width = 1, .height = 1 }, &.{2});
+    }
+    try testing.expectEqual(Rows{ .start = 2, .end = 13 }, atlas.modifiedRows(since).?);
+
+    // Row 2 has fallen out of the ring. The cumulative range retains it
+    // and conservatively includes the already observed row 14.
+    atlas.set(.{ .x = 1, .y = 6, .width = 1, .height = 1 }, &.{3});
+    try testing.expectEqual(Rows{ .start = 2, .end = 15 }, atlas.modifiedRows(since).?);
+}
+
+test "modified rows remember clear and grow after the history wraps" {
+    const alloc = testing.allocator;
+    var atlas = try init(alloc, 16, .grayscale);
+    defer atlas.deinit(alloc);
+
+    atlas.set(.{ .x = 1, .y = 2, .width = 1, .height = 1 }, &.{1});
+    const before_clear = atlas.modified.load(.monotonic);
+    atlas.clear();
+    const after_clear = atlas.modified.load(.monotonic);
+    for (0..modified_history_len + 1) |_| {
+        atlas.set(.{ .x = 1, .y = 12, .width = 1, .height = 1 }, &.{1});
+    }
+    try testing.expectEqual(Rows{ .start = 0, .end = 16 }, atlas.modifiedRows(before_clear).?);
+    try testing.expectEqual(Rows{ .start = 12, .end = 13 }, atlas.modifiedRows(after_clear).?);
+
+    const before_grow = atlas.modified.load(.monotonic);
+    try atlas.grow(alloc, 20);
+    const after_grow = atlas.modified.load(.monotonic);
+    for (0..modified_history_len + 1) |_| {
+        atlas.set(.{ .x = 1, .y = 7, .width = 1, .height = 1 }, &.{3});
+    }
+    try testing.expectEqual(Rows{ .start = 0, .end = 20 }, atlas.modifiedRows(before_grow).?);
+    try testing.expectEqual(Rows{ .start = 7, .end = 8 }, atlas.modifiedRows(after_grow).?);
 }
