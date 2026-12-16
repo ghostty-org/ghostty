@@ -44,7 +44,7 @@ pub const Shaper = struct {
         codepoint: u32,
     };
 
-    const CellBuf = std.ArrayListUnmanaged(font.shape.Cell);
+    const CellBuf = std.ArrayList(font.shape.Cell);
 
     const RunOffset = struct {
         cluster: u32 = 0,
@@ -115,10 +115,7 @@ pub const Shaper = struct {
         self: *Shaper,
         opts: font.shape.RunOptions,
     ) font.shape.RunIterator {
-        return .{
-            .hooks = .{ .shaper = self },
-            .opts = opts,
-        };
+        return .init(.{ .shaper = self }, opts);
     }
 
     /// Shape the given text run. The text run must be the immediately previous
@@ -568,9 +565,9 @@ test "run iterator: empty cells with background set" {
         });
         {
             const run = (try it.next(alloc)).?;
-            try testing.expectEqual(@as(u32, 3), shaper.hb_buf.getLength());
+            try testing.expectEqual(@as(u32, 1), shaper.hb_buf.getLength());
             const cells = try shaper.shape(run);
-            try testing.expectEqual(@as(usize, 3), cells.len);
+            try testing.expectEqual(@as(usize, 1), cells.len);
         }
         try testing.expect(try it.next(alloc) == null);
     }
@@ -979,6 +976,109 @@ test "shape variation selector VS16" {
         try testing.expectEqual(@as(usize, 1), cells.len);
     }
     try testing.expectEqual(@as(usize, 1), count);
+}
+
+test "shape emoji modifier implies emoji presentation" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+
+    // Emoji fonts are fallbacks, as in SharedGridSet, so they must match
+    // the requested presentation.
+    var c = Collection.init();
+    c.load_options = .{ .library = lib };
+    _ = try c.add(alloc, try .init(
+        lib,
+        font.embedded.inconsolata,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = false, .size_adjustment = .none });
+    const color = try c.add(alloc, try .init(
+        lib,
+        font.embedded.emoji,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = true, .size_adjustment = .none });
+    _ = try c.add(alloc, try .init(
+        lib,
+        font.embedded.emoji_text,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = true, .size_adjustment = .none });
+
+    var grid: SharedGrid = try .init(alloc, .{ .collection = c });
+    defer grid.deinit(alloc);
+    var shaper: Shaper = try .init(alloc, .{});
+    defer shaper.deinit();
+
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s = t.vtStream();
+    defer s.deinit();
+    s.nextSlice("\x1b[?2027h");
+    s.nextSlice("\u{1F590}\u{1F3FB}\r\n"); // Raised hand, light skin tone
+    s.nextSlice("\u{270C}\u{1F3FB}\r\n"); // Victory hand, light skin tone
+
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+
+    for (0..2) |y| {
+        var it = shaper.runIterator(.{
+            .grid = &grid,
+            .cells = state.row_data.get(y).cells.slice(),
+        });
+        const run = (try it.next(alloc)).?;
+        try testing.expectEqual(color, run.font_index);
+    }
+}
+
+test "shape emoji modifier without a color font" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+
+    // With no color font, the text font is used instead of U+FFFD.
+    var c = Collection.init();
+    c.load_options = .{ .library = lib };
+    _ = try c.add(alloc, try .init(
+        lib,
+        font.embedded.inconsolata,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = false, .size_adjustment = .none });
+    const text = try c.add(alloc, try .init(
+        lib,
+        font.embedded.emoji_text,
+        .{ .size = .{ .points = 12 } },
+    ), .{ .style = .regular, .fallback = true, .size_adjustment = .none });
+
+    var grid: SharedGrid = try .init(alloc, .{ .collection = c });
+    defer grid.deinit(alloc);
+    var shaper: Shaper = try .init(alloc, .{});
+    defer shaper.deinit();
+
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s = t.vtStream();
+    defer s.deinit();
+    s.nextSlice("\x1b[?2027h\u{1F590}\u{1F3FB}");
+
+    var state: terminal.RenderState = .empty;
+    defer state.deinit(alloc);
+    try state.update(alloc, &t);
+
+    var it = shaper.runIterator(.{
+        .grid = &grid,
+        .cells = state.row_data.get(0).cells.slice(),
+    });
+    const run = (try it.next(alloc)).?;
+    try testing.expectEqual(text, run.font_index);
+    try testing.expectEqual(@as(u32, 2), shaper.hb_buf.getLength());
 }
 
 test "shape with empty cells in between" {
@@ -2135,7 +2235,7 @@ fn testShaperWithFont(alloc: Allocator, font_req: TestFont) !TestShaper {
         });
     } else {
         // On CoreText we want to load Apple Emoji, we should have it.
-        var disco = font.Discover.init(lib);
+        var disco = try font.Discover.init(lib);
         defer disco.deinit();
         var disco_it = try disco.discover(alloc, .{
             .family = "Apple Color Emoji",
@@ -2190,7 +2290,7 @@ fn testShaperWithDiscoveredFont(alloc: Allocator, font_req: [:0]const u8) !TestS
 
     // Discover and add our font to the collection.
     {
-        var disco = font.Discover.init(lib);
+        var disco = try font.Discover.init(lib);
         defer disco.deinit();
         var disco_it = try disco.discover(alloc, .{
             .family = font_req,

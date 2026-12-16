@@ -34,6 +34,45 @@ final class GhosttyTitlebarTabsUITests: GhosttyCustomConfigCase {
     }
 
     @MainActor
+    func testDragWindowByTitle() throws {
+        try updateConfig(
+            """
+            macos-titlebar-style = tabs
+            title = "GhosttyTitlebarTabsUITests"
+            window-width = 40
+            window-height = 12
+            """
+        )
+
+        let app = try ghosttyApplication()
+        app.launchArguments += ["-NSQuitAlwaysKeepsWindows", "NO"]
+        app.launchEnvironment["GHOSTTY_CLEAR_USER_DEFAULTS"] = "YES"
+        app.launch()
+
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 1), "Main window should exist")
+
+        let windowTitle = window.title
+        let titleView = app.staticTexts.element(matching: NSPredicate(format: "value == '\(windowTitle)'"))
+        XCTAssertTrue(titleView.waitForExistence(timeout: 1), "Window title should exist")
+
+        let titleFrame = titleView.frame
+        let initialFrame = window.frame
+        let titleOffsetX = titleFrame.midX - initialFrame.minX
+        let titleOffsetY = titleFrame.midY - initialFrame.minY
+        let start = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: titleOffsetX, dy: titleOffsetY))
+        let end = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: titleOffsetX + 60, dy: titleOffsetY + 40))
+
+        start.click(forDuration: 0.2, thenDragTo: end)
+
+        let movedFrame = window.frame
+        XCTAssertGreaterThan(movedFrame.minX - initialFrame.minX, 40, "Window should move horizontally when dragged by its title")
+        XCTAssertGreaterThan(movedFrame.minY - initialFrame.minY, 25, "Window should move vertically when dragged by its title")
+    }
+
+    @MainActor
     func testTabsGeometryInNormalWindow() throws {
         let app = try ghosttyApplication()
         app.launch()

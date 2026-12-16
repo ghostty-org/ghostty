@@ -1,7 +1,7 @@
 # Ghostty shell integration
 export module ghostty {
   def has_feature [feature: string] {
-    $feature in ($env.GHOSTTY_SHELL_FEATURES | default "" | split row ',')
+    $feature in ($env.GHOSTTY_SHELL_FEATURES? | default "" | split row ',')
   }
 
   # Wrap `ssh` with `ghostty +ssh` and translate the shell-integration

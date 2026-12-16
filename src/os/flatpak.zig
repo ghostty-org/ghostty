@@ -10,7 +10,7 @@ const log = std.log.scoped(.flatpak);
 /// Returns true if we're running in a Flatpak environment.
 pub fn isFlatpak() bool {
     // If we're not on Linux then we'll make this comptime false.
-    if (comptime builtin.os.tag != .linux) return false;
+    if (comptime builtin.target.os.tag != .linux) return false;
     return if (std.Io.Dir.accessAbsolute(global.io(), "/.flatpak-info", .{}))
         true
     else |_|
@@ -42,7 +42,7 @@ pub const FlatpakHostCommand = struct {
         clear_env: bool = false,
         /// Kill the sandbox when the caller disappears from the session bus
         watch_bus: bool = false,
-        _reserved: std.meta.Int(.unsigned, @bitSizeOf(c_uint) - 2) = 0,
+        _reserved: @Int(.unsigned, @bitSizeOf(c_uint) - 2) = 0,
     };
 
     /// Argv are the arguments to call on the host with argv[0] being
@@ -331,15 +331,18 @@ pub const FlatpakHostCommand = struct {
         // Our list of file descriptors that we need to send to the process.
         const fd_list = gio_c.g_unix_fd_list_new();
         defer gio_c.g_object_unref(fd_list);
-        if (gio_c.g_unix_fd_list_append(fd_list, self.stdin, &err) < 0) {
+        const stdin_id = gio_c.g_unix_fd_list_append(fd_list, self.stdin, &err);
+        if (stdin_id < 0) {
             log.warn("error adding fd: {s}", .{err.?.*.message});
             return Error.FlatpakSetupFail;
         }
-        if (gio_c.g_unix_fd_list_append(fd_list, self.stdout, &err) < 0) {
+        const stdout_id = gio_c.g_unix_fd_list_append(fd_list, self.stdout, &err);
+        if (stdout_id < 0) {
             log.warn("error adding fd: {s}", .{err.?.*.message});
             return Error.FlatpakSetupFail;
         }
-        if (gio_c.g_unix_fd_list_append(fd_list, self.stderr, &err) < 0) {
+        const stderr_id = gio_c.g_unix_fd_list_append(fd_list, self.stderr, &err);
+        if (stderr_id < 0) {
             log.warn("error adding fd: {s}", .{err.?.*.message});
             return Error.FlatpakSetupFail;
         }
@@ -347,9 +350,9 @@ pub const FlatpakHostCommand = struct {
         // Build our arguments for the file descriptors.
         const fd_builder = gio_c.g_variant_builder_new(gio_c.G_VARIANT_TYPE("a{uh}"));
         defer gio_c.g_variant_builder_unref(fd_builder);
-        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 0), self.stdin);
-        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 1), self.stdout);
-        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 2), self.stderr);
+        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 0), stdin_id);
+        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 1), stdout_id);
+        gio_c.g_variant_builder_add(fd_builder, "{uh}", @as(c_int, 2), stderr_id);
 
         // Build our env vars
         const env_builder = gio_c.g_variant_builder_new(gio_c.G_VARIANT_TYPE("a{ss}"));
@@ -357,8 +360,8 @@ pub const FlatpakHostCommand = struct {
         if (self.env) |env| {
             var it = env.iterator();
             while (it.next()) |pair| {
-                const key = try arena.dupeZ(u8, pair.key_ptr.*);
-                const value = try arena.dupeZ(u8, pair.value_ptr.*);
+                const key = try arena.dupeSentinel(u8, pair.key_ptr.*, 0);
+                const value = try arena.dupeSentinel(u8, pair.value_ptr.*, 0);
                 gio_c.g_variant_builder_add(env_builder, "{ss}", key.ptr, value.ptr);
             }
         }
@@ -366,7 +369,7 @@ pub const FlatpakHostCommand = struct {
         // Build our args
         const args = try arena.alloc(?[*:0]u8, self.argv.len + 1);
         for (0.., self.argv) |i, arg| {
-            const argZ = try arena.dupeZ(u8, arg);
+            const argZ = try arena.dupeSentinel(u8, arg, 0);
             args[i] = argZ.ptr;
         }
         args[args.len - 1] = null;

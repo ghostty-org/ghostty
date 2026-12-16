@@ -59,7 +59,7 @@ pub fn Buffer(comptime T: type) type {
             return .{
                 .buffer = buffer,
                 .opts = opts,
-                .len = data.len * @sizeOf(T),
+                .len = data.len,
             };
         }
 
@@ -93,7 +93,7 @@ pub fn Buffer(comptime T: type) type {
 
         /// Like Buffer.sync but takes data from an array of ArrayLists,
         /// rather than a single array. Returns the number of items synced.
-        pub fn syncFromArrayLists(self: *Self, lists: []const std.ArrayListUnmanaged(T)) !usize {
+        pub fn syncFromArrayLists(self: *Self, lists: []const std.ArrayList(T)) !usize {
             const binding = try self.buffer.bind(self.opts.target);
             defer binding.unbind();
 

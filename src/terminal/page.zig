@@ -31,7 +31,7 @@ const log = std.log.scoped(.page);
 /// require page-aligned, zeroed memory obtained directly from the OS
 /// (not the Zig allocator) because the allocation fast-path is
 /// performance-critical and the OS guarantees zeroed pages.
-const PageAlloc = switch (builtin.os.tag) {
+const PageAlloc = switch (builtin.target.os.tag) {
     .windows => AllocWindows,
     else => AllocPosix,
 };
@@ -117,14 +117,19 @@ const StringAlloc = BitmapAllocator(string_chunk);
 const string_count_default = StringAlloc.bitmap_bit_size;
 pub const string_bytes_default = string_count_default * string_chunk;
 
-/// Default number of hyperlinks we support.
-///
-/// The cell multiplier is the number of cells per hyperlink entry that
-/// we support. A hyperlink can be longer than this multiplier; the multiplier
-/// just sets the total capacity to simplify adjustable size metrics.
+/// Default number of unique hyperlinks we support.
 const hyperlink_count_default = 4;
 const hyperlink_bytes_default = hyperlink_count_default * @sizeOf(hyperlink.Set.Item);
-const hyperlink_cell_multiplier = 16;
+
+/// The number of linked cells per unique hyperlink that the default
+/// capacity assumes. The hyperlink map is sized from
+/// `Capacity.hyperlink_cells` on its own, so this only derives the
+/// default below and converts the single hyperlink capacity hint in
+/// snapshots, which predates `hyperlink_cells`, to and from both fields.
+pub const hyperlink_cell_multiplier = 16;
+
+/// Default number of cells with a hyperlink we support.
+const hyperlink_cells_default = hyperlink_count_default * hyperlink_cell_multiplier;
 
 /// The alignment of the start of a page's cell array. Align it to a cache
 /// line so that row cells always start on a cache line. This avoids
@@ -351,6 +356,7 @@ pub const Page = struct {
         InvalidSpacerTailLocation,
         InvalidSpacerHeadLocation,
         UnwrappedSpacerHead,
+        BlankRowHasContent,
     };
 
     /// Temporarily pause integrity checks. This is useful when you are
@@ -370,8 +376,8 @@ pub const Page = struct {
     /// runtime safety is enabled. This is a no-op when runtime safety is
     /// disabled or the target is freestanding. This uses the libc allocator.
     pub inline fn assertIntegrity(self: *const Page) void {
-        if (comptime build_options.slow_runtime_safety and builtin.os.tag != .freestanding) {
-            var debug_allocator: std.heap.DebugAllocator(.{}) = .init;
+        if (comptime build_options.slow_runtime_safety and builtin.target.os.tag != .freestanding) {
+            var debug_allocator: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
             defer _ = debug_allocator.deinit();
             const alloc = debug_allocator.allocator();
             self.verifyIntegrity(alloc) catch |err| {
@@ -433,6 +439,28 @@ pub const Page = struct {
         for (rows, 0..) |*row, y| {
             const graphemes_start = graphemes_seen;
             const cells = row.cells.ptr(self.memory)[0..self.size.cols];
+
+            // A row marked blank must contain only zero cells and must
+            // not use any managed memory. See Row.blank.
+            if (row.blank) {
+                if (row.managedMemory()) {
+                    log.warn(
+                        "page integrity violation y={} blank row has managed memory",
+                        .{y},
+                    );
+                    return IntegrityError.BlankRowHasContent;
+                }
+                for (cells, 0..) |*cell, x| {
+                    if (!cell.isZero()) {
+                        log.warn(
+                            "page integrity violation y={} x={} blank row has content",
+                            .{ y, x },
+                        );
+                        return IntegrityError.BlankRowHasContent;
+                    }
+                }
+            }
+
             for (cells, 0..) |*cell, x| {
                 if (cell.hasGrapheme()) {
                     // If a cell has grapheme data, it must be present in
@@ -724,12 +752,12 @@ pub const Page = struct {
         // Track unique IDs using a bitset. Both style IDs and hyperlink IDs
         // are CellCountInt (u16), so we reuse this set for both to save
         // stack memory (~8KB instead of ~16KB).
-        const CellCountSet = std.StaticBitSet(std.math.maxInt(size.CellCountInt) + 1);
+        const CellCountSet = std.bit_set.Static(std.math.maxInt(size.CellCountInt) + 1);
         comptime assert(size.StyleCountInt == size.CellCountInt);
         comptime assert(size.HyperlinkCountInt == size.CellCountInt);
 
         // Accumulators
-        var id_set: CellCountSet = .initEmpty();
+        var id_set: CellCountSet = .empty;
         var grapheme_bytes: usize = 0;
         var string_bytes: usize = 0;
 
@@ -754,7 +782,7 @@ pub const Page = struct {
         // Second pass: count hyperlinks and string bytes
         // We count both unique hyperlinks (for hyperlink_set) and total
         // hyperlink cells (for hyperlink_map capacity).
-        id_set = .initEmpty();
+        id_set = .empty;
         var hyperlink_cells: usize = 0;
         for (rows) |*row| {
             const cells = row.cells.ptr(self.memory)[0..self.size.cols];
@@ -782,32 +810,38 @@ pub const Page = struct {
             }
         }
 
-        // layout() requests `hyperlink_count * hyperlink_cell_multiplier`
-        // usable map entries. The map layout adds load-factor headroom and
-        // rounds the raw slot count to a power of two. We need enough
-        // hyperlink_bytes for that requested entry count to accommodate all
-        // hyperlink cells. This is unit tested.
-        const hyperlink_cap = cap: {
-            const hyperlink_count = id_set.count();
-            const hyperlink_set_cap = hyperlink.Set.capacityForCount(hyperlink_count);
-            const hyperlink_map_min = std.math.divCeil(
-                usize,
-                hyperlink_cells,
-                hyperlink_cell_multiplier,
-            ) catch 0;
-            break :cap @max(hyperlink_set_cap, hyperlink_map_min);
-        };
+        const hyperlink_bytes = hyperlinkBytesForCount(id_set.count());
 
         // All the intCasts below are safe because we should have a
         // capacity strictly less than or equal to this page's capacity.
+        //
+        // The one exception is the linked cell count: the hyperlink map
+        // rounds `hyperlink_cells` up (load factor, then a power of
+        // two), so a page can hold more linked cells than its field
+        // says. This clamps to the field's range; the rounding gives
+        // the resulting map room for the count that was clamped away.
         return .{
             .cols = self.size.cols,
             .rows = @intCast(y_end - y_start),
             .styles = @intCast(styles_cap),
             .grapheme_bytes = @intCast(grapheme_bytes),
-            .hyperlink_bytes = @intCast(hyperlink_cap * @sizeOf(hyperlink.Set.Item)),
+            .hyperlink_bytes = @intCast(hyperlink_bytes),
+            .hyperlink_cells = @intCast(@min(
+                hyperlink_cells,
+                std.math.maxInt(size.HyperlinkCountInt),
+            )),
             .string_bytes = @intCast(string_bytes),
         };
+    }
+
+    /// Return the smallest `Capacity.hyperlink_bytes` whose hyperlink
+    /// set can store `unique` distinct hyperlinks.
+    ///
+    /// For large counts the result can exceed the range of
+    /// `size.HyperlinkCountInt`. Callers must clamp it or check that it
+    /// fits before casting it.
+    pub fn hyperlinkBytesForCount(unique: usize) usize {
+        return hyperlink.Set.capacityForCount(unique) * @sizeOf(hyperlink.Set.Item);
     }
 
     /// Clone the contents of another page into this page. The capacities
@@ -834,8 +868,15 @@ pub const Page = struct {
 
         const other_rows = other.rows.ptr(other.memory)[y_start..y_end];
         const rows = self.rows.ptr(self.memory)[0 .. y_end - y_start];
-        for (rows, other_rows) |*dst_row, *src_row| {
-            try self.cloneRowFrom(other, dst_row, src_row);
+        {
+            // In Debug builds, cloneRowFrom checks the whole page after
+            // every row, so cloning a full page would check it thousands
+            // of times. Pause the checks and check once below instead.
+            self.pauseIntegrityChecks(true);
+            defer self.pauseIntegrityChecks(false);
+            for (rows, other_rows) |*dst_row, *src_row| {
+                try self.cloneRowFrom(other, dst_row, src_row);
+            }
         }
 
         // We should remain consistent
@@ -868,6 +909,67 @@ pub const Page = struct {
         x_start: usize,
         x_end_req: usize,
     ) CloneFromError!void {
+        return self.clonePartialRowFromMode(
+            .strict,
+            other,
+            dst_row,
+            src_row,
+            x_start,
+            x_end_req,
+        );
+    }
+
+    /// Like clonePartialRowFrom, but it always succeeds.
+    ///
+    /// If this page has no room for a cell's grapheme, hyperlink, or
+    /// style, that one item is left out. The cell keeps its base
+    /// character and everything else that fits.
+    ///
+    /// Use this only when the page can't be given more room and you
+    /// can't return an error. Try the exact copy first:
+    ///
+    /// ```zig
+    /// page.clonePartialRowFrom(src, dst_row, src_row, 0, cols) catch {
+    ///     // Growing and splitting the page have both failed.
+    ///     page.clonePartialRowFromLossy(src, dst_row, src_row, 0, cols);
+    /// };
+    /// ```
+    ///
+    /// The source must be a different page.
+    pub fn clonePartialRowFromLossy(
+        self: *Page,
+        other: *const Page,
+        dst_row: *Row,
+        src_row: *const Row,
+        x_start: usize,
+        x_end_req: usize,
+    ) void {
+        assert(other != self);
+        self.clonePartialRowFromMode(
+            .lossy,
+            other,
+            dst_row,
+            src_row,
+            x_start,
+            x_end_req,
+        ) catch unreachable;
+    }
+
+    /// The shared body of clonePartialRowFrom and clonePartialRowFromLossy.
+    ///
+    /// The mode decides what happens when an item doesn't fit in this
+    /// page. `.strict` stops and returns the error that says which
+    /// capacity to grow. `.lossy` leaves the item out and continues,
+    /// so it never returns an error.
+    fn clonePartialRowFromMode(
+        self: *Page,
+        comptime mode: enum { strict, lossy },
+        other: *const Page,
+        dst_row: *Row,
+        src_row: *const Row,
+        x_start: usize,
+        x_end_req: usize,
+    ) CloneFromError!void {
         // This whole operation breaks integrity until the end.
         self.pauseIntegrityChecks(true);
         defer {
@@ -883,7 +985,7 @@ pub const Page = struct {
 
         // If our destination has styles or graphemes then we need to
         // clear some state. This will free up the managed memory as well.
-        if (dst_row.managedMemory()) self.clearCells(dst_row, x_start, x_end);
+        if (dst_row.managedMemory()) self.clearCells(dst_row, x_start, x_end, .{});
 
         // Copy all the row metadata but keep our cells offset
         dst_row.* = copy: {
@@ -897,7 +999,20 @@ pub const Page = struct {
                 copy.grapheme = dst_row.grapheme;
                 copy.hyperlink = dst_row.hyperlink;
                 copy.styled = dst_row.styled;
+
+                // Empty only if both the copied and kept parts were.
+                copy.blank = dst_row.blank and src_row.blank;
                 copy.dirty |= dst_row.dirty;
+
+                // The kept part may have placeholders. Like styled, this
+                // may overestimate, which only costs the renderer a scan.
+                copy.kitty_virtual_placeholder = dst_row.kitty_virtual_placeholder or
+                    src_row.kitty_virtual_placeholder;
+
+                // Both parts may have prompt cells.
+                copy.semantic_prompt = dst_row.semantic_prompt.combine(
+                    src_row.semantic_prompt,
+                );
             }
 
             // Our cell offset remains the same
@@ -929,7 +1044,8 @@ pub const Page = struct {
 
                 // Reset any managed memory markers on the cell so that we don't
                 // hit an integrity check if we have to return an error because
-                // the page can't fit the new memory.
+                // the page can't fit the new memory. In lossy mode, this is
+                // also what the cell keeps for an item that doesn't fit.
                 dst_cell.hyperlink = false;
                 dst_cell.style_id = stylepkg.default_id;
                 if (dst_cell.content_tag == .codepoint_grapheme) {
@@ -942,7 +1058,9 @@ pub const Page = struct {
 
                     // Safe to use setGraphemes because we cleared all
                     // managed memory for our destination cell range.
-                    try self.setGraphemes(dst_row, dst_cell, cps);
+                    self.setGraphemes(dst_row, dst_cell, cps) catch |e| {
+                        if (mode == .strict) return e;
+                    };
                 }
                 if (src_cell.hyperlink) hyperlink: {
                     const id = other.lookupHyperlink(src_cell).?;
@@ -961,6 +1079,7 @@ pub const Page = struct {
                     // a hyperlink then we have to return an error.
                     if (self.hyperlinkCount() >= self.hyperlinkCapacity()) {
                         // The hyperlink map capacity needs to be increased.
+                        if (mode == .lossy) break :hyperlink;
                         return error.HyperlinkMapOutOfMemory;
                     }
 
@@ -985,6 +1104,7 @@ pub const Page = struct {
                         const dst_link = other_link.dupe(other, self) catch |e| {
                             comptime assert(@TypeOf(e) == error{OutOfMemory});
                             // The string alloc capacity needs to be increased.
+                            if (mode == .lossy) break :hyperlink;
                             return error.StringAllocOutOfMemory;
                         };
 
@@ -999,12 +1119,18 @@ pub const Page = struct {
                             dst_link,
                             id,
                             .{ .page = self },
-                        ) catch |e| switch (e) {
-                            // The hyperlink set capacity needs to be increased.
-                            error.OutOfMemory => return error.HyperlinkSetOutOfMemory,
+                        ) catch |e| {
+                            // The set didn't take the link, so nothing
+                            // else will free the strings we just copied.
+                            dst_link.free(self);
+                            if (mode == .lossy) break :hyperlink;
+                            switch (e) {
+                                // The hyperlink set capacity needs to be increased.
+                                error.OutOfMemory => return error.HyperlinkSetOutOfMemory,
 
-                            // The hyperlink set needs to be rehashed.
-                            error.NeedsRehash => return error.HyperlinkSetNeedsRehash,
+                                // The hyperlink set needs to be rehashed.
+                                error.NeedsRehash => return error.HyperlinkSetNeedsRehash,
+                            }
                         } orelse id;
                     };
 
@@ -1028,12 +1154,15 @@ pub const Page = struct {
                         self.memory,
                         other_style.*,
                         src_cell.style_id,
-                    ) catch |e| switch (e) {
-                        // The style set capacity needs to be increased.
-                        error.OutOfMemory => return error.StyleSetOutOfMemory,
+                    ) catch |e| {
+                        if (mode == .lossy) break :style;
+                        switch (e) {
+                            // The style set capacity needs to be increased.
+                            error.OutOfMemory => return error.StyleSetOutOfMemory,
 
-                        // The style set needs to be rehashed.
-                        error.NeedsRehash => return error.StyleSetNeedsRehash,
+                            // The style set needs to be rehashed.
+                            error.NeedsRehash => return error.StyleSetNeedsRehash,
+                        }
                     } orelse src_cell.style_id;
                 }
                 if (comptime build_options.kitty_graphics) {
@@ -1105,13 +1234,29 @@ pub const Page = struct {
         const dst_cells = dst_row.cells.ptr(self.memory)[dst_left .. dst_left + len];
 
         // Clear our destination now matter what
-        self.clearCells(dst_row, dst_left, dst_left + len);
+        self.clearCells(dst_row, dst_left, dst_left + len, .{});
 
-        // If src has no managed memory, this is very fast.
-        if (!src_row.managedMemory()) {
+        // The source cells may have content.
+        dst_row.blank = false;
+
+        // A partial move keeps the destination's other cells, so the row
+        // needs a mark that covers both.
+        dst_row.semantic_prompt = if (len == self.size.cols)
+            src_row.semantic_prompt
+        else
+            dst_row.semantic_prompt.combine(src_row.semantic_prompt);
+
+        // Styles are keyed by ID, so copying a cell keeps its style and
+        // ref count exact. Graphemes and hyperlinks are keyed by cell
+        // offset and have to be moved one cell at a time, and placeholders
+        // have to be found to flag the destination row.
+        if (!src_row.grapheme and
+            !src_row.hyperlink and
+            !src_row.kitty_virtual_placeholder)
+        {
             fastmem.copy(Cell, dst_cells, src_cells);
         } else {
-            // Source has graphemes or hyperlinks...
+            // Source has graphemes, hyperlinks or placeholders...
             for (src_cells, dst_cells) |*src, *dst| {
                 dst.* = src.*;
                 if (src.hasGrapheme()) {
@@ -1215,37 +1360,76 @@ pub const Page = struct {
         src.* = old_dst;
     }
 
-    /// Clear the cells in the given row. This will reclaim memory used
-    /// by graphemes and styles. Note that if the style cleared is still
-    /// active, Page cannot know this and it will still be ref counted down.
-    /// The best solution for this is to artificially increment the ref count
-    /// prior to calling this function.
+    /// Clear the cells from `left` to `end` in the given row to `blank`.
+    /// This will reclaim memory used by graphemes, hyperlinks, and styles.
+    /// Note that if the style cleared is still active, Page cannot know this
+    /// and it will still be ref counted down. The best solution for this is
+    /// to artificially increment the ref count prior to calling this function.
+    ///
+    /// This also updates `Row.blank`. A full-row clear with a zero blank cell
+    /// sets it, a colored blank cell clears it, and a partial clear with a
+    /// zero blank cell leaves it unchanged.
+    ///
+    /// Clearing any part of a row marked blank with a zero blank cell does
+    /// nothing, since the cells are already zero and there is no managed
+    /// memory to release. Full-screen programs often erase lines (EL, ECH)
+    /// that are already empty when they redraw.
     pub inline fn clearCells(
         self: *Page,
         row: *Row,
         left: usize,
         end: usize,
+        blank: Cell,
     ) void {
-        defer self.assertIntegrity();
-
+        assert(left <= end and end <= self.size.cols);
+        if (comptime std.debug.runtime_safety) {
+            const rows = self.rows.ptr(self.memory);
+            assert(@intFromPtr(row) >= @intFromPtr(&rows[0]));
+            assert(@intFromPtr(row) <= @intFromPtr(&rows[self.size.rows - 1]));
+        }
+        const blank_zero = blank.isZero();
         const cells = row.cells.ptr(self.memory)[left..end];
+        const full_row = cells.len == self.size.cols;
+        if (cells.len == 0 or (blank_zero and row.blank)) return;
 
-        // If we have managed memory (styles, graphemes, or hyperlinks)
-        // in this row then we go cell by cell and clear them if present.
+        // This whole operation does unsafe things, so we just want to assert
+        // the end state.
+        self.pauseIntegrityChecks(true);
+        defer {
+            self.pauseIntegrityChecks(false);
+            self.assertIntegrity();
+        }
+
+        if (row.managedMemory()) self.releaseCells(row, cells, full_row);
+
+        if (comptime build_options.kitty_graphics) {
+            if (full_row) {
+                row.kitty_virtual_placeholder = false;
+            }
+        }
+
+        @memset(cells, blank);
+
+        // Update Row.blank as described in the doc comment above.
+        if (full_row) {
+            row.blank = blank_zero;
+        } else if (!blank_zero) {
+            row.blank = false;
+        }
+    }
+
+    /// Release the graphemes, hyperlinks, and styles of `cells` and update
+    /// the row's flags. This is out of line so that clearCells stays small
+    /// for rows without managed memory.
+    fn releaseCells(self: *Page, row: *Row, cells: []Cell, full_row: bool) void {
+        // Clearing a grapheme or hyperlink also clears the cell's flag,
+        // so the scans see the cleared cells as empty.
         if (row.grapheme) {
             for (cells) |*cell| {
                 if (cell.hasGrapheme())
                     @call(.always_inline, clearGrapheme, .{ self, cell });
             }
-
-            // If we have no left/right scroll region we can be sure
-            // that we've cleared all the graphemes, so we clear the
-            // flag, otherwise we use the update function to update.
-            if (cells.len == self.size.cols) {
-                row.grapheme = false;
-            } else {
-                self.updateRowGraphemeFlag(row);
-            }
+            if (full_row) row.grapheme = false else self.updateRowGraphemeFlag(row);
         }
 
         if (row.hyperlink) {
@@ -1253,42 +1437,36 @@ pub const Page = struct {
                 if (cell.hyperlink)
                     @call(.always_inline, clearHyperlink, .{ self, cell });
             }
-
-            // If we have no left/right scroll region we can be sure
-            // that we've cleared all the hyperlinks, so we clear the
-            // flag, otherwise we use the update function to update.
-            if (cells.len == self.size.cols) {
-                row.hyperlink = false;
-            } else {
-                self.updateRowHyperlinkFlag(row);
-            }
+            if (full_row) row.hyperlink = false else self.updateRowHyperlinkFlag(row);
         }
 
         if (row.styled) {
-            for (cells) |*cell| {
-                if (cell.hasStyling())
-                    self.styles.release(self.memory, cell.style_id);
+            // Styled cells overwhelmingly come in runs sharing the same
+            // style (e.g. a colored status bar or a highlighted region),
+            // so group them and release each run with a single ref-count
+            // update rather than per cell.
+            const StyleMask = Mask(Cell, &.{"style_id"}, 4);
+            var released = false;
+            var i: usize = 0;
+            while (i < cells.len) {
+                const id = cells[i].style_id;
+                const j = StyleMask.eqlEnd(cells, i + 1, StyleMask.pattern(cells[i]));
+                if (id != stylepkg.default_id) {
+                    self.styles.releaseMultiple(self.memory, id, @intCast(j - i));
+                    released = true;
+                }
+                i = j;
             }
 
-            // If we have no left/right scroll region we can be sure
-            // that we've cleared all the styles, so we clear the
-            // flag, otherwise we use the update function to update.
-            if (cells.len == self.size.cols) {
+            // The cleared cells keep their style IDs until the fill, so a
+            // scan would find any we released and keep the flag set. Skip
+            // it then. A later clear of unstyled cells clears the flag.
+            if (full_row) {
                 row.styled = false;
-            } else {
+            } else if (!released) {
                 self.updateRowStyledFlag(row);
             }
         }
-
-        if (comptime build_options.kitty_graphics) {
-            if (cells.len == self.size.cols) {
-                row.kitty_virtual_placeholder = false;
-            }
-        }
-
-        // Zero the cells as u64s since empirically this seems
-        // to be a bit faster than using @memset(cells, .{})
-        @memset(@as([]u64, @ptrCast(cells)), 0);
     }
 
     /// Reset the given row to the default state: all cells zeroed and
@@ -1299,8 +1477,11 @@ pub const Page = struct {
     /// is recycled. Clearing the cells alone is not enough because row
     /// metadata such as the wrap state and semantic prompt remain.
     pub inline fn resetRow(self: *Page, row: *Row) void {
-        self.clearCells(row, 0, self.size.cols);
-        row.reset();
+        self.clearCells(row, 0, self.size.cols, .{});
+
+        // Same as row.reset() but also marks the now zeroed row blank.
+        assert(!row.managedMemory());
+        row.* = .{ .cells = row.cells, .blank = true, .dirty = true };
     }
 
     /// Returns the hyperlink ID for the given cell.
@@ -1480,6 +1661,38 @@ pub const Page = struct {
         gop.value_ptr.* = id;
         cell.hyperlink = true;
         row.hyperlink = true;
+    }
+
+    /// The number of cells that can still get a hyperlink before the
+    /// hyperlink map is full (see `setHyperlinkRun`).
+    pub inline fn hyperlinkCellsFree(self: *const Page) usize {
+        const map = self.hyperlink_map.map(self.memory);
+        return map.maxLoad() - map.count();
+    }
+
+    /// Link a run of freshly written cells in `row` to the hyperlink `id`:
+    /// one map entry per cell and one reference per cell, exactly what
+    /// `setHyperlink` and a `use` per cell would do, in bulk.
+    ///
+    /// The cells must already have their hyperlink flag set and must not
+    /// have had a hyperlink before they were written, so none of them has
+    /// a map entry (no old reference to release). The map must have room
+    /// for every cell (see `hyperlinkCellsFree`); it can't grow here.
+    pub fn setHyperlinkRun(
+        self: *Page,
+        row: *Row,
+        cells: []const Cell,
+        id: hyperlink.Id,
+    ) void {
+        defer self.assertIntegrity();
+        assert(cells.len <= self.hyperlinkCellsFree());
+
+        var map = self.hyperlink_map.map(self.memory);
+        for (cells) |*cell| {
+            map.putAssumeCapacityNoClobber(getOffset(Cell, self.memory, cell), id);
+        }
+        row.hyperlink = true;
+        self.hyperlink_set.useMultiple(self.memory, id, @intCast(cells.len));
     }
 
     /// Move the hyperlink from one cell to another. This can't fail
@@ -1706,8 +1919,8 @@ pub const Page = struct {
     /// Call after removing styles in a row.
     pub inline fn updateRowStyledFlag(self: *Page, row: *Row) void {
         const cells = row.cells.ptr(self.memory)[0..self.size.cols];
-        for (cells) |c| if (c.hasStyling()) return;
-        row.styled = false;
+        const StyleMask = Mask(Cell, &.{"style_id"}, 4);
+        if (StyleMask.eqlEnd(cells, 0, 0) == cells.len) row.styled = false;
     }
 
     /// Returns true if this page is dirty at all.
@@ -1717,6 +1930,75 @@ pub const Page = struct {
             if (row.dirty) return true;
         }
         return false;
+    }
+
+    /// How much managed memory a page is using.
+    pub const Usage = struct {
+        /// Styles in use, out of the number of styles the style set can
+        /// hold. Note that this capacity is not the `Capacity.styles`
+        /// value, which is the size requested for the set's hash table.
+        styles: Amount,
+
+        /// Bytes of grapheme data in use, out of the bytes available.
+        grapheme_bytes: Amount,
+
+        /// Bytes of string data (such as hyperlink URIs) in use, out of
+        /// the bytes available.
+        string_bytes: Amount,
+
+        /// Unique hyperlinks in use, out of the number of hyperlinks the
+        /// hyperlink set can hold.
+        hyperlink_set: Amount,
+
+        /// Cells with a hyperlink, out of the number of cells the
+        /// hyperlink map can hold.
+        hyperlink_map: Amount,
+
+        /// An amount in use and the amount available, in the same unit.
+        pub const Amount = struct {
+            used: usize,
+            capacity: usize,
+        };
+    };
+
+    /// Measures how much of its style, grapheme, string, and hyperlink
+    /// storage this page uses. This only reads counters kept by each
+    /// kind of storage and does not scan the page's cells.
+    ///
+    /// This is useful to decide what capacity a page with similar
+    /// contents needs. For example, a page that holds 300 styles in a
+    /// set with room for 1664 could get by with a smaller style set:
+    ///
+    ///     const u = page.usage();
+    ///     if (u.styles.used * 3 < u.styles.capacity) {
+    ///         // Less than a third of the style set is in use.
+    ///     }
+    ///
+    /// To measure exactly what a range of rows needs instead, see
+    /// `exactRowCapacity`.
+    pub fn usage(self: *const Page) Usage {
+        return .{
+            .styles = .{
+                .used = self.styles.count(),
+                .capacity = self.styles.layout.cap,
+            },
+            .grapheme_bytes = .{
+                .used = self.grapheme_alloc.usedBytes(self.memory),
+                .capacity = self.grapheme_alloc.capacityBytes(),
+            },
+            .string_bytes = .{
+                .used = self.string_alloc.usedBytes(self.memory),
+                .capacity = self.string_alloc.capacityBytes(),
+            },
+            .hyperlink_set = .{
+                .used = self.hyperlink_set.count(),
+                .capacity = self.hyperlink_set.layout.cap,
+            },
+            .hyperlink_map = .{
+                .used = self.hyperlinkCount(),
+                .capacity = self.hyperlinkCapacity(),
+            },
+        };
     }
 
     pub const Layout = struct {
@@ -1846,20 +2128,17 @@ pub const Page = struct {
             const string_start = alignForward(usize, grapheme_map_end, StringAlloc.base_align.toByteUnits());
             const string_end = string_start + string_layout.total_size;
 
+            // The set and the map are sized independently: the set
+            // from the number of unique hyperlinks, the map from the
+            // number of cells that have one. The map layout adds its
+            // load-factor headroom and rounds up to a power of two, so
+            // it always holds at least `hyperlink_cells` entries.
             const hyperlink_count = @divFloor(cap.hyperlink_bytes, @sizeOf(hyperlink.Set.Item));
             const hyperlink_set_layout: hyperlink.Set.Layout = .init(@intCast(hyperlink_count));
             const hyperlink_set_start = alignForward(usize, string_end, hyperlink.Set.base_align.toByteUnits());
             const hyperlink_set_end = hyperlink_set_start + hyperlink_set_layout.total_size;
 
-            const hyperlink_map_count: u32 = count: {
-                if (hyperlink_count == 0) break :count 0;
-                const mult = std.math.cast(
-                    u32,
-                    hyperlink_count * hyperlink_cell_multiplier,
-                ) orelse break :count std.math.maxInt(u32);
-                break :count mult;
-            };
-            const hyperlink_map_layout = hyperlink.Map.layout(hyperlink_map_count);
+            const hyperlink_map_layout = hyperlink.Map.layout(cap.hyperlink_cells);
             const hyperlink_map_start = alignForward(usize, hyperlink_set_end, hyperlink.Map.base_align.toByteUnits());
             const hyperlink_map_end = hyperlink_map_start + hyperlink_map_layout.total_size;
 
@@ -1917,11 +2196,17 @@ pub const Capacity = struct {
     /// Number of unique styles that can be used on this page.
     styles: size.StyleCountInt = 16,
 
-    /// Number of bytes to allocate for hyperlink data. Note that the
-    /// amount of data used for hyperlinks in total is more than this because
-    /// hyperlinks use string data as well as a small amount of lookup metadata.
+    /// Number of bytes to allocate for the hyperlink set, which holds
+    /// the unique hyperlinks on the page. Note that the amount of data
+    /// used for hyperlinks in total is more than this because hyperlinks
+    /// use string data as well as a small amount of lookup metadata.
     /// This number is a rough approximation.
     hyperlink_bytes: size.HyperlinkCountInt = hyperlink_bytes_default,
+
+    /// Number of cells with a hyperlink that the hyperlink map can hold.
+    /// This is independent of `hyperlink_bytes`: a page can have a few
+    /// unique hyperlinks on many cells or many hyperlinks on a few.
+    hyperlink_cells: size.HyperlinkCountInt = hyperlink_cells_default,
 
     /// Number of bytes to allocate for grapheme data.
     grapheme_bytes: size.GraphemeBytesInt = grapheme_bytes_default,
@@ -1929,7 +2214,9 @@ pub const Capacity = struct {
     /// Number of bytes to allocate for strings.
     string_bytes: size.StringBytesInt = string_bytes_default,
 
+    /// The changes to make in `adjust`. Fields left as null are unchanged.
     pub const Adjustment = struct {
+        /// The new number of columns. The number of rows changes to fit.
         cols: ?size.CellCountInt = null,
     };
 
@@ -1956,52 +2243,103 @@ pub const Capacity = struct {
         return @min(std.math.maxInt(size.CellCountInt), max_cols);
     }
 
-    /// Adjust the capacity parameters while retaining the same total size.
+    /// Returns a copy of this capacity with the requested changes applied,
+    /// without making the page use any more memory.
     ///
-    /// Adjustments always happen by limiting the rows in the page. Everything
-    /// else can grow. If it is impossible to achieve the desired adjustment,
-    /// OutOfMemory is returned.
+    /// Changing the number of columns changes how much memory each row
+    /// needs. To stay within the original memory size, `adjust` changes the
+    /// number of rows to match. Wider pages fit fewer rows and narrower pages
+    /// fit more. All other fields, such as `styles`, are left unchanged.
+    ///
+    /// The result never uses more memory than the original, but it can use
+    /// less. This happens for two reasons:
+    ///
+    ///   - Only whole rows are counted. Leftover memory that is too small
+    ///     for one more row goes unused.
+    ///   - The number of rows is capped at `maxInt(size.CellCountInt)`.
+    ///     Narrowing a very wide page can free enough memory for more rows
+    ///     than a page can hold. The extra memory goes unused.
+    ///
+    /// Returns `error.OutOfMemory` if not even one row of the requested
+    /// width fits. Use `maxCols` to find the widest column count that fits.
+    ///
+    /// Example:
+    ///
+    ///     const cap: Capacity = .{ .cols = 80, .rows = 24 };
+    ///
+    ///     // More columns per row means fewer rows fit.
+    ///     const wide = try cap.adjust(.{ .cols = 160 });
+    ///     assert(wide.cols == 160);
+    ///     assert(wide.rows < 24);
+    ///
+    ///     // Too many columns for even one row is an error.
+    ///     const max = cap.maxCols().?;
+    ///     _ = cap.adjust(.{ .cols = max + 1 }) catch |err| {
+    ///         assert(err == error.OutOfMemory);
+    ///     };
     pub fn adjust(self: Capacity, req: Adjustment) Allocator.Error!Capacity {
         var adjusted = self;
         if (req.cols) |cols| {
-            const total_size = Page.layout(self).total_size;
-            const available = self.availableBytesForGrid();
-
-            // The size per row is:
-            //   - The row metadata itself
-            //   - The cells per row (n=cols)
-            const bytes_per_row: usize = @sizeOf(Row) + @sizeOf(Cell) * @as(usize, @intCast(cols));
-            var new_rows: usize = @divFloor(available, bytes_per_row);
-
-            // The cell array is aligned to a cache line, so the padding
-            // between the row headers and the cells depends on the row
-            // count. Trim rows until the layout fits the original size.
-            // The padding is less than a cache line so this takes a
-            // handful of iterations at most.
             adjusted.cols = cols;
-            while (new_rows > 0) : (new_rows -= 1) {
-                adjusted.rows = @intCast(new_rows);
-                if (Page.layout(adjusted).total_size <= total_size) break;
-            }
-
-            // If our rows go to zero then we can't fit any row metadata
-            // for the desired number of columns.
-            if (new_rows == 0) return error.OutOfMemory;
+            adjusted = adjusted.fitRows(Page.layout(self).total_size) orelse
+                return error.OutOfMemory;
         }
 
         return adjusted;
     }
 
+    /// Returns a copy of this capacity with as many rows as fit in
+    /// `total_size` bytes, or null if not even one row fits.
+    ///
+    /// All other fields are unchanged. The memory left for rows is
+    /// `total_size` minus what the rest of the page needs (styles,
+    /// graphemes, and so on), so the result can have more or fewer rows
+    /// than this capacity. It never has more than
+    /// `maxInt(size.CellCountInt)` rows.
+    pub fn fitRows(self: Capacity, total_size: usize) ?Capacity {
+        const meta_size = Page.MetaLayout.init(self).total_size;
+        if (meta_size >= total_size) return null;
+
+        // The size per row is:
+        //   - The row metadata itself
+        //   - The cells per row (n=cols)
+        const bytes_per_row: usize = @sizeOf(Row) + @sizeOf(Cell) * @as(usize, self.cols);
+
+        // A page can't hold more than maxInt(CellCountInt) rows, so cap
+        // the count here. Using fewer rows than would fit is always safe
+        // because it only makes the page smaller.
+        var rows: usize = @min(
+            (total_size - meta_size) / bytes_per_row,
+            std.math.maxInt(size.CellCountInt),
+        );
+
+        // The cell array is aligned to a cache line, so the padding
+        // between the row headers and the cells depends on the row
+        // count. Trim rows until the layout fits. The padding is less
+        // than a cache line so this takes a handful of iterations at
+        // most.
+        var fitted = self;
+        while (rows > 0) : (rows -= 1) {
+            fitted.rows = @intCast(rows);
+            if (Page.layout(fitted).total_size <= total_size) return fitted;
+        }
+
+        return null;
+    }
+
     /// Computes the number of bytes available for the row headers and
     /// cells in the page: the page size minus the metadata block.
     fn availableBytesForGrid(self: Capacity) usize {
-        comptime {
-            assert(cells_align % Page.MetaLayout.alignment == 0);
-            assert(@sizeOf(Cell) % Page.MetaLayout.alignment == 0);
-        }
+        const total_size = Page.layout(self).total_size;
+        const meta_size = Page.MetaLayout.init(self).total_size;
 
-        const l = Page.layout(self);
-        return l.total_size - Page.MetaLayout.init(self).total_size;
+        // Find the latest aligned offset where the metadata fits.
+        // The grid can use all bytes before this offset.
+        return std.mem.alignBackward(
+            usize,
+            total_size - meta_size,
+            Page.MetaLayout.alignment,
+        );
     }
 };
 
@@ -2071,7 +2409,33 @@ pub const Row = packed struct(u64) {
     /// screen.
     dirty: bool = false,
 
-    _padding: u23 = 0,
+    /// True if every cell in the row is the zero cell (no text, style,
+    /// or background color) and the row has no managed memory.
+    ///
+    /// This may be false for an empty row, but must never be true for
+    /// a row with content. `Page.verifyIntegrity` checks this. It is set
+    /// only by code that zeroes the whole row (`Page.resetRow`, or
+    /// `Page.clearCells` with a zero blank cell) or by copying a row
+    /// that has it set.
+    ///
+    /// Any code that writes cells must clear it, usually with
+    /// `markWritten`. Otherwise `Screen.clearRows` will skip the row
+    /// and leave the old content on screen.
+    ///
+    /// ```zig
+    /// cells[x] = new_cell;
+    /// row.markWritten(); // dirty = true, blank = false
+    /// ```
+    ///
+    /// `Screen.clearRows` skips rows with this set and does not mark them
+    /// dirty. Their cells don't change, and the metadata it resets (wrap
+    /// and semantic prompt state) doesn't change how the row looks.
+    /// `Screen.clearCells` (and so EL and ECH) also leaves their cells
+    /// alone, and the emptiness scans in `PageList.scrollClear` and
+    /// `PageList.trimTrailingBlankRows` don't read them.
+    blank: bool = false,
+
+    _padding: u22 = 0,
 
     /// The semantic prompt state of the row. See `semantic_prompt`.
     pub const SemanticPrompt = enum(u2) {
@@ -2087,6 +2451,29 @@ pub const Row = packed struct(u64) {
         /// is found, the last (most historical) prompt continuation line is
         /// considered the prompt.
         prompt_continuation = 2,
+
+        /// Returns the mark for a row that holds cells from rows marked
+        /// `self` and `other`, such as after a partial row move inside
+        /// left and right margins. The order doesn't matter.
+        ///
+        /// ```zig
+        /// dst_row.semantic_prompt = dst_row.semantic_prompt.combine(
+        ///     src_row.semantic_prompt,
+        /// );
+        /// ```
+        ///
+        /// `.prompt` wins over `.prompt_continuation`, which wins over
+        /// `.none`. A wrong start only adds a stop when jumping between
+        /// prompts, but a wrong continuation would skip a prompt.
+        pub fn combine(
+            self: SemanticPrompt,
+            other: SemanticPrompt,
+        ) SemanticPrompt {
+            if (self == .prompt or other == .prompt) return .prompt;
+            if (self == .prompt_continuation or
+                other == .prompt_continuation) return .prompt_continuation;
+            return .none;
+        }
     };
 
     /// The backing integer of this packed struct. Prefer this over
@@ -2102,6 +2489,28 @@ pub const Row = packed struct(u64) {
         return @bitCast(self);
     }
 
+    /// Mark the row dirty and not blank. Call this after writing cells.
+    ///
+    /// This is equivalent to `dirty = true` and `blank = false`, but does
+    /// a single load and store of the row instead of two. The difference
+    /// is measurable when printing text.
+    pub inline fn markWritten(self: *Row) void {
+        const set: Backing = comptime fieldMask(Row, &.{"dirty"});
+        const clear: Backing = comptime fieldMask(Row, &.{"blank"});
+        const v: Backing = @bitCast(self.*);
+        self.* = @bitCast((v | set) & ~clear);
+    }
+
+    /// Mark a cleared row dirty and blank in one write. This only records
+    /// the clear: the caller guarantees the row's cells and metadata are
+    /// already in the zero state, such as a row just exposed by
+    /// `PageList.grow`. Other header fields are left as they are.
+    pub inline fn markCleared(self: *Row) void {
+        const set: Backing = comptime fieldMask(Row, &.{ "dirty", "blank" });
+        const v: Backing = @bitCast(self.*);
+        self.* = @bitCast(v | set);
+    }
+
     /// Returns true if this row has any managed memory outside of the
     /// row structure (graphemes, styles, etc.)
     pub inline fn managedMemory(self: Row) bool {
@@ -2112,6 +2521,10 @@ pub const Row = packed struct(u64) {
     /// Reset all row metadata to the default state, preserving only
     /// the cells offset, and mark the row dirty. This is a single
     /// 8-byte store.
+    ///
+    /// This also clears `blank`, which is always safe. Keeping it would
+    /// need a load of the old header, which is measurable on the scroll
+    /// region path that calls this for every scrolled line.
     ///
     /// This must be applied to any row whose storage is recycled as a
     /// blank row or retired into unused page capacity, in addition to
@@ -2350,11 +2763,9 @@ pub const Cell = packed struct(u64) {
     /// Returns true if the cell has no text or styling.
     pub fn isEmpty(self: Cell) bool {
         return switch (self.content_tag) {
-            // Textual cells are empty if they have no text and are narrow.
-            // The "narrow" requirement is because wide spacers are meaningful.
             .codepoint,
             .codepoint_grapheme,
-            => !self.hasText() and self.wide == .narrow,
+            => self.isBlank(),
 
             .bg_color_palette,
             .bg_color_rgb,
@@ -2362,17 +2773,83 @@ pub const Cell = packed struct(u64) {
         };
     }
 
+    /// Like isEmpty, but a cell with only a background color is blank.
+    /// Wide spacers are meaningful, so they are never blank.
+    pub fn isBlank(self: Cell) bool {
+        return !self.hasText() and self.wide == .narrow;
+    }
+
     pub inline fn hasGrapheme(self: Cell) bool {
         return self.content_tag == .codepoint_grapheme;
     }
 
+    /// The bit of `content_tag` that is set for the two background color
+    /// tags and clear for the two codepoint tags.
+    const bg_tag_bit: Backing = bg: {
+        assert(@backingInt(ContentTag.codepoint) & 2 == 0);
+        assert(@backingInt(ContentTag.codepoint_grapheme) & 2 == 0);
+        assert(@backingInt(ContentTag.bg_color_palette) & 2 != 0);
+        assert(@backingInt(ContentTag.bg_color_rgb) & 2 != 0);
+        break :bg @as(Backing, 2) << @bitOffsetOf(Cell, "content_tag");
+    };
+
+    /// The codepoint bits of `content`. For the background color tags
+    /// these bits hold color data instead.
+    const codepoint_bits: Backing = fieldMask(Cell, &.{"content.codepoint.data"});
+
+    /// A cell is not empty (see `isEmpty`) exactly when one of these
+    /// bits is set: a background color tag, a codepoint, or any wide
+    /// state other than narrow.
+    const non_empty_bits: Backing = bg_tag_bit | codepoint_bits |
+        fieldMask(Cell, &.{"wide"});
+
+    /// Cells checked at once by the group loops below.
+    const any_group_len = 8;
+    const AnyGroup = @Vector(any_group_len, Backing);
+
     /// Returns true if the set of cells has text in it.
-    pub inline fn hasTextAny(cells: []const Cell) bool {
-        for (cells) |cell| {
+    ///
+    /// This is the same as calling `hasText` on each cell, but checks
+    /// a group of cells at a time. The OR of a group's raw bits answers
+    /// most groups without looking at single cells: with no codepoint
+    /// bits set, no cell has text; with codepoint bits set and no
+    /// background color tag in the group, some codepoint cell has a
+    /// non-zero codepoint, which is text. Only a group mixing background
+    /// color cells with codepoint bits is checked cell by cell.
+    pub fn hasTextAny(cells: []const Cell) bool {
+        var i: usize = 0;
+        while (i + any_group_len <= cells.len) : (i += any_group_len) {
+            const group: AnyGroup = @bitCast(cells[i..][0..any_group_len].*);
+            const bits = @reduce(.Or, group);
+            if (bits & codepoint_bits == 0) continue;
+            if (bits & bg_tag_bit == 0) return true;
+            for (cells[i..][0..any_group_len]) |cell| {
+                if (cell.hasText()) return true;
+            }
+        }
+
+        for (cells[i..]) |cell| {
             if (cell.hasText()) return true;
         }
 
         return false;
+    }
+
+    /// Returns true if every cell in the set is empty (see `isEmpty`).
+    ///
+    /// This is the same as calling `isEmpty` on each cell, but is exact
+    /// on the OR of the cells' raw bits (see `non_empty_bits`), so it
+    /// needs no per-cell branch and checks a group of cells at a time.
+    pub fn isEmptyAll(cells: []const Cell) bool {
+        var i: usize = 0;
+        while (i + any_group_len <= cells.len) : (i += any_group_len) {
+            const group: AnyGroup = @bitCast(cells[i..][0..any_group_len].*);
+            if (@reduce(.Or, group) & non_empty_bits != 0) return false;
+        }
+
+        var bits: Backing = 0;
+        for (cells[i..]) |cell| bits |= @as(Backing, @bitCast(cell));
+        return bits & non_empty_bits == 0;
     }
 };
 
@@ -2416,7 +2893,7 @@ fn fieldMask(
         }
 
         // The type that fits all the bits we need to set.
-        const Ones = std.meta.Int(.unsigned, @bitSizeOf(Field));
+        const Ones = @Int(.unsigned, @bitSizeOf(Field));
 
         // Mask out the ones
         mask |= @as(Int, std.math.maxInt(Ones)) << offset;
@@ -2486,7 +2963,7 @@ pub fn Mask(
         }
 
         /// Returns the raw backing bits of a single value.
-        pub inline fn bits(v: T) Backing {
+        inline fn bits(v: T) Backing {
             return @bitCast(v);
         }
 
@@ -2526,15 +3003,18 @@ pub fn Mask(
         /// freely. Use this to detect runs of values that share the
         /// masked field contents while other fields differ, e.g. a run
         /// of cells with the same style ID but different codepoints.
-        /// If the result you derive from a run depends on fields
-        /// outside the mask, use `eqlExact` instead.
         pub inline fn eql(
             values: []const T,
             i: usize,
             expected: Backing,
         ) bool {
-            const masked = load(values, i) & @as(Group, @splat(mask));
-            return @reduce(.And, masked == @as(Group, @splat(expected)));
+            assert(expected & ~mask == 0);
+
+            // OR the differences together and check the masked bits once.
+            // This takes fewer vector operations on aarch64 and baseline
+            // x86-64 than masking and comparing every lane.
+            const diff = load(values, i) ^ @as(Group, @splat(expected));
+            return @reduce(.Or, diff) & mask == 0;
         }
 
         /// Scalar variant of `eql` for a single value.
@@ -2581,35 +3061,46 @@ pub fn Mask(
                 return group_len;
             }
 
-            const ok_bits: std.meta.Int(
+            const ok_bits: @Int(
                 .unsigned,
                 group_len,
             ) = @bitCast(ok);
             return @ctz(~ok_bits);
         }
 
-        /// Returns true if every value in the group of group_len
-        /// values starting at index i is bit-identical to the expected
-        /// value. Note: this compares entire values; it is NOT
-        /// affected by the field mask.
+        /// Returns the index of the first value at or after i whose masked
+        /// fields differ from the expected pattern (see `pattern`), or
+        /// values.len if all remaining values match. Unlike `eqlPrefix`,
+        /// this returns an index rather than a count, so a scan can
+        /// continue from it.
         ///
-        /// This exists alongside `eql` for run detection where the
-        /// derived result depends on fields outside the mask, so a
-        /// masked compare would incorrectly extend the run. For
-        /// example, the background color of a bg-color cell lives in
-        /// the content field: two such cells only share a background
-        /// if their content bits are identical, not merely their
-        /// content tag. Values in such runs are typically produced by
-        /// bulk fills (e.g. erase with a pending background) and are
-        /// bit-identical in practice, so exact equality is both
-        /// correct and cheap.
-        pub inline fn eqlExact(
+        /// Runs are often only a value or two long (e.g. syntax
+        /// highlighting changes style every few cells), so this checks
+        /// the next value on its own before checking whole groups.
+        pub inline fn eqlEnd(
             values: []const T,
             i: usize,
             expected: Backing,
-        ) bool {
-            const group = load(values, i);
-            return @reduce(.And, group == @as(Group, @splat(expected)));
+        ) usize {
+            var end = i;
+            if (end < values.len and eqlScalar(values[end], expected)) {
+                // The first group starts at the value we just checked
+                // instead of the one after it. This checks that value
+                // twice, but a run that is a whole number of groups
+                // long then ends on a group boundary. Starting after it
+                // would leave such a run with a tail of group_len - 1
+                // values that are each checked on their own.
+                while (values.len - end >= group_len) : (end += group_len) {
+                    if (!eql(values, end, expected)) break;
+                }
+
+                // If the first group didn't match we still know that
+                // the first value did.
+                end = @max(end, i + 1);
+                while (end < values.len and
+                    eqlScalar(values[end], expected)) end += 1;
+            }
+            return end;
         }
     };
 }
@@ -2658,15 +3149,56 @@ test "Mask" {
         try testing.expectEqual(4, M.eqlPrefix(&cells, 0, expected));
     }
 
-    // eqlExact: bit-identical values only
+    // eqlEnd: end of the run of matching values, across groups
     {
-        const expected = M.bits(styled);
-        var cells: [4]Cell = .{ styled, styled, styled, styled };
-        try testing.expect(M.eqlExact(&cells, 0, expected));
+        const expected = M.pattern(styled);
+        var cells: [11]Cell = @splat(styled2);
+        try testing.expectEqual(11, M.eqlEnd(&cells, 0, expected));
+        try testing.expectEqual(11, M.eqlEnd(&cells, 3, expected));
+        try testing.expectEqual(11, M.eqlEnd(&cells, 11, expected));
 
-        // Same masked fields but different codepoint is not exact.
-        cells[3] = styled2;
-        try testing.expect(!M.eqlExact(&cells, 0, expected));
+        // Ends within the second group, and in the scalar tail.
+        cells[6] = other;
+        try testing.expectEqual(6, M.eqlEnd(&cells, 0, expected));
+        try testing.expectEqual(6, M.eqlEnd(&cells, 6, expected));
+        cells[9] = plain;
+        try testing.expectEqual(9, M.eqlEnd(&cells, 7, expected));
+
+        // Ends at the last value of a group that ends with the values.
+        cells[6] = styled2;
+        cells[9] = styled2;
+        cells[10] = other;
+        try testing.expectEqual(10, M.eqlEnd(&cells, 3, expected));
+    }
+
+    // eqlEnd: every length, start index, and position of the first
+    // non-matching value, for a style run and for a plain (zero) run.
+    {
+        const Case = struct { a: Cell, b: Cell, stop: Cell, expected: M.Backing };
+        const cases = [_]Case{
+            .{ .a = styled, .b = styled2, .stop = other, .expected = M.pattern(styled) },
+            .{ .a = styled, .b = styled2, .stop = plain, .expected = M.pattern(styled) },
+            .{ .a = plain, .b = .init('Z'), .stop = styled, .expected = 0 },
+        };
+        var buf: [3 * M.group_len + 3]Cell = undefined;
+        for (cases) |case| for (0..buf.len + 1) |len| {
+            // stop == len means every value matches.
+            for (0..len + 1) |stop| for (0..len + 1) |i| {
+                for (buf[0..len], 0..) |*c, j| c.* = if (j == stop)
+                    case.stop
+                else if (j % 2 == 0)
+                    case.a
+                else
+                    case.b;
+
+                // Values before i are never looked at.
+                const want = if (stop >= i) stop else len;
+                try testing.expectEqual(
+                    want,
+                    M.eqlEnd(buf[0..len], i, case.expected),
+                );
+            };
+        };
     }
 
     // strip: compare values while ignoring the masked fields
@@ -2765,8 +3297,8 @@ test "Page.layout can take a maxed capacity" {
     // overflow. This simplifies some of our handling downstream of the
     // call (relevant to: https://github.com/ghostty-org/ghostty/issues/10258)
     var cap: Capacity = undefined;
-    inline for (@typeInfo(Capacity).@"struct".fields) |field| {
-        @field(cap, field.name) = std.math.maxInt(field.type);
+    inline for (@typeInfo(Capacity).@"struct".field_names, @typeInfo(Capacity).@"struct".field_types) |field, field_type| {
+        @field(cap, field) = std.math.maxInt(field_type);
     }
 
     // Note that a max capacity will exceed our max_page_size so we
@@ -2782,6 +3314,46 @@ test "Cell is zero by default" {
     // The zero value should be output type for semantic content.
     // This is very important for our assumptions elsewhere.
     try std.testing.expectEqual(Cell.SemanticContent.output, cell.semantic_content);
+}
+
+test "Cell hasTextAny and isEmptyAll match the per-cell checks" {
+    // Each case the bulk checks must tell apart. Every pair is tried at
+    // every two positions of every row length up to past two groups, so
+    // pairs share a group, sit in different groups, or sit in the tail.
+    const cases = [_]Cell{
+        .{},
+        .{ .style_id = 7 }, // styled but empty
+        .init('A'),
+        .{ .content_tag = .codepoint, .content = .{ .codepoint = .{ .data = 'A' } }, .wide = .wide },
+        .{ .content_tag = .codepoint_grapheme, .content = .{ .codepoint = .{ .data = 'e' } } },
+        .{ .content_tag = .codepoint_grapheme }, // grapheme tag, no codepoint
+        .{ .wide = .spacer_tail }, // not empty, no text
+        .{ .wide = .spacer_head }, // not empty, no text
+        .{ .content_tag = .bg_color_palette }, // color bits all zero
+        .{ .content_tag = .bg_color_rgb, .content = .{ .color_rgb = .{ .r = 0xff, .g = 0xff, .b = 0xff } } },
+        .{ .protected = true, .hyperlink = true }, // flags only
+    };
+
+    try testing.expect(!Cell.hasTextAny(&.{}));
+    try testing.expect(Cell.isEmptyAll(&.{}));
+
+    var row: [19]Cell = undefined;
+    for (1..row.len + 1) |len| {
+        for (0..len) |i| for (0..len) |j| for (cases) |a| for (cases) |b| {
+            @memset(row[0..len], .{});
+            row[i] = a;
+            row[j] = b;
+
+            var text = false;
+            var empty = true;
+            for (row[0..len]) |cell| {
+                text = text or cell.hasText();
+                empty = empty and cell.isEmpty();
+            }
+            try testing.expectEqual(text, Cell.hasTextAny(row[0..len]));
+            try testing.expectEqual(empty, Cell.isEmptyAll(row[0..len]));
+        };
+    }
 }
 
 test "Page capacity adjust cols down" {
@@ -2883,6 +3455,108 @@ test "Capacity maxCols with 1 row exactly" {
     const max = cap.maxCols().?;
     const adjusted = try cap.adjust(.{ .cols = max });
     try testing.expectEqual(@as(size.CellCountInt, 1), adjusted.rows);
+}
+
+test "Capacity adjust clamps rows to CellCountInt" {
+    // A max-width page narrowed to one column frees enough memory for far
+    // more rows than a page can hold. The row count must be capped, and
+    // the page must still fit in the original memory size.
+    const cap: Capacity = .{
+        .cols = std.math.maxInt(size.CellCountInt),
+        .rows = 4,
+        .styles = 0,
+        .grapheme_bytes = 0,
+        .hyperlink_bytes = 0,
+        .string_bytes = 0,
+    };
+    const adjusted = try cap.adjust(.{ .cols = 1 });
+    try testing.expectEqual(std.math.maxInt(size.CellCountInt), adjusted.rows);
+    try testing.expect(Page.layout(adjusted).total_size <= Page.layout(cap).total_size);
+}
+
+test "Capacity fitRows" {
+    const cap = std_capacity;
+    const total_size = Page.layout(cap).total_size;
+
+    // The same size fits at least the same rows, and one row more
+    // would not fit.
+    const same = cap.fitRows(total_size).?;
+    try testing.expect(same.rows >= cap.rows);
+    try testing.expect(Page.layout(same).total_size <= total_size);
+    var more = same;
+    more.rows += 1;
+    try testing.expect(Page.layout(more).total_size > total_size);
+
+    // Half the size fits fewer rows and keeps every other field.
+    const half = cap.fitRows(total_size / 2).?;
+    try testing.expect(half.rows < cap.rows);
+    try testing.expect(Page.layout(half).total_size <= total_size / 2);
+    try testing.expectEqual(cap.cols, half.cols);
+    try testing.expectEqual(cap.styles, half.styles);
+
+    // No room for even one row.
+    try testing.expectEqual(null, cap.fitRows(0));
+    try testing.expectEqual(null, cap.fitRows(Page.MetaLayout.init(cap).total_size));
+}
+
+test "Page usage" {
+    var page = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer page.deinit();
+
+    // An empty page uses nothing, out of everything it has room for.
+    const empty = page.usage();
+    try testing.expectEqual(0, empty.styles.used);
+    try testing.expectEqual(page.styles.layout.cap, empty.styles.capacity);
+    try testing.expectEqual(0, empty.grapheme_bytes.used);
+    try testing.expectEqual(page.grapheme_alloc.capacityBytes(), empty.grapheme_bytes.capacity);
+    try testing.expectEqual(0, empty.string_bytes.used);
+    try testing.expectEqual(0, empty.hyperlink_set.used);
+    try testing.expectEqual(0, empty.hyperlink_map.used);
+
+    // One style.
+    _ = try page.styles.add(page.memory, .{ .flags = .{ .bold = true } });
+    try testing.expectEqual(1, page.usage().styles.used);
+
+    // One hyperlink on one cell. The link's URI is string data.
+    const id = try page.insertHyperlink(.{
+        .id = .{ .implicit = 0 },
+        .uri = "https://example.com",
+    });
+    {
+        const rac = page.getRowAndCell(0, 0);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'X' } },
+        };
+        page.hyperlink_set.use(page.memory, id);
+        try page.setHyperlink(rac.row, rac.cell, id);
+    }
+    const linked = page.usage();
+    try testing.expect(linked.string_bytes.used > 0);
+    try testing.expectEqual(1, linked.hyperlink_set.used);
+    try testing.expectEqual(page.hyperlink_set.layout.cap, linked.hyperlink_set.capacity);
+    try testing.expectEqual(1, linked.hyperlink_map.used);
+    try testing.expectEqual(page.hyperlinkCapacity(), linked.hyperlink_map.capacity);
+
+    // The same link on half the map's capacity fills the map and not
+    // the set: the two tables are measured independently.
+    const half_map = page.hyperlinkCapacity() / 2;
+    for (1..half_map) |i| {
+        const rac = page.getRowAndCell(i % page.size.cols, i / page.size.cols);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'X' } },
+        };
+        page.hyperlink_set.use(page.memory, id);
+        try page.setHyperlink(rac.row, rac.cell, id);
+    }
+    const spread = page.usage();
+    try testing.expectEqual(half_map, spread.hyperlink_map.used);
+    try testing.expectEqual(1, spread.hyperlink_set.used);
 }
 
 test "Page init" {
@@ -3053,7 +3727,7 @@ test "Page clearCells full row clears kitty placeholder flag" {
     rac.cell.* = .init(kitty.graphics.unicode.placeholder);
     rac.row.kitty_virtual_placeholder = true;
 
-    page.clearCells(rac.row, 0, page.size.cols);
+    page.clearCells(rac.row, 0, page.size.cols, .{});
     try testing.expect(!rac.row.kitty_virtual_placeholder);
 }
 
@@ -3354,6 +4028,72 @@ test "Page cloneFrom hyperlinks exact capacity" {
     try testing.expectEqual(page2.hyperlinkCount(), page.hyperlinkCount());
 }
 
+test "Page insertHyperlink reclaims dead IDs once IDs run out" {
+    var page = try Page.init(.{
+        .cols = 20,
+        .rows = 1,
+        .hyperlink_bytes = 16 * @sizeOf(hyperlink.Set.Item),
+        .string_bytes = 1024,
+    });
+    defer page.deinit();
+
+    // Hand out every ID, one link per cell. Every link has an explicit
+    // ID, so it owns two strings. All URIs and IDs are the same length,
+    // so each link uses the same amount of string memory.
+    const n = page.hyperlink_set.layout.cap - 1;
+    var ids: [32]hyperlink.Id = undefined;
+    var uri_buf: [32]u8 = undefined;
+    var id_buf: [32]u8 = undefined;
+    for (0..n) |x| {
+        const uri = try std.fmt.bufPrint(&uri_buf, "https://example.com/{d:0>2}", .{x});
+        const link_id = try std.fmt.bufPrint(&id_buf, "a{d:0>2}", .{x});
+        ids[x] = try page.insertHyperlink(.{ .id = .{ .explicit = link_id }, .uri = uri });
+        const rac = page.getRowAndCell(x, 0);
+        try page.setHyperlink(rac.row, rac.cell, ids[x]);
+    }
+    try testing.expectEqual(n + 1, page.hyperlink_set.next_id);
+    const link_bytes = page.string_alloc.usedBytes(page.memory) / n;
+
+    // Clear the even cells. Their items are dead but still in the table.
+    // The last cell keeps its link so `add` can't just free IDs from the end.
+    for (0..n) |x| if (x % 2 == 0) {
+        page.clearHyperlink(page.getRowAndCell(x, 0).cell);
+    };
+    const strings_used = page.string_alloc.usedBytes(page.memory);
+
+    // New links reuse dead IDs, and removing a dead item frees both of its
+    // strings, so string memory never grows. Stop before 90% of IDs are
+    // live.
+    var x: usize = 0;
+    while (x < 8) : (x += 2) {
+        const uri = try std.fmt.bufPrint(&uri_buf, "https://example.org/{d:0>2}", .{x});
+        const link_id = try std.fmt.bufPrint(&id_buf, "b{d:0>2}", .{x});
+        const id = try page.insertHyperlink(.{ .id = .{ .explicit = link_id }, .uri = uri });
+        const rac = page.getRowAndCell(x, 0);
+        try page.setHyperlink(rac.row, rac.cell, id);
+        try testing.expectEqualStrings(
+            uri,
+            page.hyperlink_set.get(page.memory, id).uri.slice(page.memory),
+        );
+        try testing.expect(page.string_alloc.usedBytes(page.memory) <= strings_used);
+    }
+
+    // Live links' strings were not freed.
+    try testing.expect(page.string_alloc.usedBytes(page.memory) >=
+        page.hyperlink_set.count() * link_bytes);
+
+    // Cells that kept their links still have the same ID and URI.
+    for (0..n) |cx| if (cx % 2 == 1) {
+        const cell = page.getRowAndCell(cx, 0).cell;
+        try testing.expectEqual(ids[cx], page.lookupHyperlink(cell).?);
+        const uri = try std.fmt.bufPrint(&uri_buf, "https://example.com/{d:0>2}", .{cx});
+        try testing.expectEqualStrings(
+            uri,
+            page.hyperlink_set.get(page.memory, ids[cx]).uri.slice(page.memory),
+        );
+    };
+}
+
 test "Page cloneFrom graphemes" {
     var page = try Page.init(.{
         .cols = 10,
@@ -3504,6 +4244,212 @@ test "Page cloneRowFrom partial" {
             const rac = page2.getRowAndCell(x, y);
             try testing.expectEqual(expected, rac.cell.content.codepoint.data);
         }
+    }
+}
+
+test "Page cloneRowFrom frees the link strings when the hyperlink set is full" {
+    var page = try Page.init(.{
+        .cols = 20,
+        .rows = 1,
+        .hyperlink_bytes = 64 * @sizeOf(hyperlink.Set.Item),
+        .string_bytes = 1024,
+    });
+    defer page.deinit();
+
+    // One link per cell. Every URI is the same length, so each link
+    // uses the same amount of string memory.
+    var uri_buf: [32]u8 = undefined;
+    for (0..page.size.cols) |x| {
+        const uri = try std.fmt.bufPrint(&uri_buf, "https://example.com/{d:0>2}", .{x});
+        const id = try page.insertHyperlink(.{ .id = .{ .implicit = @intCast(x) }, .uri = uri });
+        const rac = page.getRowAndCell(x, 0);
+        rac.cell.* = .init('x');
+        try page.setHyperlink(rac.row, rac.cell, id);
+    }
+    const link_bytes = page.string_alloc.usedBytes(page.memory) / page.size.cols;
+
+    // The destination has room for every string but not for every link.
+    var page2 = try Page.init(.{
+        .cols = 20,
+        .rows = 1,
+        .hyperlink_bytes = 16 * @sizeOf(hyperlink.Set.Item),
+        .string_bytes = 1024,
+    });
+    defer page2.deinit();
+    try testing.expect(page2.hyperlink_set.layout.cap <= page.size.cols);
+    try testing.expectError(error.HyperlinkSetOutOfMemory, page2.cloneRowFrom(
+        &page,
+        page2.getRow(0),
+        page.getRow(0),
+    ));
+
+    // The only strings left are those of the links that fit.
+    try testing.expectEqual(
+        page2.hyperlink_set.count() * link_bytes,
+        page2.string_alloc.usedBytes(page2.memory),
+    );
+}
+
+test "Page clonePartialRowFromLossy drops only what doesn't fit" {
+    // Enough room for the source row below.
+    const roomy: Capacity = .{
+        .cols = 20,
+        .rows = 1,
+        .styles = 64,
+        .hyperlink_bytes = 64 * @sizeOf(hyperlink.Set.Item),
+        .hyperlink_cells = 64,
+        .string_bytes = 8192,
+        .grapheme_bytes = 64 * grapheme_chunk,
+    };
+    var page = try Page.init(roomy);
+    defer page.deinit();
+
+    // Every cell has its own style, hyperlink, and grapheme.
+    var uri_buf: [256]u8 = undefined;
+    for (0..page.size.cols) |x| {
+        const rac = page.getRowAndCell(x, 0);
+        rac.cell.* = .init(@intCast('A' + x));
+        rac.cell.style_id = try page.styles.add(page.memory, .{
+            .fg_color = .palette(@intCast(x)),
+        });
+        rac.row.styled = true;
+        const uri = try std.fmt.bufPrint(&uri_buf, "https://example.com/{d:0>200}", .{x});
+        const id = try page.insertHyperlink(.{ .id = .{ .implicit = @intCast(x) }, .uri = uri });
+        try page.setHyperlink(rac.row, rac.cell, id);
+        try page.appendGrapheme(rac.row, rac.cell, 0x0301);
+    }
+    try page.verifyIntegrity(testing.allocator);
+
+    // Each destination is `roomy` with one capacity made too small.
+    const Kind = enum { style, hyperlink, grapheme };
+    const Case = struct {
+        cap: Capacity,
+
+        // The error an exact copy fails with.
+        err: Page.CloneFromError,
+
+        // The kind of item that the small capacity runs out of.
+        short: Kind,
+    };
+    for ([_]Case{
+        .{
+            .cap = cap: {
+                var cap = roomy;
+                cap.styles = 8;
+                break :cap cap;
+            },
+            .err = error.StyleSetOutOfMemory,
+            .short = .style,
+        },
+        .{
+            .cap = cap: {
+                var cap = roomy;
+                cap.hyperlink_bytes = 16 * @sizeOf(hyperlink.Set.Item);
+                break :cap cap;
+            },
+            .err = error.HyperlinkSetOutOfMemory,
+            .short = .hyperlink,
+        },
+        .{
+            .cap = cap: {
+                var cap = roomy;
+                cap.hyperlink_cells = 8;
+                break :cap cap;
+            },
+            .err = error.HyperlinkMapOutOfMemory,
+            .short = .hyperlink,
+        },
+        .{
+            .cap = cap: {
+                var cap = roomy;
+                cap.string_bytes = 1024;
+                break :cap cap;
+            },
+            .err = error.StringAllocOutOfMemory,
+            .short = .hyperlink,
+        },
+        .{
+            .cap = cap: {
+                var cap = roomy;
+                cap.grapheme_bytes = 8 * grapheme_chunk;
+                break :cap cap;
+            },
+            .err = error.GraphemeMapOutOfMemory,
+            .short = .grapheme,
+        },
+    }) |case| {
+        // An exact copy fails. It gets its own page because a failed
+        // copy uses up some of the room.
+        {
+            var strict = try Page.init(case.cap);
+            defer strict.deinit();
+            try testing.expectError(case.err, strict.cloneRowFrom(
+                &page,
+                strict.getRow(0),
+                page.getRow(0),
+            ));
+        }
+
+        var page2 = try Page.init(case.cap);
+        defer page2.deinit();
+        page2.clonePartialRowFromLossy(
+            &page,
+            page2.getRow(0),
+            page.getRow(0),
+            0,
+            page.size.cols,
+        );
+        try page2.verifyIntegrity(testing.allocator);
+
+        // Every cell keeps its text. Count the styles, links, and
+        // graphemes that were kept, and check they match the source.
+        var kept: std.EnumArray(Kind, usize) = .initFill(0);
+        for (0..page.size.cols) |x| {
+            const src = page.getRowAndCell(x, 0).cell;
+            const dst = page2.getRowAndCell(x, 0).cell;
+            try testing.expectEqual(src.content.codepoint.data, dst.content.codepoint.data);
+
+            if (dst.style_id != stylepkg.default_id) {
+                kept.getPtr(.style).* += 1;
+                try testing.expect(page.styles.get(page.memory, src.style_id).eql(
+                    page2.styles.get(page2.memory, dst.style_id).*,
+                ));
+            }
+            if (dst.hyperlink) {
+                kept.getPtr(.hyperlink).* += 1;
+                const src_link = page.hyperlink_set.get(page.memory, page.lookupHyperlink(src).?);
+                const dst_link = page2.hyperlink_set.get(page2.memory, page2.lookupHyperlink(dst).?);
+                try testing.expectEqualStrings(
+                    src_link.uri.slice(page.memory),
+                    dst_link.uri.slice(page2.memory),
+                );
+            }
+            if (dst.hasGrapheme()) {
+                kept.getPtr(.grapheme).* += 1;
+                try testing.expectEqualSlices(
+                    u21,
+                    page.lookupGrapheme(src).?,
+                    page2.lookupGrapheme(dst).?,
+                );
+            }
+        }
+
+        // Only the kind that ran out lost anything, and it kept
+        // what fit.
+        for (std.enums.values(Kind)) |kind| {
+            const n = kept.get(kind);
+            if (kind == case.short) {
+                try testing.expect(n > 0 and n < page.size.cols);
+            } else {
+                try testing.expectEqual(@as(usize, page.size.cols), n);
+            }
+        }
+
+        // The only strings left are those of the links that were kept.
+        try testing.expectEqual(
+            kept.get(.hyperlink) * (page.string_alloc.usedBytes(page.memory) / page.size.cols),
+            page2.string_alloc.usedBytes(page2.memory),
+        );
     }
 }
 
@@ -3790,6 +4736,81 @@ test "Page moveCells text-only" {
     }
 }
 
+test "Page moveCells styled" {
+    var page = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer page.deinit();
+
+    const id = try page.styles.add(page.memory, .{ .flags = .{
+        .bold = true,
+    } });
+
+    // Write
+    for (0..page.size.cols) |x| {
+        const rac = page.getRowAndCell(x, 0);
+        rac.row.styled = true;
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = @intCast(x + 1) } },
+            .style_id = id,
+        };
+        page.styles.use(page.memory, id);
+    }
+
+    // The original style add would have incremented the
+    // ref count too, so release it to balance that out.
+    page.styles.release(page.memory, id);
+    const original_refs = page.styles.refCount(page.memory, id);
+
+    // Move the middle of the row, like a scroll within left and
+    // right margins does.
+    const src = page.getRow(0);
+    const dst = page.getRow(1);
+    page.moveCells(src, 2, dst, 2, 6);
+
+    // The moved cells keep their style and the references move with them.
+    try testing.expect(dst.styled);
+    try testing.expect(src.styled);
+    try testing.expectEqual(original_refs, page.styles.refCount(page.memory, id));
+    for (0..page.size.cols) |x| {
+        const moved = x >= 2 and x < 8;
+        const src_cell = page.getRowAndCell(x, 0).cell;
+        const dst_cell = page.getRowAndCell(x, 1).cell;
+        const keep = if (moved) dst_cell else src_cell;
+        const empty = if (moved) src_cell else dst_cell;
+        try testing.expectEqual(@as(u21, @intCast(x + 1)), keep.content.codepoint.data);
+        try testing.expectEqual(id, keep.style_id);
+        try testing.expectEqual(@as(u21, 0), empty.content.codepoint.data);
+        try testing.expectEqual(stylepkg.default_id, empty.style_id);
+    }
+    try page.verifyIntegrity(testing.allocator);
+}
+
+test "Page moveCells kitty placeholder" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+
+    var page = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer page.deinit();
+
+    const rac = page.getRowAndCell(3, 0);
+    rac.cell.* = .init(kitty.graphics.unicode.placeholder);
+    rac.row.kitty_virtual_placeholder = true;
+
+    const src = page.getRow(0);
+    const dst = page.getRow(1);
+    page.moveCells(src, 0, dst, 0, page.size.cols);
+
+    try testing.expect(dst.kitty_virtual_placeholder);
+    try testing.expect(!src.kitty_virtual_placeholder);
+}
+
 test "Page moveCells graphemes" {
     var page = try Page.init(.{
         .cols = 10,
@@ -4008,6 +5029,233 @@ test "Page verifyIntegrity zero cols" {
     );
 }
 
+test "Page verifyIntegrity blank row with content" {
+    // Too slow, and not really necessary because the integrity tests are
+    // only run in debug builds and unit tests verify they work well enough.
+    if (std.valgrind.runningOnValgrind() > 0) return error.SkipZigTest;
+
+    var page = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer page.deinit();
+
+    // An empty row may be marked blank.
+    page.getRow(0).blank = true;
+    try page.verifyIntegrity(testing.allocator);
+
+    // A row with content may not.
+    const rac = page.getRowAndCell(3, 0);
+    rac.cell.* = .{
+        .content_tag = .codepoint,
+        .content = .{ .codepoint = .{ .data = 'A' } },
+    };
+    try testing.expectError(
+        Page.IntegrityError.BlankRowHasContent,
+        page.verifyIntegrity(testing.allocator),
+    );
+}
+
+test "Page resetRow marks the row blank" {
+    var page = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer page.deinit();
+
+    const rac = page.getRowAndCell(3, 0);
+    rac.cell.* = .{
+        .content_tag = .codepoint,
+        .content = .{ .codepoint = .{ .data = 'A' } },
+    };
+    rac.row.wrap = true;
+
+    page.resetRow(rac.row);
+    try testing.expect(rac.row.blank);
+    try testing.expect(rac.row.dirty);
+    try testing.expect(!rac.row.wrap);
+
+    // Row.reset is a single store and clears the flag, which is safe.
+    rac.row.reset();
+    try testing.expect(!rac.row.blank);
+}
+
+test "Page moveCells clears blank on the destination row" {
+    var page = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer page.deinit();
+
+    const src = page.getRowAndCell(0, 0);
+    src.cell.* = .{
+        .content_tag = .codepoint,
+        .content = .{ .codepoint = .{ .data = 'A' } },
+    };
+    const dst = page.getRow(1);
+    dst.blank = true;
+
+    page.moveCells(src.row, 0, dst, 2, 3);
+    try testing.expect(!dst.blank);
+    try page.verifyIntegrity(testing.allocator);
+}
+
+test "Page cloneRowFrom partial keeps blank only if both parts are blank" {
+    var src = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer src.deinit();
+    var dst = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer dst.deinit();
+
+    // Both blank: the result is blank.
+    src.getRow(0).blank = true;
+    dst.getRow(0).blank = true;
+    try dst.clonePartialRowFrom(&src, dst.getRow(0), src.getRow(0), 2, 8);
+    try testing.expect(dst.getRow(0).blank);
+
+    // The copied part has content: the result is not blank.
+    const rac = src.getRowAndCell(4, 1);
+    rac.cell.* = .{
+        .content_tag = .codepoint,
+        .content = .{ .codepoint = .{ .data = 'A' } },
+    };
+    dst.getRow(1).blank = true;
+    try dst.clonePartialRowFrom(&src, dst.getRow(1), src.getRow(1), 2, 8);
+    try testing.expect(!dst.getRow(1).blank);
+
+    // The kept part may have content: the result is not blank.
+    src.getRow(2).blank = true;
+    try dst.clonePartialRowFrom(&src, dst.getRow(2), src.getRow(2), 2, 8);
+    try testing.expect(!dst.getRow(2).blank);
+}
+
+test "Page cloneRowFrom partial keeps kitty placeholder flag" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+
+    var src = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer src.deinit();
+    var dst = try Page.init(.{
+        .cols = 10,
+        .rows = 10,
+        .styles = 8,
+    });
+    defer dst.deinit();
+
+    // A placeholder in the kept part of the destination: the flag stays.
+    {
+        const rac = dst.getRowAndCell(0, 0);
+        rac.cell.* = .init(kitty.graphics.unicode.placeholder);
+        rac.row.kitty_virtual_placeholder = true;
+    }
+    try dst.clonePartialRowFrom(&src, dst.getRow(0), src.getRow(0), 2, 8);
+    try testing.expect(dst.getRow(0).kitty_virtual_placeholder);
+    try testing.expectEqual(
+        kitty.graphics.unicode.placeholder,
+        dst.getRowAndCell(0, 0).cell.codepoint(),
+    );
+
+    // A placeholder in the copied part of the source: the flag is set.
+    {
+        const rac = src.getRowAndCell(4, 1);
+        rac.cell.* = .init(kitty.graphics.unicode.placeholder);
+        rac.row.kitty_virtual_placeholder = true;
+    }
+    try dst.clonePartialRowFrom(&src, dst.getRow(1), src.getRow(1), 2, 8);
+    try testing.expect(dst.getRow(1).kitty_virtual_placeholder);
+
+    // No placeholders on either side: the flag stays clear.
+    try dst.clonePartialRowFrom(&src, dst.getRow(2), src.getRow(2), 2, 8);
+    try testing.expect(!dst.getRow(2).kitty_virtual_placeholder);
+
+    try dst.verifyIntegrity(testing.allocator);
+}
+
+test "Page cloneRowFrom partial combines semantic prompt" {
+    const SP = Row.SemanticPrompt;
+    const cases = [_]struct { dst: SP, src: SP, expected: SP }{
+        .{ .dst = .none, .src = .none, .expected = .none },
+        .{ .dst = .none, .src = .prompt, .expected = .prompt },
+        .{ .dst = .none, .src = .prompt_continuation, .expected = .prompt_continuation },
+        .{ .dst = .prompt, .src = .none, .expected = .prompt },
+        .{ .dst = .prompt, .src = .prompt, .expected = .prompt },
+        .{ .dst = .prompt, .src = .prompt_continuation, .expected = .prompt },
+        .{ .dst = .prompt_continuation, .src = .none, .expected = .prompt_continuation },
+        .{ .dst = .prompt_continuation, .src = .prompt, .expected = .prompt },
+        .{ .dst = .prompt_continuation, .src = .prompt_continuation, .expected = .prompt_continuation },
+    };
+
+    var src = try Page.init(.{
+        .cols = 10,
+        .rows = cases.len,
+        .styles = 8,
+    });
+    defer src.deinit();
+    var dst = try Page.init(.{
+        .cols = 10,
+        .rows = cases.len,
+        .styles = 8,
+    });
+    defer dst.deinit();
+
+    for (cases, 0..) |c, y| {
+        dst.getRow(y).semantic_prompt = c.dst;
+        src.getRow(y).semantic_prompt = c.src;
+        try dst.clonePartialRowFrom(&src, dst.getRow(y), src.getRow(y), 2, 8);
+        try testing.expectEqual(c.expected, dst.getRow(y).semantic_prompt);
+    }
+}
+
+test "Page moveCells combines semantic prompt" {
+    const SP = Row.SemanticPrompt;
+    const cases = [_]struct { dst: SP, src: SP, expected: SP }{
+        .{ .dst = .none, .src = .none, .expected = .none },
+        .{ .dst = .none, .src = .prompt, .expected = .prompt },
+        .{ .dst = .none, .src = .prompt_continuation, .expected = .prompt_continuation },
+        .{ .dst = .prompt, .src = .none, .expected = .prompt },
+        .{ .dst = .prompt, .src = .prompt, .expected = .prompt },
+        .{ .dst = .prompt, .src = .prompt_continuation, .expected = .prompt },
+        .{ .dst = .prompt_continuation, .src = .none, .expected = .prompt_continuation },
+        .{ .dst = .prompt_continuation, .src = .prompt, .expected = .prompt },
+        .{ .dst = .prompt_continuation, .src = .prompt_continuation, .expected = .prompt_continuation },
+    };
+
+    var page = try Page.init(.{
+        .cols = 10,
+        .rows = cases.len * 2,
+        .styles = 8,
+    });
+    defer page.deinit();
+
+    for (cases, 0..) |c, i| {
+        const src = page.getRow(i * 2);
+        const dst = page.getRow(i * 2 + 1);
+        src.semantic_prompt = c.src;
+        dst.semantic_prompt = c.dst;
+        page.moveCells(src, 2, dst, 2, 6);
+        try testing.expectEqual(c.expected, dst.semantic_prompt);
+
+        // A full row move takes the source's mark.
+        src.semantic_prompt = c.src;
+        dst.semantic_prompt = c.dst;
+        page.moveCells(src, 0, dst, 0, page.size.cols);
+        try testing.expectEqual(c.src, dst.semantic_prompt);
+    }
+}
+
 test "Page exactRowCapacity empty rows" {
     var page = try Page.init(.{
         .cols = 10,
@@ -4169,11 +5417,11 @@ test "Page exactRowCapacity styles max single row" {
     for (cells, 0..) |*cell, i| {
         if (count >= max_count) break;
         const style_id = page.styles.add(page.memory, .{
-            .fg_color = .{ .rgb = .{
+            .fg_color = .rgb(.{
                 .r = @intCast(i & 0xFF),
                 .g = @intCast((i >> 8) & 0xFF),
                 .b = 0,
-            } },
+            }),
         }) catch break;
         cell.style_id = style_id;
         count += 1;
@@ -4490,15 +5738,14 @@ test "Page exactRowCapacity hyperlink map capacity for many cells" {
         try page.setHyperlink(rac.row, rac.cell, id);
     }
 
-    // exactRowCapacity must account for 50 hyperlink cells, not just 1 unique hyperlink
+    // exactRowCapacity must account for 50 hyperlink cells in the map
+    // and only 1 unique hyperlink in the set.
     const cap = page.exactRowCapacity(0, 1);
-
-    // The hyperlink_bytes must be large enough that layout() computes sufficient
-    // hyperlink_map capacity. With hyperlink_cell_multiplier=16, we need at least
-    // ceil(50/16) = 4 hyperlink entries worth of bytes for the map.
-    const min_for_map = std.math.divCeil(usize, cols, hyperlink_cell_multiplier) catch 0;
-    const min_hyperlink_bytes = min_for_map * @sizeOf(hyperlink.Set.Item);
-    try testing.expect(cap.hyperlink_bytes >= min_hyperlink_bytes);
+    try testing.expectEqual(cols, cap.hyperlink_cells);
+    try testing.expectEqual(
+        hyperlink.Set.capacityForCount(1) * @sizeOf(hyperlink.Set.Item),
+        cap.hyperlink_bytes,
+    );
 
     // Create a new page with exact capacity and clone - must not fail
     var cloned = try Page.init(cap);
@@ -4518,18 +5765,67 @@ test "Page exactRowCapacity hyperlink map capacity for many cells" {
 }
 
 test "Page layout avoids double rounding hyperlink map capacity" {
-    const hyperlink_count = 3;
     const layout = Page.layout(.{
         .cols = 1,
         .rows = 1,
-        .hyperlink_bytes = hyperlink_count * @sizeOf(hyperlink.Set.Item),
+        .hyperlink_cells = 48,
     });
 
-    // Three set entries request 48 usable map entries. Scaling that for the
-    // 80% load factor needs 60 raw slots, which rounds once to 64. Rounding
-    // the request before applying the load factor would allocate 128 slots.
+    // 48 usable map entries scaled for the 80% load factor need 60 raw
+    // slots, which rounds once to 64. Rounding the request before
+    // applying the load factor would allocate 128 slots.
     try std.testing.expectEqual(
         @as(u32, 64),
         layout.hyperlink_map_layout.capacity,
     );
+}
+
+test "Page layout sizes hyperlink map and set independently" {
+    // Many linked cells with few unique links: a large map, a small set.
+    {
+        var page = try Page.init(.{
+            .cols = 10,
+            .rows = 10,
+            .hyperlink_bytes = 2 * @sizeOf(hyperlink.Set.Item),
+            .hyperlink_cells = 4000,
+        });
+        defer page.deinit();
+        try testing.expect(page.hyperlinkCapacity() >= 4000);
+        try testing.expect(page.hyperlink_set.layout.cap <= 2);
+        const layout = Page.layout(page.capacity);
+        try testing.expect(
+            layout.hyperlink_set_layout.total_size <
+                layout.hyperlink_map_layout.total_size,
+        );
+    }
+
+    // Many unique links on few cells: a large set, a small map.
+    {
+        var page = try Page.init(.{
+            .cols = 10,
+            .rows = 10,
+            .hyperlink_bytes = 512 * @sizeOf(hyperlink.Set.Item),
+            .hyperlink_cells = 8,
+        });
+        defer page.deinit();
+        try testing.expect(page.hyperlink_set.layout.cap >= 400);
+        try testing.expect(page.hyperlinkCapacity() >= 8);
+        try testing.expect(page.hyperlinkCapacity() < 64);
+    }
+
+    // The default capacity holds the same map as before the split: 64
+    // entries request 80 raw slots, which round to 128.
+    {
+        const layout = Page.layout(.{ .cols = 1, .rows = 1 });
+        try testing.expectEqual(@as(u32, 128), layout.hyperlink_map_layout.capacity);
+    }
+
+    // A zero map with a non-zero set and the reverse both lay out.
+    {
+        const no_map = Page.layout(.{ .cols = 1, .rows = 1, .hyperlink_cells = 0 });
+        try testing.expectEqual(@as(u32, 0), no_map.hyperlink_map_layout.capacity);
+        try testing.expect(no_map.hyperlink_set_layout.total_size > 0);
+        const no_set = Page.layout(.{ .cols = 1, .rows = 1, .hyperlink_bytes = 0 });
+        try testing.expectEqual(@as(u32, 128), no_set.hyperlink_map_layout.capacity);
+    }
 }

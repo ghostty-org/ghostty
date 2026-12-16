@@ -106,8 +106,8 @@ pub const Descriptor = struct {
         // cleaned up somewhere else.
 
         var copy = self.*;
-        copy.family = if (self.family) |src| try alloc.dupeZ(u8, src) else null;
-        copy.style = if (self.style) |src| try alloc.dupeZ(u8, src) else null;
+        copy.family = if (self.family) |src| try alloc.dupeSentinel(u8, src, 0) else null;
+        copy.style = if (self.style) |src| try alloc.dupeSentinel(u8, src, 0) else null;
         copy.variations = try alloc.dupe(Variation, self.variations);
         return copy;
     }
@@ -136,12 +136,12 @@ pub const Descriptor = struct {
         ));
         if (self.bold) assert(pat.add(
             .weight,
-            .{ .integer = @intFromEnum(fontconfig.Weight.bold) },
+            .{ .integer = @backingInt(fontconfig.Weight.bold) },
             false,
         ));
         if (self.italic) assert(pat.add(
             .slant,
-            .{ .integer = @intFromEnum(fontconfig.Slant.italic) },
+            .{ .integer = @backingInt(fontconfig.Slant.italic) },
             false,
         ));
 
@@ -150,7 +150,7 @@ pub const Descriptor = struct {
         // exclude non-monospace but helps prefer it.
         assert(pat.add(
             .spacing,
-            .{ .integer = @intFromEnum(fontconfig.Spacing.mono) },
+            .{ .integer = @backingInt(fontconfig.Spacing.mono) },
             false,
         ));
 
@@ -248,11 +248,15 @@ pub const Descriptor = struct {
 pub const Fontconfig = struct {
     fc_config: *fontconfig.Config,
 
-    pub fn init(lib: Library) Fontconfig {
+    pub fn init(lib: Library) fontconfig.Error!Fontconfig {
         _ = lib;
-        // safe to call multiple times and concurrently
-        _ = fontconfig.init();
-        return .{ .fc_config = fontconfig.initLoadConfigAndFonts() };
+        // Use the default configuration rather than loading one of our
+        // own. Loading a configuration means parsing every config file
+        // and reading every font cache (or, without caches, scanning every
+        // font), and the default one is loaded anyway when anything else
+        // in the process, such as GTK's text rendering through Pango,
+        // uses fontconfig.
+        return .{ .fc_config = try fontconfig.referenceCurrentConfig() };
     }
 
     pub fn deinit(self: *Fontconfig) void {
@@ -313,25 +317,52 @@ pub const Fontconfig = struct {
             self.* = undefined;
         }
 
+        /// True if the pattern names something `DeferredFace` can load:
+        /// a file and an index within it.
+        fn loadable(pat: *fontconfig.Pattern) bool {
+            const file = pat.get(.file, 0) catch return false;
+            if (file != .string) return false;
+            const index = pat.get(.index, 0) catch return false;
+            return index == .integer;
+        }
+
         pub fn next(self: *DiscoverIterator) fontconfig.Error!?DeferredFace {
-            if (self.i >= self.fonts.len) return null;
+            const font_pattern = while (self.i < self.fonts.len) {
+                // Get the copied pattern from our fontset that has the
+                // attributes configured for rendering.
+                const font_pattern = try self.config.fontRenderPrepare(
+                    self.pattern,
+                    self.fonts[self.i],
+                );
 
-            // Get the copied pattern from our fontset that has the
-            // attributes configured for rendering.
-            const font_pattern = try self.config.fontRenderPrepare(
-                self.pattern,
-                self.fonts[self.i],
-            );
+                // Increment whether we return this font or skip it.
+                self.i += 1;
+
+                // A font we cannot open is no use to us however well it
+                // matches. Fontconfig has been seen to return entries
+                // from a user's cache that carry a charset and a lang
+                // but no file, family or index; accepting one wins the
+                // codepoint for a face that can never load, so skip it
+                // and let the next candidate have it.
+                if (loadable(font_pattern)) break font_pattern;
+
+                log.warn(
+                    "skipping fontconfig match with no file or index",
+                    .{},
+                );
+                font_pattern.destroy();
+            } else return null;
             errdefer font_pattern.destroy();
-
-            // Increment after we return
-            defer self.i += 1;
 
             return DeferredFace{
                 .fc = .{
                     .pattern = font_pattern,
                     .charset = (try font_pattern.get(.charset, 0)).char_set,
-                    .langset = (try font_pattern.get(.lang, 0)).lang_set,
+                    // NOTE: In vast majority of situations this contains a
+                    // `*const LangSet`, but Fontconfig falls back to a simple string
+                    // ("en") if the pattern fails to match any language. Bad bad bad
+                    // bad API design. But we must handle it gracefully here.
+                    .langset = try font_pattern.get(.lang, 0),
                     .variations = self.variations,
                 },
             };
@@ -340,7 +371,9 @@ pub const Fontconfig = struct {
 };
 
 pub const CoreText = struct {
-    pub fn init(lib: Library) CoreText {
+    /// Never fails, but returns an error union to match the other
+    /// discovery backends, whose init can.
+    pub fn init(lib: Library) error{}!CoreText {
         _ = lib;
         // Required for the "interface" but does nothing for CoreText.
         return .{};
@@ -885,7 +918,7 @@ pub const CoreText = struct {
             const fuzzy_type = @TypeOf(self.fuzzy_style);
             self.fuzzy_style = @intCast(style_str.len);
             for (desired_styles) |s| {
-                if (std.ascii.indexOfIgnoreCase(style_str, s) != null) {
+                if (std.ascii.findIgnoreCase(style_str, s) != null) {
                     self.fuzzy_style -|= @intCast(s.len);
                 }
             }
@@ -965,7 +998,9 @@ pub const CoreText = struct {
 pub const Windows = struct {
     lib: Library,
 
-    pub fn init(lib: Library) Windows {
+    /// Never fails, but returns an error union to match the other
+    /// discovery backends, whose init can.
+    pub fn init(lib: Library) error{}!Windows {
         return .{ .lib = lib };
     }
 
@@ -1092,8 +1127,7 @@ pub const Windows = struct {
                 "SYSTEMROOT",
             ) catch return null;
             defer self.alloc.free(systemroot);
-            return std.fmt.allocPrintSentinel(
-                self.alloc,
+            return self.alloc.printSentinel(
                 "{s}\\Fonts",
                 .{systemroot},
                 0,
@@ -1106,8 +1140,7 @@ pub const Windows = struct {
                 "LOCALAPPDATA",
             ) catch return null;
             defer self.alloc.free(local_appdata);
-            return std.fmt.allocPrintSentinel(
-                self.alloc,
+            return self.alloc.printSentinel(
                 "{s}\\Microsoft\\Windows\\Fonts",
                 .{local_appdata},
                 0,
@@ -1125,10 +1158,11 @@ pub const Windows = struct {
             };
 
             var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-            const full_path = std.fmt.bufPrintZ(
+            const full_path = std.mem.printSentinel(
                 &path_buf,
                 "{s}\\{s}",
                 .{ dir_path, name },
+                0,
             ) catch return null;
 
             const is_ttc = std.ascii.endsWithIgnoreCase(name, ".ttc");
@@ -1171,7 +1205,7 @@ pub const Windows = struct {
             full_path: []const u8,
             face_index: i32,
         ) !DeferredFace {
-            const path_owned = try self.alloc.dupeZ(u8, full_path);
+            const path_owned = try self.alloc.dupeSentinel(u8, full_path, 0);
             errdefer self.alloc.free(path_owned);
 
             const presentation: Presentation =
@@ -1234,7 +1268,7 @@ test "fontconfig" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var fc = Fontconfig.init(lib);
+    var fc = try Fontconfig.init(lib);
     defer fc.deinit();
     var it = try fc.discover(alloc, .{ .family = "monospace", .size = 12 });
     defer it.deinit();
@@ -1249,7 +1283,7 @@ test "fontconfig codepoint" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var fc = Fontconfig.init(lib);
+    var fc = try Fontconfig.init(lib);
     defer fc.deinit();
     var it = try fc.discover(alloc, .{ .codepoint = 'A', .size = 12 });
     defer it.deinit();
@@ -1274,7 +1308,7 @@ test "coretext" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var ct = CoreText.init(lib);
+    var ct = try CoreText.init(lib);
     defer ct.deinit();
     var it = try ct.discover(alloc, .{ .family = "Monaco", .size = 12 });
     defer it.deinit();
@@ -1295,7 +1329,7 @@ test "coretext codepoint" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var ct = CoreText.init(lib);
+    var ct = try CoreText.init(lib);
     defer ct.deinit();
     var it = try ct.discover(alloc, .{ .codepoint = 'A', .size = 12 });
     defer it.deinit();
@@ -1327,7 +1361,7 @@ test "coretext sorting" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var ct = CoreText.init(lib);
+    var ct = try CoreText.init(lib);
     defer ct.deinit();
 
     // We try to get a Regular, Italic, Bold, & Bold Italic version of SF Pro,
@@ -1403,7 +1437,7 @@ test "windows" {
     var lib = try Library.init(alloc);
     defer lib.deinit();
 
-    var win = Windows.init(lib);
+    var win = try Windows.init(lib);
     defer win.deinit();
 
     // Arial ships on every stock Windows install.

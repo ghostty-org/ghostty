@@ -18,7 +18,12 @@ options: *std.Build.Step.Options,
 help_strings: HelpStrings,
 metallib: ?*MetallibStep,
 unicode_tables: UnicodeTables,
-framedata: GhosttyFrameData,
+/// The animation data for `ghostty +boo`. Building it compiles a helper
+/// program that links zlib, so a libghostty-vt build leaves it null and
+/// never downloads zlib. `add` requires it, and the only artifacts a
+/// libghostty-vt build passes to `add` are the bench tools
+/// (-Demit-bench), so it is kept for those.
+framedata: ?GhosttyFrameData,
 uucode_tables: std.Build.LazyPath,
 
 /// Singleton uucode module, instantiated once in `init` and reused
@@ -87,7 +92,10 @@ pub fn init(b: *std.Build, cfg: *const Config) !SharedDeps {
         .config = cfg,
         .help_strings = try .init(b, cfg),
         .unicode_tables = try .init(b, uucode_tables),
-        .framedata = try .init(b),
+        .framedata = if (cfg.emit_lib_vt and !cfg.emit_bench and !cfg.emit_exe)
+            null
+        else
+            try .init(b),
         .uucode_tables = uucode_tables,
         .uucode_mod = uucode_mod,
 
@@ -696,7 +704,7 @@ pub fn add(
 
     self.help_strings.addImport(step);
     self.unicode_tables.addImport(step);
-    self.framedata.addImport(step);
+    self.framedata.?.addImport(step);
 
     return static_libs;
 }
@@ -722,6 +730,7 @@ fn addGtk(
         .{ "glibunix", "glibunix2" },
         .{ "gobject", "gobject2" },
         .{ "graphene", "graphene1" },
+        .{ "gsk", "gsk4" },
         .{ "gtk", "gtk4" },
         .{ "xlib", "xlib2" },
     };
@@ -929,13 +938,18 @@ pub fn addSimd(
         const HWY_AVX3_DL: c_int = 1 << 7;
         const HWY_AVX3: c_int = 1 << 8;
 
-        var flags: std.ArrayListUnmanaged([]const u8) = .empty;
+        var flags: std.ArrayList([]const u8) = .empty;
 
-        // Zig 0.13 bug: https://github.com/ziglang/zig/issues/20414
-        // To workaround this we just disable AVX512 support completely.
-        // The performance difference between AVX2 and AVX512 is not
-        // significant for our use case and AVX512 is very rare on consumer
-        // hardware anyways.
+        // Highway 1.2 asks for the "evex512" target feature in its AVX-512
+        // target attributes on any clang 18 or newer, and clang 22 removed
+        // that feature (llvm/llvm-project#157034), so with the clang in
+        // current Zig those targets don't compile. (Before that, Zig 0.13
+        // couldn't build them either:
+        // https://github.com/ziglang/zig/issues/20414.) Highway 1.4 only
+        // asks for it where the compiler has it, so this can go when we
+        // update to it. Our Highway code gains little from AVX-512 over
+        // AVX2; simdutf, which does the UTF-8 decoding, keeps its AVX-512
+        // kernels.
         const HWY_DISABLED_TARGETS: c_int = HWY_AVX10_2 | HWY_AVX3_SPR | HWY_AVX3_ZEN4 | HWY_AVX3_DL | HWY_AVX3;
         if (target.result.cpu.arch == .x86_64) try flags.append(
             b.allocator,
@@ -967,6 +981,12 @@ pub fn addSimd(
             "-DSIMDUTF_NO_LIBCXX",
         );
 
+        // Only our own Zig code calls the ghostty_simd_* functions, so they
+        // must not be exported from libghostty-vt. Its version script can't
+        // hide them because they match its ghostty_* pattern, and it doesn't
+        // apply to Mach-O.
+        try flags.append(b.allocator, "-fvisibility=hidden");
+
         // Disable ubsan for Windows C/C++ objects to avoid undefined
         // __ubsan_handle_* references. The Zig libraries on Windows don't
         // currently bundle a matching UBSan runtime for these objects in
@@ -986,6 +1006,7 @@ pub fn addSimd(
                 "src/simd/base64.cpp",
                 "src/simd/codepoint_width.cpp",
                 "src/simd/index_of.cpp",
+                "src/simd/utf8_count.cpp",
                 "src/simd/vt.cpp",
             },
             .flags = flags.items,
@@ -1048,7 +1069,7 @@ fn gtkDistResourcesUncached(b: *std.Build) GtkResources {
         translate_c.addImportToModule(b, "adw_c", check_exe.root_module, .{
             .source = .{ .includes = .{ .files = &.{.{ .path = "adwaita.h" }} } },
             .target = b.graph.host,
-            .optimize = .Debug,
+            .optimize = .debug,
             .link_system_libs = &.{"libadwaita-1"},
         }) catch unreachable;
 

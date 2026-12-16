@@ -9,9 +9,9 @@ class TitlebarTabsTahoeTerminalWindow: TransparentTitlebarTerminalWindow, NSTool
     /// The view model for SwiftUI views
     private var viewModel = ViewModel()
 
-    /// Titlebar tabs can't support the update accessory because of the way we layout
+    /// Titlebar tabs can't support the pill accessory because of the way we layout
     /// the native tabs back into the menu bar.
-    override var supportsUpdateAccessory: Bool { false }
+    override var supportsPillAccessory: Bool { false }
 
     deinit {
         tabBarObserver = nil
@@ -170,9 +170,13 @@ class TitlebarTabsTahoeTerminalWindow: TransparentTitlebarTerminalWindow, NSTool
         guard let accessoryView = clipView.subviews[safe: 0] else { return }
         guard let toolbarView = titlebarView.firstDescendant(withClassName: "NSToolbarView") else { return }
 
-        // Make sure tabBar's height won't be stretched
-        guard let newTabButton = titlebarView.firstDescendant(withClassName: "NSTabBarNewTabButton") else { return }
-        tabBarView.frame.size.height = newTabButton.frame.width
+        // Keep the tab bar from stretching vertically by matching its height
+        // to the new tab button. On macOS 27 the button is added after the
+        // rest of the tab bar, so it may not exist yet. In that case skip only
+        // the height fix, so the constraints below still get applied.
+        if let newTabButton = titlebarView.firstDescendant(withClassName: "NSTabBarNewTabButton") {
+            tabBarView.frame.size.height = newTabButton.frame.width
+        }
 
         // The container is the view that we'll constrain our tab bar within.
         let container = toolbarView
@@ -325,6 +329,10 @@ extension TitlebarTabsTahoeTerminalWindow {
                 .truncationMode(.tail)
                 .frame(maxWidth: .greatestFiniteMagnitude, alignment: .center)
                 .opacity(viewModel.hasTabBar ? 0 : 1) // hide when in fullscreen mode, where title bar will appear in the leading area under window buttons
+                // NSHostingView derives window-drag blocking regions from SwiftUI
+                // hit testing rather than NSView.hitTest(_:), so disable it here to
+                // keep the titlebar draggable over the label.
+                .allowsHitTesting(false)
         }
     }
 }

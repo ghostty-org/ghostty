@@ -242,7 +242,7 @@ pub const App = struct {
     /// to run on every keypress.
     pub fn keyboardLayout(self: *App) input.KeyboardLayout {
         // We only support keyboard layout detection on macOS.
-        if (comptime builtin.os.tag != .macos) return .unknown;
+        if (comptime builtin.target.os.tag != .macos) return .unknown;
 
         // Lazily initialize the keymap.
         const keymap: *input.Keymap = keymap: {
@@ -337,7 +337,7 @@ pub const App = struct {
                     // error we just ignore it, since this only breaks a few minor things.
                     const alloc = self.core_app.alloc;
                     if (surface.rt_surface.title) |v| alloc.free(v);
-                    surface.rt_surface.title = alloc.dupeZ(u8, value.title) catch null;
+                    surface.rt_surface.title = alloc.dupeSentinel(u8, value.title, 0) catch null;
                 },
             },
 
@@ -444,6 +444,168 @@ pub const EnvVar = extern struct {
     value: [*:0]const u8,
 };
 
+/// Require an absolute path to a directory the child can enter. On POSIX,
+/// check search permission using effective credentials, as chdir does, without
+/// requiring read permission (#15517).
+fn validateWorkingDirectory(io: std.Io, path: [:0]const u8) !void {
+    if (!std.fs.path.isAbsolute(path)) return error.NotAbsolute;
+
+    const stat = try std.Io.Dir.cwd().statFile(io, path, .{});
+    if (stat.kind != .directory) return error.NotDir;
+
+    if (comptime builtin.os.tag == .windows) {
+        return std.Io.Dir.accessAbsolute(io, path, .{ .execute = true });
+    }
+
+    switch (searchPermission(path)) {
+        .SUCCESS => return,
+        .ACCES, .PERM => return error.AccessDenied,
+        else => |err| {
+            log.warn("faccessat failed for working directory dir={s} errno={t}", .{ path, err });
+            return error.Unexpected;
+        },
+    }
+}
+
+/// Check search permission on `path` using effective credentials, as
+/// chdir does, and return the errno. This only makes the syscall: it
+/// doesn't log, allocate, or use `std.Io`, so a test can call it in a
+/// forked child of the multithreaded test runner.
+fn searchPermission(path: [*:0]const u8) std.posix.E {
+    const posix = std.posix;
+    // Zig's Linux AT constants don't expose AT_EACCESS.
+    const eaccess = if (builtin.os.tag == .linux) 0x200 else posix.AT.EACCESS;
+    while (true) switch (posix.errno(std.c.faccessat(
+        posix.AT.FDCWD,
+        path,
+        posix.X_OK,
+        eaccess,
+    ))) {
+        .INTR => continue,
+        else => |err| return err,
+    };
+}
+
+test validateWorkingDirectory {
+    // Windows doesn't have POSIX permission bits.
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const io = testing.io;
+    const alloc = testing.allocator;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(tmp_path);
+
+    // Search permission is all that's needed, with or without the
+    // other bits. This is the case from #15517.
+    for ([_]std.posix.mode_t{ 0o100, 0o300, 0o500, 0o700 }) |mode| {
+        try tmp.dir.createDir(io, "wd", .fromMode(mode));
+        {
+            // Recursive cleanup can't open the fixture without read permission.
+            errdefer tmp.dir.deleteDir(io, "wd") catch |err| {
+                log.warn("failed to remove working directory test fixture mode={o}: {}", .{ mode, err });
+            };
+            try tmp.dir.setFilePermissions(io, "wd", .fromMode(mode), .{});
+
+            const wd = try std.fs.path.joinZ(alloc, &.{ tmp_path, "wd" });
+            defer alloc.free(wd);
+            try validateWorkingDirectory(io, wd);
+        }
+        try tmp.dir.deleteDir(io, "wd");
+    }
+
+    // Without search permission chdir would fail. Root bypasses the
+    // permission check, so only check this as an ordinary user.
+    if (std.c.geteuid() != 0) {
+        try tmp.dir.createDir(io, "noexec", .fromMode(0o600));
+        try tmp.dir.setFilePermissions(io, "noexec", .fromMode(0o600), .{});
+
+        const wd = try std.fs.path.joinZ(alloc, &.{ tmp_path, "noexec" });
+        defer alloc.free(wd);
+        try testing.expectError(error.AccessDenied, validateWorkingDirectory(io, wd));
+        try tmp.dir.deleteDir(io, "noexec");
+    }
+
+    // A file isn't a directory.
+    {
+        const file = try tmp.dir.createFile(io, "file", .{});
+        file.close(io);
+        const wd = try std.fs.path.joinZ(alloc, &.{ tmp_path, "file" });
+        defer alloc.free(wd);
+        try testing.expectError(error.NotDir, validateWorkingDirectory(io, wd));
+    }
+
+    // Nor is a path that doesn't exist.
+    {
+        const wd = try std.fs.path.joinZ(alloc, &.{ tmp_path, "missing" });
+        defer alloc.free(wd);
+        try testing.expectError(error.FileNotFound, validateWorkingDirectory(io, wd));
+    }
+
+    try testing.expectError(error.NotAbsolute, validateWorkingDirectory(io, "."));
+}
+
+test "searchPermission uses effective credentials" {
+    switch (comptime builtin.os.tag) {
+        .macos, .linux => {},
+        else => return error.SkipZigTest,
+    }
+    if (std.c.geteuid() != 0) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const io = testing.io;
+    const alloc = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try tmp.dir.realPathFileAlloc(io, ".", alloc);
+    defer alloc.free(tmp_path);
+
+    // Set the fixture's mode by name: on Linux the tmp dir handle is
+    // opened with O_PATH, which can't be used to change its mode.
+    try tmp.dir.createDir(io, "wd", .fromMode(0o700));
+    try tmp.dir.setFilePermissions(io, "wd", .fromMode(0o700), .{});
+    const path = try std.fs.path.joinZ(alloc, &.{ tmp_path, "wd" });
+    defer alloc.free(path);
+
+    const posix = std.posix;
+    const pid = std.c.fork();
+    switch (posix.errno(pid)) {
+        .SUCCESS => {},
+        else => |err| return posix.unexpectedErrno(err),
+    }
+    if (pid == 0) {
+        // Only the child changes IDs. Verify that its real UID can't search the fixture.
+        //
+        // The test runner is multithreaded, and the child is a copy of
+        // just this thread, so a lock another thread held at the fork
+        // stays held forever. Use only raw syscalls here: no `std.Io`,
+        // logging, or allocation, all of which can take a lock.
+        if (std.c.setreuid(65534, 0) != 0) std.c._exit(1);
+        if (posix.errno(std.c.faccessat(posix.AT.FDCWD, path, posix.X_OK, 0)) != .ACCES) std.c._exit(2);
+        if (searchPermission(path) != .SUCCESS) std.c._exit(3);
+        std.c._exit(0);
+    }
+
+    var status: c_int = undefined;
+    while (true) switch (posix.errno(std.c.waitpid(pid, &status, 0))) {
+        .SUCCESS => break,
+        .INTR => continue,
+        else => |err| return posix.unexpectedErrno(err),
+    };
+    const child_status: u32 = @bitCast(status);
+    try testing.expect(posix.W.IFEXITED(child_status));
+    switch (posix.W.EXITSTATUS(child_status)) {
+        0 => {},
+        1 => return error.SetRealUidFailed,
+        2 => return error.RealUidAccessNotDenied,
+        3 => return error.EffectiveUidSearchDenied,
+        else => unreachable,
+    }
+}
+
 pub const Surface = struct {
     app: *App,
     platform: Platform,
@@ -527,40 +689,15 @@ pub const Surface = struct {
         if (opts.working_directory) |c_wd| {
             const wd = std.mem.sliceTo(c_wd, 0);
             if (wd.len > 0) wd: {
-                var dir = std.Io.Dir.openDirAbsolute(global.io(), wd, .{}) catch |err| {
+                validateWorkingDirectory(global.io(), wd) catch |err| {
+                    if (err == error.Canceled) return err;
                     log.warn(
-                        "error opening requested working directory dir={s} err={}",
+                        "cannot use requested working directory dir={s} err={}",
                         .{ wd, err },
                     );
                     break :wd;
                 };
-                defer dir.close(global.io());
-
-                const stat = dir.stat(global.io()) catch |err| {
-                    log.warn(
-                        "failed to stat requested working directory dir={s} err={}",
-                        .{ wd, err },
-                    );
-                    break :wd;
-                };
-
-                if (stat.kind != .directory) {
-                    log.warn(
-                        "requested working directory is not a directory dir={s}",
-                        .{wd},
-                    );
-                    break :wd;
-                }
-
-                var wd_val: configpkg.WorkingDirectory = .{ .path = wd };
-                if (wd_val.finalize(config.arenaAlloc())) |_| {
-                    config.@"working-directory" = wd_val;
-                } else |err| {
-                    log.warn(
-                        "error finalizing working directory config dir={s} err={}",
-                        .{ wd_val.path, err },
-                    );
-                }
+                config.@"working-directory" = .{ .path = wd };
             }
         }
 
@@ -581,8 +718,8 @@ pub const Surface = struct {
                 const value = std.mem.sliceTo(env_var.value, 0);
                 try config.env.map.put(
                     alloc,
-                    try alloc.dupeZ(u8, key),
-                    try alloc.dupeZ(u8, value),
+                    try alloc.dupeSentinel(u8, key, 0),
+                    try alloc.dupeSentinel(u8, value, 0),
                 );
             }
         }
@@ -788,7 +925,7 @@ pub const Surface = struct {
 
         const result = self.app.opts.read_clipboard(
             self.userdata,
-            @intCast(@intFromEnum(clipboard_type)),
+            @intCast(@backingInt(clipboard_type)),
             state_ptr,
             mimes.ptr,
             mimes.len,
@@ -819,8 +956,9 @@ pub const Surface = struct {
             error.UnauthorizedPaste => {
                 // Convert the would-be contents so the permission
                 // prompt can display exactly what would be written.
-                var stack = std.heap.stackFallback(1024, alloc);
-                const conv_alloc = stack.get();
+                var stack_buf: [1024]u8 = undefined;
+                var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, alloc);
+                const conv_alloc = stack.allocator();
                 const contents = conv_alloc.alloc(
                     CAPI.ClipboardContent,
                     kitty.contents.len,
@@ -871,8 +1009,9 @@ pub const Surface = struct {
 
         // Convert the C representations to the core types. Everything
         // remains borrowed from the caller for the duration of the call.
-        var stack = std.heap.stackFallback(1024, alloc);
-        const conv_alloc = stack.get();
+        var stack_buf: [1024]u8 = undefined;
+        var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, alloc);
+        const conv_alloc = stack.allocator();
 
         const raw_contents: []const CAPI.ClipboardContent =
             if (complete.contents) |v| v[0..complete.contents_len] else &.{};
@@ -978,7 +1117,7 @@ pub const Surface = struct {
 
         self.app.opts.write_clipboard(
             self.userdata,
-            @intCast(@intFromEnum(clipboard_type)),
+            @intCast(@backingInt(clipboard_type)),
             array.ptr,
             array.len,
             confirm,
@@ -1200,7 +1339,7 @@ pub const Surface = struct {
             if (!apprt.surface.shouldInheritWorkingDirectory(context, &self.app.config)) break :wd null;
             const cwd = self.core_surface.pwd(self.app.core_app.alloc) catch null orelse break :wd null;
             defer self.app.core_app.alloc.free(cwd);
-            break :wd self.app.core_app.alloc.dupeZ(u8, cwd) catch null;
+            break :wd self.app.core_app.alloc.dupeSentinel(u8, cwd, 0) catch null;
         };
 
         return .{
@@ -1728,7 +1867,7 @@ pub const CAPI = struct {
     /// Tick the event loop. This should be called whenever the "wakeup"
     /// callback is invoked for the runtime.
     export fn ghostty_app_tick(v: *App) void {
-        v.core_app.tick(v) catch |err| {
+        v.core_app.tick() catch |err| {
             log.err("error app tick err={}", .{err});
         };
     }
@@ -2017,7 +2156,7 @@ pub const CAPI = struct {
     /// freed by the caller via ghostty_string_free.
     export fn ghostty_surface_tty_name(surface: *Surface) String {
         const tty_name = surface.core_surface.getProcessInfo(.tty_name) orelse return .empty;
-        const copy = surface.app.core_app.alloc.dupeZ(u8, tty_name) catch |err| {
+        const copy = surface.app.core_app.alloc.dupeSentinel(u8, tty_name, 0) catch |err| {
             log.err("error allocating tty name err={}", .{err});
             return .empty;
         };
@@ -2127,13 +2266,15 @@ pub const CAPI = struct {
     }
 
     /// Set the preedit text for the surface. This is used for IME
-    /// composition. If the length is 0, then the preedit text is cleared.
+    /// composition. If the pointer is null or the length is 0, then the
+    /// preedit text is cleared.
     export fn ghostty_surface_preedit(
         surface: *Surface,
-        ptr: [*]const u8,
+        ptr: ?[*]const u8,
         len: usize,
     ) void {
-        surface.preeditCallback(if (len == 0) null else ptr[0..len]);
+        const text = ptr orelse return surface.preeditCallback(null);
+        surface.preeditCallback(if (len == 0) null else text[0..len]);
     }
 
     /// Returns true if the surface currently has mouse capturing

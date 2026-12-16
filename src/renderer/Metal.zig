@@ -58,7 +58,7 @@ pub fn init(
     device: *const Device,
     opts: rendererpkg.Options,
 ) !Metal {
-    comptime switch (builtin.os.tag) {
+    comptime switch (builtin.target.os.tag) {
         .macos, .ios => {},
         else => @compileError("unsupported platform for Metal"),
     };
@@ -102,7 +102,7 @@ pub fn init(
     //
     // On iOS, views are always layer-backed, and `layer`
     // is readonly, so instead we add it as a sublayer.
-    switch (comptime builtin.os.tag) {
+    switch (comptime builtin.target.os.tag) {
         .macos => {
             info.view.setProperty("layer", layer.layer.value);
             info.view.setProperty("wantsLayer", true);
@@ -350,7 +350,11 @@ pub fn initAtlasTexture(
 ) Texture.Error!Texture {
     const pixel_format: mtl.MTLPixelFormat = switch (atlas.format) {
         .grayscale => .r8unorm,
-        .bgra => .bgra8unorm_srgb,
+        // `src/font/face/coretext.zig` has a `renderGlyph()` that requests
+        // `.premultiplied_first` This is a premultiplied-alpha Display-P3
+        // format with an sRGB transfer function that cannot use the graphics
+        // API srgba decoding which expects straight-alpha
+        .bgra => .bgra8unorm,
         else => @panic("unsupported atlas format for Metal texture"),
     };
 

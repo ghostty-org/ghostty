@@ -21,7 +21,7 @@ pub fn init(
     // Native macOS build
     const macos_native = try GhosttyLib.initStatic(b, &try deps.retarget(
         b,
-        Config.genericMacOSTarget(b, null),
+        Config.genericMacOSTarget(b, null, Config.osVersionMin(.macos)),
     ));
 
     // Generate a headers directory with only ghostty.h and the module
@@ -38,7 +38,7 @@ pub fn init(
     // it to the final app built with Swift.
     const xcframework = XCFrameworkStep.create(b, .{
         .name = "GhosttyKit",
-        .out_path = "macos/GhosttyKit.xcframework",
+        .out_path = .{ .source_tree = "macos/GhosttyKit.xcframework" },
         .libraries = switch (target) {
             .universal => &.{
                 .{

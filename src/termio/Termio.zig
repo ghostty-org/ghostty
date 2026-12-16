@@ -510,6 +510,14 @@ pub fn changeConfig(self: *Termio, td: *ThreadData, config: *DerivedConfig) !voi
     // Set the image limits
     self.terminal.setKittyGraphicsSizeLimit(self.alloc, config.image_storage_limit);
     self.terminal.setKittyGraphicsLoadingLimits(.allWithTempDir(global.tmpDirPath()));
+
+    // The config could have changed any of our colors so update mode 2031.
+    // This is written directly rather than queued as a color_scheme_report
+    // message because we're on the io thread, the only reader of our
+    // mailbox: if the mailbox were full, queueing would wait forever.
+    self.colorSchemeReportLocked(td, false) catch |err| {
+        log.warn("error sending color scheme report err={}", .{err});
+    };
 }
 
 /// Resize the terminal.
@@ -608,11 +616,11 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
         // Clear our selection
         self.terminal.screens.active.clearSelection();
 
-        // Clear our scrollback
-        if (history) self.terminal.eraseDisplay(.scrollback, false);
-
         // If we're not at a prompt, we just delete above the cursor.
         if (!self.terminal.cursorIsAtPrompt()) {
+            // Clear our scrollback
+            if (history) self.terminal.eraseDisplay(.scrollback, false);
+
             if (self.terminal.screens.active.cursor.y > 0) {
                 self.terminal.screens.active.eraseActive(
                     self.terminal.screens.active.cursor.y - 1,
@@ -637,12 +645,13 @@ pub fn clearScreen(self: *Termio, td: *ThreadData, history: bool) !void {
 
         // At a prompt, we want to first fully clear the screen, and then after
         // send a FF (0x0C) to the shell so that it can repaint the screen.
-        // Mark the current row as a not a prompt so we can properly
-        // clear the full screen in the next eraseDisplay call.
-        // TODO: fix this
-        // self.terminal.markSemanticPrompt(.command);
-        // assert(!self.terminal.cursorIsAtPrompt());
+        //
+        // Here a complete erase scrolls the screen into the scrollback
+        // rather than erasing it (see Terminal.eraseDisplay), so the
+        // scrollback must be erased after the screen. Erasing it first
+        // would leave the screen behind in the scrollback.
         self.terminal.eraseDisplay(.complete, false);
+        if (history) self.terminal.eraseDisplay(.scrollback, false);
     }
 
     // If we reached here it means we're at a prompt, so we send a form-feed.

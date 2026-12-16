@@ -317,6 +317,10 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
                 rem -= 64;
             }
 
+            // The span needs chunks from a bitmap past the last one. A span
+            // that starts later would end even further out, so nothing fits.
+            if (i >= bitmaps.len) return null;
+
             // If the number of available chunks at the start of this bitmap
             // is less than the remaining required, we have to try again.
             if (@ctz(bitmaps[i]) < rem) continue;
@@ -482,6 +486,27 @@ test "findFreeChunks larger than 64 chunks exact" {
         bitmaps[1],
     );
     try testing.expectEqual(@as(usize, 0), idx);
+}
+
+test "findFreeChunks larger than 64 chunks past the end" {
+    const testing = std.testing;
+
+    // Every span here needs chunks from a bitmap past the last one.
+    const cases = [_]struct { bitmaps: []const u64, n: usize }{
+        .{ .bitmaps = &.{(1 << 54) - 1}, .n = 65 },
+        .{ .bitmaps = &.{0}, .n = 65 },
+        .{ .bitmaps = &.{0}, .n = 128 },
+        .{ .bitmaps = &.{ 0, 0 }, .n = 129 },
+        .{ .bitmaps = &.{ 0, 0 }, .n = 192 },
+        .{ .bitmaps = &.{ (1 << 54) - 1, 0 }, .n = 75 },
+    };
+    for (cases) |case| {
+        var buf: [2]u64 = undefined;
+        const bitmaps = buf[0..case.bitmaps.len];
+        @memcpy(bitmaps, case.bitmaps);
+        try testing.expect(findFreeChunks(bitmaps, case.n) == null);
+        try testing.expectEqualSlices(u64, case.bitmaps, bitmaps);
+    }
 }
 
 test "BitmapAllocator layout" {

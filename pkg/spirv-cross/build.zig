@@ -48,7 +48,7 @@ fn buildSpirvCross(
     b: *std.Build,
     module: *std.Build.Module,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
 ) !*std.Build.Step.Compile {
     const lib = b.addLibrary(.{
         .name = "spirv_cross",
@@ -80,7 +80,7 @@ fn buildSpirvCross(
         "-fno-sanitize-trap=undefined",
     });
 
-    if (target.result.os.tag == .freebsd or target.result.abi == .musl) {
+    if (target.result.os.tag == .freebsd or target.result.abi.isMusl()) {
         try flags.append(b.allocator, "-fPIC");
     }
 

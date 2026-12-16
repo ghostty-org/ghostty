@@ -9,6 +9,14 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const cli = @import("cli.zig");
+const options = @import("build_data_options");
+
+/// The OS the generated data is for. The build options carry their own
+/// copy of the enum so we convert it by name.
+const target_os = std.meta.stringToEnum(
+    std.Target.Os.Tag,
+    @tagName(options.target_os),
+).?;
 
 pub const Action = enum {
     // Shell completions
@@ -37,9 +45,9 @@ pub fn main(init: std.process.Init) !void {
     var stdout_writer = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const writer = &stdout_writer.interface;
     switch (action) {
-        .bash => try writer.writeAll(@import("extra/bash.zig").completions),
-        .fish => try writer.writeAll(@import("extra/fish.zig").completions),
-        .zsh => try writer.writeAll(@import("extra/zsh.zig").completions),
+        .bash => try writer.writeAll(@import("extra/bash.zig").completions(target_os)),
+        .fish => try writer.writeAll(@import("extra/fish.zig").completions(target_os)),
+        .zsh => try writer.writeAll(@import("extra/zsh.zig").completions(target_os)),
         .sublime => try writer.writeAll(@import("extra/sublime.zig").syntax),
         .@"vim-syntax" => try writer.writeAll(@import("extra/vim.zig").syntax),
         .@"vim-ftdetect" => try writer.writeAll(@import("extra/vim.zig").ftdetect),

@@ -29,6 +29,7 @@ const DebugWarning = @import("debug_warning.zig").DebugWarning;
 const CommandPalette = @import("command_palette.zig").CommandPalette;
 const WeakRef = @import("../weak_ref.zig").WeakRef;
 const TitleDialog = @import("title_dialog.zig").TitleDialog;
+const TabColorDialog = @import("tab_color_dialog.zig").TabColorDialog;
 const Overrides = @import("Overrides.zig");
 
 const log = std.log.scoped(.gtk_ghostty_window);
@@ -248,6 +249,10 @@ pub const Window = extern struct {
         /// behaves slightly differently under certain scenarios.
         quick_terminal: bool = false,
 
+        /// Whether or not this window has had its opacity overridden to be
+        /// fully opaque. Set by the `toggle_background_opacity` action.
+        background_opaque: bool = false,
+
         /// Timeout source to react to this window becoming (in)active.
         handle_active_state_source: ?c_uint = null,
 
@@ -312,8 +317,12 @@ pub const Window = extern struct {
             pub const none: @This() = .{};
         },
     ) *Self {
+        // The role must be set at construction. Set on the class, it does
+        // not reach the accessible, and screen readers can't find the
+        // window.
         const win = gobject.ext.newInstance(Self, .{
             .application = app,
+            .@"accessible-role" = gtk.AccessibleRole.window,
         });
 
         if (overrides.title) |title| {
@@ -400,6 +409,7 @@ pub const Window = extern struct {
             .init("prompt-surface-title", actionPromptSurfaceTitle, null),
             .init("prompt-tab-title", actionPromptTabTitle, null),
             .init("prompt-context-tab-title", actionPromptContextTabTitle, null),
+            .init("prompt-context-tab-color", actionPromptContextTabColor, null),
             .init("prompt-window-title", actionPromptWindowTitle, null),
             .init("ring-bell", actionRingBell, null),
             .init("split-right", actionSplitRight, null),
@@ -713,10 +723,11 @@ pub const Window = extern struct {
         // Remainder uses the config
         const config = if (priv.config) |v| v.get() else return;
 
-        // Only add a solid background if we're opaque.
+        // Only add a solid background if we're opaque, either through the
+        // window override action, or by the configured background opacity.
         self.toggleCssClass(
             "background",
-            config.@"background-opacity" >= 1,
+            priv.background_opaque or config.@"background-opacity" >= 1,
         );
 
         // Move the tab bar to the proper location.
@@ -992,6 +1003,14 @@ pub const Window = extern struct {
         if (requested == 0) return 0;
         const px = @as(f32, @floatFromInt(requested)) * scale;
         return @intFromFloat(@round((px - @as(f32, @floatFromInt(current))) / factor));
+    }
+
+    /// Window-level handler for the `toggle_background_opacity` action;
+    /// toggles the window background opacity between transparent and opaque.
+    pub fn toggleBackgroundOpacity(self: *Self) void {
+        const priv = self.private();
+        priv.background_opaque = !priv.background_opaque;
+        self.syncAppearance();
     }
 
     /// Toggle the window decorations for this window.
@@ -1630,18 +1649,49 @@ pub const Window = extern struct {
         self.as(gtk.Window).destroy();
     }
 
+    /// Finish closing a tab page, honoring the `window-close-tab-focus`
+    /// config. AdwTabView selects the following page when the selected
+    /// page closes, which is the right neighbor in left-to-right layouts
+    /// and the left neighbor in right-to-left layouts where the tab bar
+    /// is mirrored. When the configured direction points the other way,
+    /// select the preceding page first.
+    fn finishCloseTab(self: *Self, page: *adw.TabPage) void {
+        const priv = self.private();
+        const tab_view = priv.tab_view;
+
+        select_preceding: {
+            const config = if (priv.config) |v| v.get() else break :select_preceding;
+            const rtl = self.as(gtk.Widget).getDirection() == .rtl;
+            const preceding_is_left = !rtl;
+            const want_left = config.@"window-close-tab-focus" == .left;
+            if (want_left != preceding_is_left) break :select_preceding;
+
+            // Only reroute focus when we're closing the selected page.
+            const selected = tab_view.getSelectedPage() orelse break :select_preceding;
+            if (selected != page) break :select_preceding;
+
+            // The first page has no preceding page; fall back to default.
+            const pos = tab_view.getPagePosition(page);
+            if (pos <= 0) break :select_preceding;
+
+            tab_view.setSelectedPage(tab_view.getNthPage(pos - 1));
+        }
+
+        tab_view.closePageFinish(page, @intFromBool(true));
+    }
+
     fn closeConfirmationCloseTab(
         _: *CloseConfirmationDialog,
         page: *adw.TabPage,
     ) callconv(.c) void {
-        const tab_view = ext.getAncestor(
-            adw.TabView,
+        const window = ext.getAncestor(
+            Self,
             page.getChild().as(gtk.Widget),
         ) orelse {
             log.warn("close confirmation called for non-existent page", .{});
             return;
         };
-        tab_view.closePageFinish(page, @intFromBool(true));
+        window.finishCloseTab(page);
     }
 
     fn closeConfirmationCancelTab(
@@ -1663,7 +1713,6 @@ pub const Window = extern struct {
         page: *adw.TabPage,
         self: *Self,
     ) callconv(.c) c_int {
-        const priv = self.private();
         const child = page.getChild();
         const tab = gobject.ext.cast(Tab, child) orelse
             return @intFromBool(false);
@@ -1671,7 +1720,7 @@ pub const Window = extern struct {
         // If the tab says it doesn't need confirmation then we go ahead
         // and close immediately.
         if (!tab.getNeedsConfirmQuit()) {
-            priv.tab_view.closePageFinish(page, @intFromBool(true));
+            self.finishCloseTab(page);
             return @intFromBool(true);
         }
 
@@ -1773,6 +1822,8 @@ pub const Window = extern struct {
             self,
             .{},
         );
+
+        tab.syncColorIndicator();
     }
 
     fn tabViewPageDetached(
@@ -1868,7 +1919,8 @@ pub const Window = extern struct {
     fn surfaceClipboardWrite(
         _: *Surface,
         clipboard_type: apprt.Clipboard,
-        text: [*:0]const u8,
+        _: [*:0]const u8,
+        cleared: bool,
         self: *Self,
     ) callconv(.c) void {
         // We only toast for the standard clipboard.
@@ -1882,7 +1934,7 @@ pub const Window = extern struct {
             return;
         }
 
-        if (text[0] != 0)
+        if (!cleared)
             self.addToast(i18n._("Copied to clipboard"))
         else
             self.addToast(i18n._("Cleared clipboard"));
@@ -2102,6 +2154,22 @@ pub const Window = extern struct {
         tab.promptTabTitle();
     }
 
+    fn actionPromptContextTabColor(
+        _: *gio.SimpleAction,
+        _: ?*glib.Variant,
+        self: *Self,
+    ) callconv(.c) void {
+        const page = self.private().context_menu_page orelse return;
+        const tab = gobject.ext.cast(Tab, page.getChild()) orelse return;
+        self.promptTabColor(tab);
+    }
+
+    /// Adwaita menus omit GMenu icons; use a dialog of swatch buttons instead.
+    fn promptTabColor(_: *Self, tab: *Tab) void {
+        const dialog = TabColorDialog.new(tab);
+        dialog.present(tab.as(gtk.Widget));
+    }
+
     fn actionPromptSurfaceTitle(
         _: *gio.SimpleAction,
         _: ?*glib.Variant,
@@ -2312,6 +2380,7 @@ pub const Window = extern struct {
             gobject.ext.ensureType(SplitTree);
             gobject.ext.ensureType(Surface);
             gobject.ext.ensureType(Tab);
+            gobject.ext.ensureType(TabColorDialog);
             gtk.Widget.Class.setTemplateFromResource(
                 class.as(gtk.Widget.Class),
                 comptime gresource.blueprint(.{

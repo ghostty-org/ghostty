@@ -19,6 +19,7 @@ const osc_color = @import("osc/parsers/color.zig");
 const kitty_clipboard = @import("kitty/clipboard.zig");
 const kitty_color = @import("kitty/color.zig");
 const paste_pkg = @import("paste.zig");
+const dnd = @import("dnd.zig");
 const kitty_dnd = @import("kitty/dnd.zig");
 const lib = @import("lib.zig");
 const size_report = @import("size_report.zig");
@@ -75,10 +76,17 @@ pub const Handler = struct {
     /// programs.
     xt_checksum_report: bool = false,
 
-    /// The APC command handler maintains the APC state. APC is like
-    /// CSI or OSC, but it is a private escape sequence that is used
-    /// to send commands to the terminal emulator. This is used by
-    /// the kitty graphics protocol.
+    /// Collects APC strings (`ESC _ ... ESC \`) as they arrive. Programs
+    /// use APC to send commands to the terminal, such as Kitty graphics.
+    ///
+    /// A command runs only when its APC ends with the string terminator.
+    /// If the program cancels the APC with CAN or SUB, or another 8-bit
+    /// control byte aborts it, the command is discarded. For example, this
+    /// input stores no image because CAN (0x18) cancels it:
+    ///
+    /// ```
+    /// ESC _ G a=t,f=24,s=1,v=1,i=7;AAAA 0x18
+    /// ```
     apc_handler: apc.Handler = .{},
 
     /// The DCS command handler maintains state for DCS queries.
@@ -136,6 +144,10 @@ pub const Handler = struct {
     /// });
     /// ```
     ///
+    /// Only complete sequences are reported. A sequence the program
+    /// cancels with CAN or SUB, or that another 8-bit control byte
+    /// aborts, is discarded without calling this.
+    ///
     /// The callback runs while the stream processes input. It may write a
     /// reply to the pty, and the reply stays in order with the terminal's
     /// own replies. It must not feed more input to the same stream.
@@ -167,14 +179,30 @@ pub const Handler = struct {
         /// valid for the duration of the callback.
         desktop_notification: ?*const fn (*Handler, Action.ShowDesktopNotification) void,
 
-        /// Called when drag and drop protocol state changes in a way the
-        /// embedder may need to act on: the running program registering
-        /// or unregistering to accept drops, answering a drag, or
-        /// concluding a drop. The event says what changed; the details
-        /// are read from `handler.terminal.kitty_dnd` (Kitty's OSC 72 is
-        /// the only drag and drop protocol today). Native drag events
-        /// flow the other way, by calling `kitty.dnd.State` directly.
-        drag_and_drop: ?*const fn (*Handler, kitty_dnd.Event) void,
+        /// Called when the running program changes how it takes drops
+        /// onto the terminal in a way the embedder may need to act on,
+        /// such as registering to accept drops, requesting dropped data,
+        /// or concluding a drop. Kitty's OSC 72 is the only drag and drop
+        /// protocol today. Native drag events flow the other way, by
+        /// calling `kitty.dnd.State` (`handler.terminal.kitty_dnd`)
+        /// directly and writing to the pty (see `ptyWriter`); that may be
+        /// done from within this callback.
+        ///
+        /// When null, drops need an embedder to connect them to the OS,
+        /// so programs can't register to accept them and fall back to
+        /// their behavior without the protocol. With neither this nor
+        /// `drag`, OSC 72 is ignored entirely (including queries).
+        drop: ?*const fn (*Handler, dnd.DropEvent) void,
+
+        /// Called when the running program changes the drag it offers
+        /// out of the terminal in a way the embedder may need to act on,
+        /// such as enabling offering drags, asking to start one, or
+        /// providing data a drop target wanted. As with `drop`, native
+        /// drag events flow the other way through `kitty.dnd.State`.
+        ///
+        /// When null, drags out of the terminal need an embedder to
+        /// connect them to the OS, so programs' drag offers are refused.
+        drag: ?*const fn (*Handler, dnd.DragEvent) void,
 
         /// Called in response to a color scheme DSR query (CSI ? 996 n).
         /// Returns the current color scheme. Return null to silently
@@ -331,7 +359,8 @@ pub const Handler = struct {
             .color_scheme = null,
             .desktop_notification = null,
             .device_attributes = null,
-            .drag_and_drop = null,
+            .drop = null,
+            .drag = null,
             .enquiry = null,
             .progress_report = null,
             .program_status = null,
@@ -595,15 +624,33 @@ pub const Handler = struct {
         };
     }
 
+    /// A writer to the pty for responding to the program outside of
+    /// processing its output, e.g. reporting native drag and drop
+    /// activity with `kitty.dnd.State`. Use it in place (it must not be
+    /// copied after use begins) and flush it when done.
+    pub fn ptyWriter(self: *Handler, buffer: []u8) PtyWriter {
+        return .init(self, buffer);
+    }
+
     pub fn vt(
         self: *Handler,
         comptime action: Action.Tag,
         value: Action.Value(action),
     ) void {
-        self.vtFallible(action, value) catch |err| {
-            self.semantic_failure = true;
-            log.warn("error handling VT action action={} err={}", .{ action, err });
-        };
+        self.vtFallible(action, value) catch |err| self.vtFailed(action, err);
+    }
+
+    /// The stream's hook for runs it knows are printable ASCII.
+    pub fn vtPrintAscii(self: *Handler, bytes: []const u8) void {
+        self.terminal.printSliceAscii(bytes) catch |err| self.vtFailed(.print_slice, err);
+    }
+
+    /// This is noinline to keep failure handling and logging out of the
+    /// hot VT action path.
+    noinline fn vtFailed(self: *Handler, action: Action.Tag, err: anyerror) void {
+        @branchHint(.cold);
+        self.semantic_failure = true;
+        log.warn("error handling VT action action={} err={}", .{ action, err });
     }
 
     fn unknownSequence(self: *Handler, value: UnknownSequence) void {
@@ -629,21 +676,17 @@ pub const Handler = struct {
                 self.terminal.carriageReturn();
             },
             .reverse_index => self.terminal.reverseIndex(),
+            .back_index => self.terminal.backIndex(),
+            .forward_index => self.terminal.forwardIndex(),
             .cursor_up => self.terminal.cursorUp(value.value),
             .cursor_down => self.terminal.cursorDown(value.value),
             .cursor_left => self.terminal.cursorLeft(value.value),
             .cursor_right => self.terminal.cursorRight(value.value),
             .cursor_pos => self.terminal.setCursorPos(value.row, value.col),
-            .cursor_col => self.terminal.setCursorPos(self.terminal.screens.active.cursor.y + 1, value.value),
-            .cursor_row => self.terminal.setCursorPos(value.value, self.terminal.screens.active.cursor.x + 1),
-            .cursor_col_relative => self.terminal.setCursorPos(
-                self.terminal.screens.active.cursor.y + 1,
-                self.terminal.screens.active.cursor.x + 1 +| value.value,
-            ),
-            .cursor_row_relative => self.terminal.setCursorPos(
-                self.terminal.screens.active.cursor.y + 1 +| value.value,
-                self.terminal.screens.active.cursor.x + 1,
-            ),
+            .cursor_col => self.terminal.setCursorCol(value.value),
+            .cursor_row => self.terminal.setCursorRow(value.value),
+            .cursor_col_relative => self.terminal.cursorColRelative(value.value),
+            .cursor_row_relative => self.terminal.cursorRowRelative(value.value),
             .cursor_style => self.terminal.setCursorStyle(value),
             .erase_display_below => self.terminal.eraseDisplay(.below, value),
             .erase_display_above => self.terminal.eraseDisplay(.above, value),
@@ -658,6 +701,8 @@ pub const Handler = struct {
             .erase_chars => self.terminal.eraseChars(value),
             .insert_lines => self.terminal.insertLines(value),
             .insert_blanks => self.terminal.insertBlanks(value),
+            .insert_columns => self.terminal.insertColumns(value),
+            .delete_columns => self.terminal.deleteColumns(value),
             .delete_lines => self.terminal.deleteLines(value),
             .scroll_up => try self.terminal.scrollUp(value),
             .scroll_down => self.terminal.scrollDown(value),
@@ -696,10 +741,7 @@ pub const Handler = struct {
             .restore_cursor => self.terminal.restoreCursor(),
             .invoke_charset => self.terminal.invokeCharset(value.bank, value.charset, value.locking),
             .configure_charset => self.terminal.configureCharset(value.slot, value.charset),
-            .set_attribute => switch (value) {
-                .unknown => {},
-                else => try self.terminal.setAttribute(value),
-            },
+            .set_attributes => try self.terminal.setAttributes(value.parser()),
             .protected_mode_off => self.terminal.setProtectedMode(.off),
             .protected_mode_iso => self.terminal.setProtectedMode(.iso),
             .protected_mode_dec => self.terminal.setProtectedMode(.dec),
@@ -770,9 +812,10 @@ pub const Handler = struct {
             .bell => self.bell(),
             .show_desktop_notification => self.desktopNotification(value),
             .device_attributes => self.reportDeviceAttributes(value),
-            .device_status => self.deviceStatus(value.request),
+            .device_status => self.deviceStatus(value),
             .enquiry => self.reportEnquiry(),
             .kitty_keyboard_query => self.queryKittyKeyboard(),
+            .modify_key_query => self.queryModifyOtherKeys(),
             .request_mode => self.requestMode(value.mode),
             .request_mode_unknown => self.requestModeUnknown(value.mode, value.ansi),
             .size_report => self.reportSize(value),
@@ -887,10 +930,11 @@ pub const Handler = struct {
         // Values are hex-encoded uppercase, matching the static map. The
         // buffer fits any name allowed above, so the print cannot fail.
         var buf: [max_tn_response_bytes]u8 = undefined;
-        self.writePty(std.fmt.bufPrintZ(
+        self.writePty(std.mem.printSentinel(
             &buf,
             "\x1bP1+r" ++ encoded_tn_key ++ "={X}\x1b\\",
             .{name},
+            0,
         ) catch unreachable);
     }
 
@@ -1137,8 +1181,9 @@ pub const Handler = struct {
             data: []const u8,
         ) error{ OutOfMemory, WriteFailed }!void {
             const handler = self.handler;
-            var stack = std.heap.stackFallback(256, handler.terminal.gpa());
-            const alloc = stack.get();
+            var stack_buf: [256]u8 = undefined;
+            var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, handler.terminal.gpa());
+            const alloc = stack.allocator();
 
             var aw: std.Io.Writer.Allocating = .init(alloc);
             defer aw.deinit();
@@ -1368,8 +1413,9 @@ pub const Handler = struct {
 
             // Status packets fit on the stack; DATA packets carry the
             // clipboard contents and fall back to the heap.
-            var stack = std.heap.stackFallback(1024, handler.terminal.gpa());
-            const alloc = stack.get();
+            var stack_buf: [1024]u8 = undefined;
+            var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, handler.terminal.gpa());
+            const alloc = stack.allocator();
             var aw: std.Io.Writer.Allocating = .init(alloc);
             defer aw.deinit();
             try (kitty_clipboard.ReadSuccess{
@@ -1646,8 +1692,9 @@ pub const Handler = struct {
 
         // Our responses carry at most a status and the echoed id so
         // they virtually always fit on the stack.
-        var stack = std.heap.stackFallback(1024, self.terminal.gpa());
-        const alloc = stack.get();
+        var stack_buf: [1024]u8 = undefined;
+        var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.terminal.gpa());
+        const alloc = stack.allocator();
         var aw: std.Io.Writer.Allocating = .init(alloc);
         defer aw.deinit();
         response.encode(&aw.writer) catch return;
@@ -1661,20 +1708,28 @@ pub const Handler = struct {
         self: *Handler,
         v: Action.KittyDnd,
     ) (Allocator.Error || std.Io.Writer.Error)!void {
-        // Responses are usually small (queries, errors) but data
-        // serving can produce many chunks, so fall back to the heap.
-        var stack = std.heap.stackFallback(512, self.terminal.gpa());
-        const response_alloc = stack.get();
+        if (self.effects.drop == null and self.effects.drag == null) return;
+
+        // Responses are usually small (queries, errors), so fall back
+        // to the heap only when needed.
+        var stack_buf: [512]u8 = undefined;
+        var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.terminal.gpa());
+        const response_alloc = stack.allocator();
         var aw: std.Io.Writer.Allocating = .init(response_alloc);
         defer aw.deinit();
 
         // The state is allocated on registration and owned by the
         // terminal, so it uses the terminal's allocator, not the
         // response's.
-        const event = try kitty_dnd.handleCommand(
+        const events = try kitty_dnd.handleCommand(
             &self.terminal.kitty_dnd,
             self.terminal.gpa(),
             &aw.writer,
+            .{
+                .drop = self.effects.drop != null,
+                .drag = self.effects.drag != null,
+            },
+            self.terminal.kitty_dnd_limits,
             v,
         );
 
@@ -1684,18 +1739,42 @@ pub const Handler = struct {
             self.writePty(written);
         }
 
-        if (event) |ev| {
-            const func = self.effects.drag_and_drop orelse return;
-            func(self, ev);
+        // Delivered after the responses are written so the effect may
+        // write its own (e.g. serving a data request immediately). The
+        // details are read from the state as each is delivered, since
+        // an earlier effect call may have changed it.
+        for (events.slice()) |ev| {
+            if (kitty_dnd.isDrop(ev)) {
+                const func = self.effects.drop orelse continue;
+                const drop_ev = kitty_dnd.dropEvent(self.terminal.kitty_dnd, ev) orelse continue;
+                func(self, drop_ev);
+            } else {
+                if (self.effects.drag == null) continue;
+                var drag_stack_buf: [1024]u8 = undefined;
+                var drag_stack: std.heap.BufferFirstAllocator = .init(&drag_stack_buf, self.terminal.gpa());
+                try kitty_dnd.dragEvents(
+                    &self.terminal.kitty_dnd,
+                    drag_stack.allocator(),
+                    ev,
+                    self,
+                    emitDrag,
+                );
+            }
         }
+    }
+
+    fn emitDrag(self: *Handler, ev: dnd.DragEvent) void {
+        const func = self.effects.drag orelse return;
+        func(self, ev);
     }
 
     fn reportDeviceAttributes(self: *Handler, req: device_attributes.Req) void {
         const func = self.effects.device_attributes orelse return;
         const attrs = func(self);
 
-        var stack = std.heap.stackFallback(128, self.terminal.gpa());
-        const alloc = stack.get();
+        var stack_buf: [128]u8 = undefined;
+        var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.terminal.gpa());
+        const alloc = stack.allocator();
 
         var aw: std.Io.Writer.Allocating = .init(alloc);
         defer aw.deinit();
@@ -1719,18 +1798,52 @@ pub const Handler = struct {
         };
     }
 
-    fn deviceStatus(self: *Handler, req: device_status.Request) void {
-        switch (req) {
+    fn deviceStatus(self: *Handler, value: Action.DeviceStatus) void {
+        switch (value.request) {
             .operating_status => self.writePty("\x1B[0n"),
+
+            .printer_status,
+            .udk_status,
+            .locator_status,
+            .locator_type,
+            .macro_space,
+            .data_integrity,
+            .multiple_sessions,
+            => self.writePty(device_status.fixedReport(value.request).?),
+
+            .keyboard_status => {
+                // Without a device attributes callback the terminal reports
+                // no attributes at all, so assume the default conformance.
+                const level = if (self.effects.device_attributes) |func|
+                    func(self).primary.conformance_level
+                else
+                    (device_attributes.Primary{}).conformance_level;
+
+                var buf: [device_status.max_keyboard_report_encode_size + 1]u8 = undefined;
+                var writer: std.Io.Writer = .fixed(buf[0..device_status.max_keyboard_report_encode_size]);
+                device_status.encodeKeyboardReport(&writer, level) catch return;
+                buf[writer.end] = 0;
+                self.writePty(buf[0..writer.end :0]);
+            },
+
+            .memory_checksum => {
+                var buf: [device_status.max_memory_checksum_report_encode_size + 1]u8 = undefined;
+                var writer: std.Io.Writer = .fixed(buf[0..device_status.max_memory_checksum_report_encode_size]);
+                device_status.encodeMemoryChecksumReport(&writer, value.id) catch return;
+                buf[writer.end] = 0;
+                self.writePty(buf[0..writer.end :0]);
+            },
 
             .cursor_position => {
                 const pos = self.cursorReportPos();
 
                 var buf: [64]u8 = undefined;
-                const resp = std.fmt.bufPrintZ(&buf, "\x1B[{};{}R", .{
-                    pos.y + 1,
-                    pos.x + 1,
-                }) catch return;
+                const resp = std.mem.printSentinel(
+                    &buf,
+                    "\x1B[{};{}R",
+                    .{ pos.y + 1, pos.x + 1 },
+                    0,
+                ) catch return;
                 self.writePty(resp);
             },
 
@@ -1740,10 +1853,15 @@ pub const Handler = struct {
                 const pos = self.cursorReportPos();
 
                 var buf: [64]u8 = undefined;
-                const resp = std.fmt.bufPrintZ(&buf, "\x1B[?{};{};1R", .{
-                    pos.y + 1,
-                    pos.x + 1,
-                }) catch return;
+                const resp = std.mem.printSentinel(
+                    &buf,
+                    "\x1B[?{};{};1R",
+                    .{
+                        pos.y + 1,
+                        pos.x + 1,
+                    },
+                    0,
+                ) catch return;
                 self.writePty(resp);
             },
 
@@ -1788,10 +1906,11 @@ pub const Handler = struct {
     fn reportXtversion(self: *Handler) void {
         const version = if (self.effects.xtversion) |func| func(self) else "";
         var buf: [288]u8 = undefined;
-        const resp = std.fmt.bufPrintZ(
+        const resp = std.mem.printSentinel(
             &buf,
             "\x1BP>|{s}\x1B\\",
             .{if (version.len > 0) version else "libghostty"},
+            0,
         ) catch return;
         self.writePty(resp);
     }
@@ -1813,11 +1932,9 @@ pub const Handler = struct {
     fn reportSize(self: *Handler, style: csi.SizeReportStyle) void {
         // Almost all size reports will fit in 256 bytes so try that
         // on the stack before falling back to a heap allocation.
-        var stack = std.heap.stackFallback(
-            256,
-            self.terminal.gpa(),
-        );
-        const alloc = stack.get();
+        var stack_buf: [256]u8 = undefined;
+        var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.terminal.gpa());
+        const alloc = stack.allocator();
 
         // Allocating writing to accumulate the response.
         var aw: std.Io.Writer.Allocating = .init(alloc);
@@ -1942,9 +2059,24 @@ pub const Handler = struct {
     fn queryKittyKeyboard(self: *Handler) void {
         // Max response is "\x1b[?31u\x00" (7 bytes): the flags are a u5 (max 31).
         var buf: [32]u8 = undefined;
-        const resp = std.fmt.bufPrintZ(&buf, "\x1b[?{}u", .{
-            self.terminal.screens.active.kitty_keyboard.current().int(),
-        }) catch return;
+        const resp = std.mem.printSentinel(
+            &buf,
+            "\x1b[?{}u",
+            .{
+                self.terminal.screens.active.kitty_keyboard.current().int(),
+            },
+            0,
+        ) catch return;
+        self.writePty(resp);
+    }
+
+    fn queryModifyOtherKeys(self: *Handler) void {
+        if (self.effects.write_pty == null) return;
+        // XTQMODKEYS reply: `CSI > 4 ; Pv m`.
+        var report_buf: [16]u8 = undefined;
+        const report = self.terminal.modifyOtherKeysReport(&report_buf) catch return;
+        var buf: [24]u8 = undefined;
+        const resp = std.mem.printSentinel(&buf, "\x1b[{s}", .{report}, 0) catch return;
         self.writePty(resp);
     }
 
@@ -2074,8 +2206,9 @@ pub const Handler = struct {
     ) !void {
         if (requests.count() == 0) return;
 
-        var stack = std.heap.stackFallback(1024, self.terminal.gpa());
-        const alloc = stack.get();
+        var stack_buf: [1024]u8 = undefined;
+        var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.terminal.gpa());
+        const alloc = stack.allocator();
         var response: std.Io.Writer.Allocating = .init(alloc);
         defer response.deinit();
         const writer = &response.writer;
@@ -2134,7 +2267,7 @@ pub const Handler = struct {
                         self.terminal.flags.dirty.palette = true;
                         self.terminal.colors.palette.reset(@intCast(i));
                     }
-                    mask.* = .initEmpty();
+                    mask.* = .empty;
                 },
 
                 .query => |target| {
@@ -2171,7 +2304,7 @@ pub const Handler = struct {
                 .background,
                 .cursor,
                 => {
-                    try writer.print("\x1b]{d};", .{@intFromEnum(dynamic)});
+                    try writer.print("\x1b]{d};", .{@backingInt(dynamic)});
                     try c.encodeRgb16(writer);
                     try writer.writeAll(terminator.string());
                 },
@@ -2192,8 +2325,9 @@ pub const Handler = struct {
         self: *Handler,
         request: kitty_color.OSC,
     ) !void {
-        var stack = std.heap.stackFallback(1024, self.terminal.gpa());
-        const alloc = stack.get();
+        var stack_buf: [1024]u8 = undefined;
+        var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.terminal.gpa());
+        const alloc = stack.allocator();
         var response: std.Io.Writer.Allocating = .init(alloc);
         defer response.deinit();
         const writer = &response.writer;
@@ -2248,14 +2382,22 @@ pub const Handler = struct {
         }
     }
 
+    /// Finish the current APC and run its command. `terminated` is false
+    /// when the APC was cancelled or aborted, and then nothing runs.
     fn apcEnd(self: *Handler, terminated: bool) void {
         const io = self.terminal.io();
         const alloc = self.terminal.gpa();
         var result = self.apc_handler.end() orelse return;
         defer result.deinit(alloc);
+
+        // ECMA-48 says a cancelled or aborted string is thrown away, so
+        // its command must not run. We still call end() above so the APC
+        // handler resets and frees what it collected.
+        if (!terminated) return;
+
         switch (result) {
             .unknown => |*unknown| {
-                if (terminated) self.unknownSequence(.{ .apc = .{
+                self.unknownSequence(.{ .apc = .{
                     .content = unknown.content,
                     .truncated = unknown.truncated,
                 } });
@@ -2305,11 +2447,11 @@ pub const Handler = struct {
 /// A writer that delivers everything through the write_pty effect:
 /// the buffer as it fills, and data that doesn't fit it directly.
 /// Never fails, since the effect can't.
-const PtyWriter = struct {
+pub const PtyWriter = struct {
     handler: *Handler,
     writer: std.Io.Writer,
 
-    fn init(handler: *Handler, buffer: []u8) PtyWriter {
+    pub fn init(handler: *Handler, buffer: []u8) PtyWriter {
         return .{
             .handler = handler,
             .writer = .{
@@ -2973,6 +3115,64 @@ test "attributes" {
     try testing.expectEqualStrings("Bold", str);
 }
 
+test "SGR with several attributes interns one style" {
+    const Style = @import("style.zig").Style;
+
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = .init(&t) });
+    defer s.deinit();
+
+    // A styled cell that keeps its style alive.
+    s.nextSlice("\x1B[31mA");
+    const screen = t.screens.active;
+    const page = screen.cursor.page_pin.node.page();
+    try testing.expectEqual(@as(usize, 1), page.styles.count());
+
+    // Reset, then several attributes in one sequence.
+    s.nextSlice("\x1B[0;1;3;4;38;2;10;20;30;48;5;200mBC");
+    try testing.expectEqual(@as(usize, 2), page.styles.count());
+
+    const id = screen.cursor.style_id;
+    const want = page.styles.get(page.memory, id);
+    try testing.expect(want.eql(screen.cursor.style));
+    try testing.expect(want.flags.bold);
+    try testing.expect(want.flags.italic);
+    try testing.expectEqual(.single, want.flags.underline);
+    try testing.expectEqual(
+        Style.Color.rgb(.{ .r = 10, .g = 20, .b = 30 }),
+        want.fg_color,
+    );
+    try testing.expectEqual(Style.Color.palette(200), want.bg_color);
+
+    // Both printed cells reference the new style.
+    for (1..3) |x| {
+        const cell = screen.pages.getCell(.{ .active = .{
+            .x = @intCast(x),
+        } }).?.cell;
+        try testing.expectEqual(id, cell.style_id);
+    }
+
+    // The first cell keeps its own style.
+    const a = screen.pages.getCell(.{ .active = .{} }).?.cell;
+    try testing.expect(a.style_id != id);
+    try testing.expectEqual(
+        Style.Color.palette(1),
+        page.styles.get(page.memory, a.style_id).fg_color,
+    );
+
+    // A sequence that ends where it started changes nothing.
+    s.nextSlice("\x1B[0;1;3;4;38;2;10;20;30;48;5;200m");
+    try testing.expectEqual(id, screen.cursor.style_id);
+    try testing.expectEqual(@as(usize, 2), page.styles.count());
+
+    // A sequence that ends at the default style releases nothing in use.
+    s.nextSlice("\x1B[1;0m");
+    try testing.expectEqual(@as(u16, 0), screen.cursor.style_id);
+    try testing.expectEqual(@as(usize, 2), page.styles.count());
+}
+
 test "DECRQSS responses" {
     var t: Terminal = try .init(
         testing.io,
@@ -3021,9 +3221,14 @@ test "DECRQSS responses" {
     s.nextSlice("\x1B[0;53m\x1BP$qm\x1B\\");
     try S.expectResponse("\x1BP1$r0;53m\x1B\\");
 
+    // Several attributes in one sequence
+    s.nextSlice("\x1B[0;1;3;4:3;38;5;100;48;2;1;2;3m\x1BP$qm\x1B\\");
+    try S.expectResponse("\x1BP1$r0;1;3;4:3;38:5:100;48:2::1:2:3m\x1B\\");
+    s.nextSlice("\x1B[0;53m");
+
     // Requests larger than the parser's fixed request buffer are ignored,
     // and the next DCS command must still be processed normally.
-    s.nextSlice("\x1BP$qfoo\x1B\\");
+    s.nextSlice("\x1BP$qfoob\x1B\\");
     try testing.expectEqual(@as(usize, 0), S.calls);
     try testing.expect(!s.handler.semantic_failure);
     s.nextSlice("\x1BP$qm\x1B\\");
@@ -3180,11 +3385,11 @@ test "XTGETTCAP TN responses" {
         std.fmt.bytesToHex("xterm-256color", .upper) ++ "\x1B\\");
 
     // A maximum-length name is still reported in full.
-    const max_name = "a" ** Handler.max_terminfo_name_bytes;
-    s.handler.terminfo_name = max_name;
+    const max_name: [Handler.max_terminfo_name_bytes]u8 = @splat('a');
+    s.handler.terminfo_name = &max_name;
     s.nextSlice(tn_query);
     try S.expectResponse("\x1BP1+r" ++ std.fmt.bytesToHex("TN", .upper) ++ "=" ++
-        std.fmt.bytesToHex(max_name.*, .upper) ++ "\x1B\\");
+        std.fmt.bytesToHex(max_name, .upper) ++ "\x1B\\");
 
     // An empty name is silent; "Co" is still answered.
     s.handler.terminfo_name = "";
@@ -3194,7 +3399,8 @@ test "XTGETTCAP TN responses" {
         std.fmt.bytesToHex("256", .upper) ++ "\x1B\\");
 
     // As are names beyond the maximum length.
-    s.handler.terminfo_name = "a" ** (Handler.max_terminfo_name_bytes + 1);
+    const long_name: [Handler.max_terminfo_name_bytes + 1]u8 = @splat('a');
+    s.handler.terminfo_name = &long_name;
     s.nextSlice(tn_query);
     try testing.expectEqual(@as(usize, 0), S.calls);
     try testing.expect(!s.handler.semantic_failure);
@@ -3277,7 +3483,7 @@ test "glyph protocol APC with write_pty callback" {
         var last_response: ?[:0]const u8 = null;
         fn writePty(_: *Handler, data: []const u8) void {
             if (last_response) |old| testing.allocator.free(old);
-            last_response = testing.allocator.dupeZ(u8, data) catch @panic("OOM");
+            last_response = testing.allocator.dupeSentinel(u8, data, 0) catch @panic("OOM");
         }
     };
     S.last_response = null;
@@ -3456,7 +3662,7 @@ test "OSC color query responses" {
 
         fn writePty(_: *Handler, data: []const u8) void {
             reset();
-            last_response = testing.allocator.dupeZ(u8, data) catch @panic("OOM");
+            last_response = testing.allocator.dupeSentinel(u8, data, 0) catch @panic("OOM");
         }
     };
     S.last_response = null;
@@ -3607,7 +3813,7 @@ test "kitty color protocol query responses" {
 
         fn writePty(_: *Handler, data: []const u8) void {
             reset();
-            last_response = testing.allocator.dupeZ(u8, data) catch @panic("OOM");
+            last_response = testing.allocator.dupeSentinel(u8, data, 0) catch @panic("OOM");
         }
     };
     S.last_response = null;
@@ -5485,7 +5691,7 @@ test "request mode DECRQM with write_pty callback" {
             var last_response: ?[:0]const u8 = null;
             fn writePty(_: *Handler, data: []const u8) void {
                 if (last_response) |old| testing.allocator.free(old);
-                last_response = testing.allocator.dupeZ(u8, data) catch @panic("OOM");
+                last_response = testing.allocator.dupeSentinel(u8, data, 0) catch @panic("OOM");
             }
         };
         S.last_response = null;
@@ -5710,6 +5916,44 @@ test "window_title not changed by cancelled OSC" {
     s.nextSlice("\x1b]2;after\x1b\\");
     try testing.expectEqualStrings("after", t.getTitle().?);
     try testing.expectEqual(@as(usize, 2), S.title_changed_count);
+}
+
+test "modifyOtherKeys query XTQMODKEYS" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var written: ?[]const u8 = null;
+        var written_buf: [64]u8 = undefined;
+        fn writePty(_: *Handler, data: []const u8) void {
+            std.debug.assert(data.len <= written_buf.len);
+            @memcpy(written_buf[0..data.len], data);
+            written = written_buf[0..data.len];
+        }
+    };
+    S.written = null;
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // Default modifyOtherKeys is mode 1 (ambiguous keys already numeric)
+    s.nextSlice("\x1b[?4m");
+    try testing.expectEqualStrings("\x1b[>4;1m", S.written.?);
+
+    // Enable numeric (mode 2) form and query again
+    S.written = null;
+    s.nextSlice("\x1b[>4;2m");
+    s.nextSlice("\x1b[?4m");
+    try testing.expectEqualStrings("\x1b[>4;2m", S.written.?);
+
+    // Reset back to default and confirm we report mode 1 again
+    S.written = null;
+    s.nextSlice("\x1b[>4m");
+    s.nextSlice("\x1b[?4m");
+    try testing.expectEqualStrings("\x1b[>4;1m", S.written.?);
 }
 
 test "kitty_keyboard_query" {
@@ -6399,6 +6643,80 @@ test "device status: extended cursor position with origin mode" {
     try testing.expectEqualStrings("\x1B[?3;5;1R", S.written.?);
 }
 
+test "device status: hardware Ghostty doesn't have" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var written: ?[]const u8 = null;
+        fn writePty(_: *Handler, data: []const u8) void {
+            if (written) |old| testing.allocator.free(old);
+            written = testing.allocator.dupe(u8, data) catch @panic("OOM");
+        }
+    };
+    S.written = null;
+    defer if (S.written) |old| testing.allocator.free(old);
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    const cases = [_]struct { input: []const u8, expected: []const u8 }{
+        .{ .input = "\x1B[?15n", .expected = "\x1B[?13n" },
+        .{ .input = "\x1B[?25n", .expected = "\x1B[?21n" },
+        .{ .input = "\x1B[?55n", .expected = "\x1B[?50n" },
+        .{ .input = "\x1B[?56n", .expected = "\x1B[?57;0n" },
+        .{ .input = "\x1B[?62n", .expected = "\x1B[0*{" },
+        .{ .input = "\x1B[?63;123n", .expected = "\x1BP123!~0000\x1B\\" },
+        .{ .input = "\x1B[?75n", .expected = "\x1B[?70n" },
+        .{ .input = "\x1B[?85n", .expected = "\x1B[?83n" },
+    };
+    for (cases) |case| {
+        s.nextSlice(case.input);
+        try testing.expectEqualStrings(case.expected, S.written.?);
+    }
+}
+
+test "device status: keyboard follows conformance level" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var written: ?[]const u8 = null;
+        var level: device_attributes.ConformanceLevel = .vt220;
+        fn writePty(_: *Handler, data: []const u8) void {
+            if (written) |old| testing.allocator.free(old);
+            written = testing.allocator.dupe(u8, data) catch @panic("OOM");
+        }
+        fn da(_: *Handler) device_attributes.Attributes {
+            return .{ .primary = .{ .conformance_level = level } };
+        }
+    };
+    S.written = null;
+    defer if (S.written) |old| testing.allocator.free(old);
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // Without a device attributes callback, the default level.
+    s.nextSlice("\x1B[?26n");
+    try testing.expectEqualStrings("\x1B[?27;0n", S.written.?);
+
+    s.handler.effects.device_attributes = &S.da;
+    S.level = .vt420;
+    s.nextSlice("\x1B[?26n");
+    try testing.expectEqualStrings("\x1B[?27;0;0;0n", S.written.?);
+
+    S.level = .vt320;
+    s.nextSlice("\x1B[?26n");
+    try testing.expectEqualStrings("\x1B[?27;0;0n", S.written.?);
+}
+
 test "device status: color scheme dark" {
     var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
     defer t.deinit(testing.allocator);
@@ -6545,6 +6863,8 @@ test "device status: readonly ignores all" {
     s.nextSlice("\x1B[6n");
     s.nextSlice("\x1B[?996n");
     s.nextSlice("\x1B[?998n");
+    s.nextSlice("\x1B[?26n");
+    s.nextSlice("\x1B[?63;1n");
 
     // Terminal should still be functional
     s.nextSlice("Test");
@@ -6745,6 +7065,28 @@ test "kitty graphics via APC" {
     try testing.expectEqual(.rgb, img.format);
 }
 
+test "kitty graphics APC cancelled or aborted is discarded" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+
+    // CAN (0x18) and SUB (0x1A) cancel the APC, and CSI (0x9B), like
+    // any 8-bit control other than ST, aborts it. Either way the
+    // transmit command must not run, so image 7 is never stored.
+    for ([_][]const u8{ "\x18", "\x1a", "\x9b" }) |ending| {
+        var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 10, .rows = 10 });
+        defer t.deinit(testing.allocator);
+
+        const handler: Handler = .init(&t);
+        var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+        defer s.deinit();
+
+        s.nextSlice("\x1b_Ga=t,f=24,s=1,v=1,i=7;AAAA");
+        s.nextSlice(ending);
+
+        const storage = &t.screens.active.kitty_images;
+        try testing.expect(storage.imageById(7) == null);
+    }
+}
+
 test "continuation reconstructs standard stream without duplicate effects" {
     const S = struct {
         var bell_count: usize = 0;
@@ -6895,9 +7237,12 @@ test "continuation reconstructs standard stream without duplicate effects" {
     );
 }
 
-test "kitty dnd: query response" {
+/// A drop effect for tests that only need OSC 72 processed.
+fn testIgnoreDrop(_: *Handler, _: dnd.DropEvent) void {}
+
+test "kitty dnd: ignored without drop effect" {
     const S = struct {
-        var pty: std.ArrayListUnmanaged(u8) = .empty;
+        var pty: std.ArrayList(u8) = .empty;
         fn writePty(_: *Handler, data: []const u8) void {
             pty.appendSlice(testing.allocator, data) catch unreachable;
         }
@@ -6913,13 +7258,18 @@ test "kitty dnd: query response" {
     var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
     defer s.deinit();
 
-    s.nextSlice("\x1B]72;t=q:i=3\x1B\\");
-    try testing.expectEqualStrings("\x1b]72;t=q:i=3\x1b\\", S.pty.items);
+    // Without an embedder to connect the protocol to the OS, queries go
+    // unanswered and registrations are not recorded, so programs fall
+    // back to their behavior without the protocol.
+    s.nextSlice("\x1B]72;t=q\x1B\\");
+    s.nextSlice("\x1B]72;t=a;text/plain\x1B\\");
+    try testing.expectEqualStrings("", S.pty.items);
+    try testing.expect(t.kitty_dnd == null);
 }
 
-test "kitty dnd: register, drop, and serve data" {
+test "kitty dnd: query response" {
     const S = struct {
-        var pty: std.ArrayListUnmanaged(u8) = .empty;
+        var pty: std.ArrayList(u8) = .empty;
         fn writePty(_: *Handler, data: []const u8) void {
             pty.appendSlice(testing.allocator, data) catch unreachable;
         }
@@ -6932,6 +7282,47 @@ test "kitty dnd: register, drop, and serve data" {
 
     var handler: Handler = .init(&t);
     handler.effects.write_pty = &S.writePty;
+    handler.effects.drop = &testIgnoreDrop;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    s.nextSlice("\x1B]72;t=q:i=3\x1B\\");
+    try testing.expectEqualStrings("\x1b]72;t=q:i=3\x1b\\", S.pty.items);
+}
+
+test "kitty dnd: register, drop, and serve data from the effect" {
+    const S = struct {
+        var pty: std.ArrayList(u8) = .empty;
+        fn writePty(_: *Handler, data: []const u8) void {
+            pty.appendSlice(testing.allocator, data) catch unreachable;
+        }
+
+        // Serves data requests immediately, from within the effect,
+        // as an embedder with synchronous access to the data would.
+        fn drop(handler: *Handler, ev: dnd.DropEvent) void {
+            if (ev != .data_request) return;
+            const target = &handler.terminal.kitty_dnd.?.drop;
+            var buf: [64]u8 = undefined;
+            var pty_writer = handler.ptyWriter(&buf);
+            defer pty_writer.writer.flush() catch unreachable;
+            testing.expectEqualStrings("text/plain", ev.data_request.mime) catch unreachable;
+            var id: ?u32 = ev.data_request.id;
+            while (id) |i| {
+                target.respondData(&pty_writer.writer, i, "hello") catch unreachable;
+                const next = target.respondEnd(&pty_writer.writer, i) catch unreachable;
+                id = if (next) |r| r.id else null;
+            }
+        }
+    };
+    S.pty = .empty;
+    defer S.pty.deinit(testing.allocator);
+
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+    handler.effects.drop = &S.drop;
     var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
     defer s.deinit();
 
@@ -6945,22 +7336,21 @@ test "kitty dnd: register, drop, and serve data" {
     {
         var aw: std.Io.Writer.Allocating = .init(testing.allocator);
         defer aw.deinit();
-        try t.kitty_dnd.?.dragDrop(testing.allocator, &aw.writer, .{
+        try testing.expect(!try t.kitty_dnd.?.drop.dragDrop(testing.allocator, &aw.writer, .{
             .cell_x = 2,
             .cell_y = 1,
             .pixel_x = 20,
             .pixel_y = 18,
             .operations = .{ .copy = true },
-        }, &.{
-            .{ .mime = "text/plain", .data = "hello" },
-        });
+        }, &.{"text/plain"}));
         try testing.expectEqualStrings(
             "\x1b]72;t=M:x=2:y=1:X=20:Y=18:o=1:m=0;text/plain \x1b\\",
             aw.written(),
         );
     }
 
-    // The client requests the data and concludes.
+    // The client requests the data, which the effect serves, and
+    // concludes.
     s.nextSlice("\x1B]72;t=r:x=1\x1B\\");
     try testing.expectEqualStrings(
         "\x1b]72;t=r:x=1:m=0;aGVsbG8=\x1b\\" ++ "\x1b]72;t=r:x=1\x1b\\",
@@ -6970,14 +7360,17 @@ test "kitty dnd: register, drop, and serve data" {
 
     s.nextSlice("\x1B]72;t=r\x1B\\");
     try testing.expectEqualStrings("", S.pty.items);
-    try testing.expect(t.kitty_dnd.?.drop.items == null);
+    try testing.expect(t.kitty_dnd.?.drop.request() == null);
+    try testing.expect(!t.kitty_dnd.?.drop.dropped);
 }
 
 test "kitty dnd: state updates work without write_pty effect" {
     var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
     defer t.deinit(testing.allocator);
 
-    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = .init(&t) });
+    var handler: Handler = .init(&t);
+    handler.effects.drop = &testIgnoreDrop;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
     defer s.deinit();
 
     // Queries produce no output (nowhere to write) but registration
@@ -6995,7 +7388,7 @@ test "kitty dnd: state updates work without write_pty effect" {
 
 test "kitty dnd: registration survives terminal reset" {
     const S = struct {
-        var pty: std.ArrayListUnmanaged(u8) = .empty;
+        var pty: std.ArrayList(u8) = .empty;
         fn writePty(_: *Handler, data: []const u8) void {
             pty.appendSlice(testing.allocator, data) catch unreachable;
         }
@@ -7008,6 +7401,7 @@ test "kitty dnd: registration survives terminal reset" {
 
     var handler: Handler = .init(&t);
     handler.effects.write_pty = &S.writePty;
+    handler.effects.drop = &testIgnoreDrop;
     var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
     defer s.deinit();
 
@@ -7026,8 +7420,8 @@ test "kitty dnd: registration survives terminal reset" {
 
 test "kitty dnd: effect reports registration, acceptance, and conclusion" {
     const S = struct {
-        var events: std.ArrayListUnmanaged(kitty_dnd.Event) = .empty;
-        var mimes: std.ArrayListUnmanaged(u8) = .empty;
+        var events: std.ArrayList(std.meta.Tag(dnd.DropEvent)) = .empty;
+        var mimes: std.ArrayList(u8) = .empty;
 
         fn clear() void {
             events.deinit(testing.allocator);
@@ -7036,17 +7430,24 @@ test "kitty dnd: effect reports registration, acceptance, and conclusion" {
             mimes = .empty;
         }
 
-        fn dragAndDrop(handler: *Handler, ev: kitty_dnd.Event) void {
+        var operation: dnd.Operation = .none;
+
+        fn drop(_: *Handler, ev: dnd.DropEvent) void {
             events.append(testing.allocator, ev) catch unreachable;
-            // Registration details are read from the terminal state.
-            if (ev == .registration) {
-                mimes.clearRetainingCapacity();
-                const state = handler.terminal.kitty_dnd orelse return;
-                var it = state.registeredMimes();
-                while (it.next()) |m| {
-                    mimes.appendSlice(testing.allocator, m) catch unreachable;
-                    mimes.append(testing.allocator, ',') catch unreachable;
-                }
+            const list = switch (ev) {
+                .registration => |r| r.mimes,
+                .acceptance => |a| a.mimes,
+                .concluded => |op| {
+                    operation = op;
+                    return;
+                },
+                .data_request => return,
+            };
+            mimes.clearRetainingCapacity();
+            var it = list.iterator();
+            while (it.next()) |m| {
+                mimes.appendSlice(testing.allocator, m) catch unreachable;
+                mimes.append(testing.allocator, ',') catch unreachable;
             }
         }
     };
@@ -7057,11 +7458,11 @@ test "kitty dnd: effect reports registration, acceptance, and conclusion" {
     defer t.deinit(testing.allocator);
 
     var handler: Handler = .init(&t);
-    handler.effects.drag_and_drop = &S.dragAndDrop;
+    handler.effects.drop = &S.drop;
     var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
     defer s.deinit();
 
-    // Registration with a MIME list, read back from the state.
+    // Registration with a MIME list.
     s.nextSlice("\x1B]72;t=a;image/png text/plain\x1B\\");
     try testing.expectEqual(@as(usize, 1), S.events.items.len);
     try testing.expect(S.events.items[0] == .registration);
@@ -7071,29 +7472,163 @@ test "kitty dnd: effect reports registration, acceptance, and conclusion" {
     {
         var aw: std.Io.Writer.Allocating = .init(testing.allocator);
         defer aw.deinit();
-        try t.kitty_dnd.?.dragDrop(testing.allocator, &aw.writer, .{
+        _ = try t.kitty_dnd.?.drop.dragDrop(testing.allocator, &aw.writer, .{
             .cell_x = 0,
             .cell_y = 0,
             .pixel_x = 0,
             .pixel_y = 0,
             .operations = .{ .copy = true },
-        }, &.{.{ .mime = "text/plain", .data = "x" }});
+        }, &.{"text/plain"});
     }
     s.nextSlice("\x1B]72;t=m:o=2;text/plain\x1B\\");
     try testing.expectEqual(@as(usize, 2), S.events.items.len);
     try testing.expect(S.events.items[1] == .acceptance);
+    try testing.expectEqualStrings("text/plain,", S.mimes.items);
 
     // Conclusion carries the performed operation.
     s.nextSlice("\x1B]72;t=r:o=2\x1B\\");
     try testing.expectEqual(@as(usize, 3), S.events.items.len);
-    try testing.expectEqual(kitty_dnd.Event.concluded_move, S.events.items[2]);
+    try testing.expect(S.events.items[2] == .concluded);
+    try testing.expectEqual(dnd.Operation.move, S.operation);
 
-    // Unregistration reports with the state gone.
+    // Unregistration reports with no MIME types.
     s.nextSlice("\x1B]72;t=A\x1B\\");
     try testing.expectEqual(@as(usize, 4), S.events.items.len);
     try testing.expect(S.events.items[3] == .registration);
     try testing.expect(t.kitty_dnd == null);
     try testing.expectEqualStrings("", S.mimes.items);
+}
+
+/// A drag effect for tests that only need OSC 72 processed.
+fn testIgnoreDrag(_: *Handler, _: dnd.DragEvent) void {}
+
+test "kitty dnd: drag offers refused without drag effect" {
+    const S = struct {
+        var pty: std.ArrayList(u8) = .empty;
+        fn writePty(_: *Handler, data: []const u8) void {
+            pty.appendSlice(testing.allocator, data) catch unreachable;
+        }
+    };
+    S.pty = .empty;
+    defer S.pty.deinit(testing.allocator);
+
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+    handler.effects.drop = &testIgnoreDrop;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    s.nextSlice("\x1B]72;t=o:x=1\x1B\\");
+    try testing.expect(t.kitty_dnd == null);
+    s.nextSlice("\x1B]72;t=P:x=-1\x1B\\");
+    try testing.expectEqualStrings(
+        "\x1b]72;t=E:m=0;EPERM:drag out is not supported by this terminal\x1b\\",
+        S.pty.items,
+    );
+}
+
+test "kitty dnd: drops ignored without drop effect" {
+    const S = struct {
+        var pty: std.ArrayList(u8) = .empty;
+        fn writePty(_: *Handler, data: []const u8) void {
+            pty.appendSlice(testing.allocator, data) catch unreachable;
+        }
+    };
+    S.pty = .empty;
+    defer S.pty.deinit(testing.allocator);
+
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    var handler: Handler = .init(&t);
+    handler.effects.write_pty = &S.writePty;
+    handler.effects.drag = &testIgnoreDrag;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // Drags work, so queries are answered, but registering for drops
+    // does nothing.
+    s.nextSlice("\x1B]72;t=a;text/plain\x1B\\");
+    try testing.expect(t.kitty_dnd == null);
+    s.nextSlice("\x1B]72;t=q\x1B\\");
+    try testing.expectEqualStrings("\x1b]72;t=q\x1b\\", S.pty.items);
+}
+
+test "kitty dnd: effect reports drag start and data" {
+    const S = struct {
+        var events: std.ArrayList(std.meta.Tag(dnd.DragEvent)) = .empty;
+        var bytes: std.ArrayList(u8) = .empty;
+        var status: dnd.DragEvent.Data.Status = .pending;
+
+        fn clear() void {
+            events.deinit(testing.allocator);
+            events = .empty;
+            bytes.deinit(testing.allocator);
+            bytes = .empty;
+        }
+
+        fn drag(_: *Handler, ev: dnd.DragEvent) void {
+            events.append(testing.allocator, ev) catch unreachable;
+            switch (ev) {
+                .offers => |enabled| testing.expect(enabled) catch unreachable,
+                .start => |offer| {
+                    testing.expect(offer.operations.copy) catch unreachable;
+                    testing.expect(!offer.operations.move) catch unreachable;
+                    testing.expectEqual(@as(usize, 2), offer.items.len) catch unreachable;
+                    testing.expectEqualStrings("text/plain", offer.items[0].mime) catch unreachable;
+                    testing.expectEqualStrings("hello", offer.items[0].pre_sent.?) catch unreachable;
+                    testing.expectEqualStrings("text/html", offer.items[1].mime) catch unreachable;
+                    testing.expect(offer.items[1].pre_sent == null) catch unreachable;
+                    testing.expectEqual(@as(usize, 0), offer.images.len) catch unreachable;
+                },
+                .data => |data| {
+                    testing.expectEqual(@as(u32, 1), data.index) catch unreachable;
+                    bytes.appendSlice(testing.allocator, data.bytes) catch unreachable;
+                    status = data.status;
+                },
+                .image, .cancel => {},
+            }
+        }
+    };
+    S.clear();
+    defer S.clear();
+
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    var handler: Handler = .init(&t);
+    handler.effects.drag = &S.drag;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // The program offers a drag with pre-sent data and starts it.
+    s.nextSlice("\x1B]72;t=o:x=1\x1B\\");
+    s.nextSlice("\x1B]72;t=o:o=1;text/plain text/html\x1B\\");
+    s.nextSlice("\x1B]72;t=p:x=0;aGVsbG8=\x1B\\");
+    s.nextSlice("\x1B]72;t=P:x=-1\x1B\\");
+    try testing.expectEqual(@as(usize, 2), S.events.items.len);
+    try testing.expect(S.events.items[1] == .start);
+
+    // The native drag started and a drop target wants the HTML, which
+    // the program sends in pieces.
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try t.kitty_dnd.?.drag.startResult(testing.allocator, &aw.writer, null);
+    try t.kitty_dnd.?.drag.requestData(&aw.writer, 1);
+    s.nextSlice("\x1B]72;t=e:y=1:m=1;PGh0\x1B\\");
+    s.nextSlice("\x1B]72;t=e:y=1:m=1;bWw+\x1B\\");
+    try testing.expectEqual(dnd.DragEvent.Data.Status.pending, S.status);
+    s.nextSlice("\x1B]72;t=e:y=1:m=0\x1B\\");
+    try testing.expectEqualStrings("<html>", S.bytes.items);
+    try testing.expectEqual(dnd.DragEvent.Data.Status.complete, S.status);
+    try testing.expectEqual(@as(usize, 5), S.events.items.len);
+
+    // The program cancels the drag.
+    s.nextSlice("\x1B]72;t=E:y=-1\x1B\\");
+    try testing.expect(S.events.items[S.events.items.len - 1] == .cancel);
 }
 
 /// Capture state for the Handler.paste tests below: every pty write and
@@ -7305,9 +7840,9 @@ test "paste: large text streams to the pty in chunks" {
 
     // Two full chunks and a partial one with the frame, never the
     // whole thing at once.
-    const data = "x" ** 10_000;
+    const data: [10_000]u8 = @splat('x');
     try testing.expect(try handler.paste(.{
-        .contents = .{ .memory = &.{.{ .mime = "text/plain", .data = data }} },
+        .contents = .{ .memory = &.{.{ .mime = "text/plain", .data = &data }} },
     }));
     const total = data.len + "\x1b[200~\x1b[201~".len;
     try testing.expectEqual(
@@ -7499,7 +8034,7 @@ test "paste: mode 5522 sends an event the program can read with" {
 
     // Listing packet: base64 of "text/plain image/png\n".
     var expected_buf: [256]u8 = undefined;
-    const expected = try std.fmt.bufPrint(
+    const expected = try std.mem.print(
         &expected_buf,
         "\x1b]5522;type=read:status=OK:pw={s}\x1b\\" ++
             "\x1b]5522;type=read:status=DATA:mime=Lg==:pw={s};dGV4dC9wbGFpbiBpbWFnZS9wbmcK\x1b\\" ++
@@ -7511,7 +8046,7 @@ test "paste: mode 5522 sends an event the program can read with" {
     // The program reads with the password and the name "Paste event":
     // the read arrives granted, exactly once.
     var read_buf: [256]u8 = undefined;
-    const read = try std.fmt.bufPrint(
+    const read = try std.mem.print(
         &read_buf,
         "\x1b]5522;type=read:pw={s}:name=UGFzdGUgZXZlbnQ=;dGV4dC9wbGFpbg==\x1b\\",
         .{pw_b64},

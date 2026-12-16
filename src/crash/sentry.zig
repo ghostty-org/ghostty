@@ -64,7 +64,7 @@ pub fn init(gpa: Allocator, environ_map: std.process.Environ.Map) !void {
     }
 
     // Not supported on Windows currently, doesn't build.
-    if (comptime builtin.os.tag == .windows) {
+    if (comptime builtin.target.os.tag == .windows) {
         var map = environ_map;
         map.deinit();
         return;
@@ -109,7 +109,7 @@ fn initThread(gpa: Allocator, environ_map_: std.process.Environ.Map) !void {
     // Right now, on Darwin, `std.Thread.setName` can only name the current
     // thread, and we have no way to get the current thread from within it,
     // so instead we use this code to name the thread instead.
-    if (builtin.os.tag.isDarwin()) {
+    if (builtin.target.os.tag.isDarwin()) {
         internal_os.macos.pthread_setname_np(&"sentry-init".*);
     }
 
@@ -141,15 +141,13 @@ fn initThread(gpa: Allocator, environ_map_: std.process.Environ.Map) !void {
     cache_dir_ = cache_dir;
     errdefer cache_dir_ = null;
 
+    // Neither the transport nor the options are freed on error here.
+    // The options take ownership of the transport, and `sentry_init`
+    // takes ownership of the options, freeing both itself if it fails.
+    // Nothing between here and `sentry_init` can fail, so freeing
+    // either one again would be a double free (#15519).
     const transport = sentry.Transport.init(&Transport.send);
-    // This will crash if the transport was never used so we avoid
-    // that for now. This probably leaks some memory but it'd be very
-    // small and a one time cost. Once this is fixed upstream we can
-    // remove this.
-    //errdefer transport.deinit();
-
     const opts = sentry.c.sentry_options_new();
-    errdefer sentry.c.sentry_options_free(opts);
     sentry.c.sentry_options_set_release_n(
         opts,
         build_config.version_string.ptr,
@@ -167,7 +165,7 @@ fn initThread(gpa: Allocator, environ_map_: std.process.Environ.Map) !void {
         cache_dir.len,
     );
 
-    if (comptime builtin.mode == .Debug) {
+    if (comptime builtin.mode == .debug) {
         // Debug logging for Sentry
         sentry.c.sentry_options_set_debug(opts, @intFromBool(true));
     }
@@ -189,7 +187,7 @@ fn cacheDir(io: std.Io, alloc: Allocator, environ_map: *const std.process.Enviro
     // On macOS, we prefer to use the NSCachesDirectory value to be
     // a more idiomatic macOS application. But if XDG env vars are set
     // we will respect them.
-    if (comptime builtin.os.tag == .macos) macos: {
+    if (comptime builtin.target.os.tag == .macos) macos: {
         const xdg_cache_home = environ_map.get("XDG_CACHE_HOME") orelse break :macos;
         if (xdg_cache_home.len > 0) {
             return try internal_os.macos.cacheDir(
@@ -212,7 +210,7 @@ fn cacheDir(io: std.Io, alloc: Allocator, environ_map: *const std.process.Enviro
 pub fn deinit() void {
     if (comptime !build_options.sentry) return;
 
-    if (comptime builtin.os.tag == .windows) return;
+    if (comptime builtin.target.os.tag == .windows) return;
 
     // If we're still initializing then wait for init to finish. This
     // is highly unlikely since init is a very fast operation but we want
@@ -350,7 +348,7 @@ pub const Transport = struct {
         // Build our final path and write to it.
         const path = try std.fs.path.join(alloc, &.{
             state_dir,
-            try std.fmt.allocPrint(alloc, "{s}.ghosttycrash", .{uuid.string()}),
+            try alloc.print("{s}.ghosttycrash", .{uuid.string()}),
         });
         const file = try std.Io.Dir.cwd().createFile(single_threaded.io(), path, .{});
         defer file.close(single_threaded.io());

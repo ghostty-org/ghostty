@@ -1,0 +1,35 @@
+name: Fetch the Nix dev shell
+description: >
+  Download or build a dev shell from the flake, retrying if that fails, so
+  that the steps that run in it afterwards find it already in the Nix store.
+  A failed download is then retried on its own, without also retrying a
+  failed build or test.
+inputs:
+  shell:
+    description: The flake reference of the dev shell, such as `.#fuzz`.
+    default: "."
+  attempts:
+    description: How many times to try before failing.
+    default: "3"
+runs:
+  using: composite
+  steps:
+    - name: Fetch the Nix dev shell
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        DEV_SHELL: ${{ inputs.shell }}
+        ATTEMPTS: ${{ inputs.attempts }}
+      run: |
+        for attempt in $(seq "$ATTEMPTS"); do
+          if nix develop "$DEV_SHELL" -c true; then
+            exit 0
+          fi
+          if [ "$attempt" -lt "$ATTEMPTS" ]; then
+            delay=$((attempt * 30))
+            echo "::warning::Fetching the dev shell failed (attempt $attempt of $ATTEMPTS), retrying in ${delay}s"
+            sleep "$delay"
+          fi
+        done
+        echo "::error::Fetching the dev shell failed after $ATTEMPTS attempts"
+        exit 1

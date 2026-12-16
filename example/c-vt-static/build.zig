@@ -19,6 +19,8 @@ pub fn build(b: *std.Build) void {
     // You'll want to use a lazy dependency here so that ghostty is only
     // downloaded if you actually need it.
     if (b.lazyDependency("ghostty", .{
+        .target = target,
+        .optimize = optimize,
         // Setting simd to false will force a pure static build that
         // doesn't even require libc, but it has a significant performance
         // penalty. If your embedding app requires libc anyway, you should
@@ -40,6 +42,6 @@ pub fn build(b: *std.Build) void {
     // Run
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run_cmd.addArgs(args);
+    run_cmd.addPassthruArgs();
     run_step.dependOn(&run_cmd.step);
 }

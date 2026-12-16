@@ -13,9 +13,25 @@ struct UpdateBadge: View {
     /// Current rotation angle for animated icon states
     @State private var rotationAngle: Double = 0
 
+    /// Task for auto-dismissing the "No Updates" state
+    @State private var resetTask: Task<Void, Never>?
+
     var body: some View {
         badgeContent
             .accessibilityLabel(model.text)
+            .onChange(of: model.state) { newState in
+                resetTask?.cancel()
+                if case .notFound(let notFound) = newState {
+                    resetTask = Task {
+                        try? await Task.sleep(for: .seconds(5))
+                        guard !Task.isCancelled, case .notFound = model.state else { return }
+                        model.state = .idle
+                        notFound.acknowledgement()
+                    }
+                } else {
+                    resetTask = nil
+                }
+            }
     }
 
     @ViewBuilder

@@ -29,10 +29,14 @@ jobs:
             /zig
 
       - name: Setup Nix
-        uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31.11.2
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           nix_path: nixpkgs=channel:nixos-unstable
-      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+          extra_nix_config: |
+            connect-timeout = 60
+            download-attempts = 10
+            accept-flake-config = true
+      - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
           name: ghostty
           authToken: "${{ secrets.CACHIX_AUTH_TOKEN }}"
@@ -61,6 +65,9 @@ jobs:
           source-dir: upload
           destination-dir: ./
 
+      - name: Fetch the Nix dev shell
+        uses: ./.github/actions/nix-develop-prefetch
+
       - name: Run zig fetch
         run: |
           nix develop -c zig fetch --save="iterm2_themes" "https://deps.files.ghostty.org/${{ steps.download.outputs.filename }}"
@@ -79,7 +86,7 @@ jobs:
         run: nix build .#ghostty
 
       - name: Create pull request
-        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           title: Update iTerm2 colorschemes
           base: main
@@ -87,9 +94,11 @@ jobs:
           commit-message: "deps: Update iTerm2 color schemes"
           add-paths: |
             build.zig.zon
-            build.zig.zon.nix
-            build.zig.zon.txt
-            build.zig.zon.json
+            deps/packages.nix
+            deps/packages.txt
+            deps/packages.json
+            deps/libghostty-vt.txt
+            deps/libghostty-vt-third-party.json
             flatpak/zig-packages.json
           body: |
             Upstream release: https://github.com/mbadolato/iTerm2-Color-Schemes/releases/tag/${{ steps.download.outputs.tag_name }}

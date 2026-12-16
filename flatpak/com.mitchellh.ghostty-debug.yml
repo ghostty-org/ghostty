@@ -1,6 +1,6 @@
 app-id: com.mitchellh.ghostty-debug
 runtime: org.gnome.Platform
-runtime-version: "50"
+runtime-version: "51"
 sdk: org.gnome.Sdk
 default-branch: tip
 command: ghostty
@@ -41,6 +41,7 @@ modules:
         -Doptimize=Debug
         -Dcpu=baseline
         -Dflatpak=true
+        -Dinstalled-exe-path=/app/bin/ghostty
         -Dstrip=false
         -fno-sys=oniguruma
         --prefix /app

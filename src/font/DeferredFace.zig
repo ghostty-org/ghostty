@@ -44,7 +44,11 @@ pub const Fontconfig = struct {
     /// presentation style are supported. They can be derived from pattern
     /// but are cached since they're frequently used.
     charset: *const fontconfig.CharSet,
-    langset: *const fontconfig.LangSet,
+
+    /// Fontconfig views strings and langsets as interchangeable and
+    /// may return either (really bad design if you ask me) as its public API.
+    /// Therefore we can't assume this is always a `*const fontconfig.LangSet`.
+    langset: fontconfig.Value,
 
     /// Variations to apply to this font.
     variations: []const font.face.Variation,
@@ -335,10 +339,15 @@ pub fn hasCodepoint(self: DeferredFace, cp: u32, p: ?Presentation) bool {
                 // If we have a presentation, check it matches
                 if (p) |desired| {
                     const emoji_lang = "und-zsye";
-                    const actual: Presentation = if (fc.langset.hasLang(emoji_lang))
-                        .emoji
-                    else
-                        .text;
+                    const is_emoji = switch (fc.langset) {
+                        .lang_set => |ls| ls.hasLang(emoji_lang),
+                        .string => |s| std.mem.eql(u8, s, emoji_lang),
+                        else => |v| v: {
+                            log.warn("fontconfig's pattern lang is neither a lang set or a string={}", .{v});
+                            break :v false;
+                        },
+                    };
+                    const actual: Presentation = if (is_emoji) .emoji else .text;
 
                     return desired == actual;
                 }
@@ -433,14 +442,14 @@ pub const Wasm = struct {
     }
 
     fn deferred_face_new_(ptr: [*]const u8, len: usize, presentation: u16) !*DeferredFace {
-        const font_str = try alloc.dupeZ(u8, ptr[0..len]);
+        const font_str = try alloc.dupeSentinel(u8, ptr[0..len], 0);
         errdefer alloc.free(font_str);
 
         var face: DeferredFace = .{
             .wc = .{
                 .alloc = alloc,
                 .font_str = font_str,
-                .presentation = @enumFromInt(presentation),
+                .presentation = @fromBackingInt(presentation),
             },
         };
         errdefer face.deinit();
@@ -479,7 +488,7 @@ test "fontconfig" {
 
     // Get a deferred face from fontconfig
     var def = def: {
-        var fc = discovery.Fontconfig.init(lib);
+        var fc = try discovery.Fontconfig.init(lib);
         defer fc.deinit();
         var it = try fc.discover(alloc, .{ .family = "monospace", .size = 12 });
         defer it.deinit();
@@ -511,7 +520,7 @@ test "coretext" {
 
     // Get a deferred face from fontconfig
     var def = def: {
-        var fc = discovery.CoreText.init(lib);
+        var fc = try discovery.CoreText.init(lib);
         var it = try fc.discover(alloc, .{ .family = "Monaco", .size = 12 });
         defer it.deinit();
         break :def (try it.next()).?;

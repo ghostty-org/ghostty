@@ -29,7 +29,7 @@ const Page = pagepkg.Page;
 const Row = pagepkg.Row;
 
 const log = std.log.scoped(.page_list);
-const native_freestanding = builtin.os.tag == .freestanding and
+const native_freestanding = builtin.target.os.tag == .freestanding and
     !builtin.target.cpu.arch.isWasm();
 
 /// The number of pages we preheat the page pool with. For operating systems
@@ -354,7 +354,7 @@ else untouched: {
 /// List of pins, known as "tracked" pins. These are pins that are kept
 /// up to date automatically through page-modifying operations.
 const PinSet = std.AutoArrayHashMapUnmanaged(*Pin, void);
-const PinPool = std.heap.memory_pool.Managed(Pin);
+const PinPool = std.heap.MemoryPool(Pin);
 
 /// The pool of memory used for a pagelist. This can be shared between
 /// multiple pagelists but it is not threadsafe.
@@ -388,7 +388,7 @@ pub const MemoryPool = struct {
     pub fn deinit(self: *MemoryPool) void {
         self.pages.deinit();
         self.nodes.deinit();
-        self.pins.deinit();
+        self.pins.deinit(self.alloc);
     }
 
     pub fn reset(self: *MemoryPool, mode: ResetMode) void {
@@ -448,6 +448,19 @@ page_compression: IncrementalCompressionState = .{},
 /// pair per page is a significant part of reflow cost. Always null
 /// outside of an in-progress reflow.
 recycle_node: ?*List.Node = null,
+
+/// The capacities that the last `grow_hint_pages` full pages before the
+/// last one needed for styles, graphemes, strings, and hyperlinks,
+/// measured by `utilizationCapacity` when `grow` moved past each of
+/// them. `grow` gives each new page the largest of these and what the
+/// page that just filled needed, so a new page reflects the last few
+/// full pages instead of only the last one. See `growCapacity` for why.
+///
+/// This is a ring: `grow_hint_next` is the slot the next need goes in.
+/// Slots are null until that many pages have filled up, and `reset`
+/// clears them. `growHint` combines them.
+grow_hints: [grow_hint_pages]?GrowHint = @splat(null),
+grow_hint_next: usize = 0,
 
 /// Limits for scrollback.
 limits: Limits,
@@ -667,7 +680,7 @@ pub fn init(
 
     // We always track our viewport pin to ensure this is never an allocation
     try tw.check(.viewport_pin);
-    const viewport_pin = try pool.pins.create();
+    const viewport_pin = try pool.pins.create(pool.alloc);
     viewport_pin.* = .{ .node = page_list.first.? };
 
     try tw.check(.viewport_pin_track);
@@ -764,7 +777,7 @@ fn initPages(
         // (WASM), the WasmAllocator reuses freed slots without zeroing since
         // only fresh memory.grow pages are guaranteed zero by the WASM spec.
         // On native, the OS page allocator (mmap) returns zeroed pages.
-        if (comptime std.debug.runtime_safety or builtin.os.tag == .freestanding)
+        if (comptime std.debug.runtime_safety or builtin.target.os.tag == .freestanding)
             @memset(page_buf, 0);
 
         // Initialize the first set of pages to contain our viewport so that
@@ -1037,6 +1050,10 @@ pub fn reset(self: *PageList) void {
     // Our total rows always goes back to the default
     self.total_rows = self.rows;
 
+    // The pages the hints were measured from are gone.
+    self.grow_hints = @splat(null);
+    self.grow_hint_next = 0;
+
     // Update all our tracked pins to point to our first page top-left
     // and mark them as garbage, because it got mangled in a way where
     // semantically it really doesn't make sense.
@@ -1112,7 +1129,7 @@ pub fn clone(
 
     // Create our viewport. In a clone, the viewport always goes
     // to the top.
-    const viewport_pin = try pool.pins.create();
+    const viewport_pin = try pool.pins.create(pool.alloc);
     var tracked_pins = try initTrackedPins(pool.alloc, viewport_pin);
     errdefer tracked_pins.deinit(pool.alloc);
 
@@ -1163,7 +1180,7 @@ pub fn clone(
                 if (p.node != chunk.node or
                     p.y < chunk.start or
                     p.y >= chunk.end) continue;
-                const new_p = try pool.pins.create();
+                const new_p = try pool.pins.create(pool.alloc);
                 new_p.* = p.*;
                 new_p.node = node;
                 new_p.y -= chunk.start;
@@ -1206,7 +1223,7 @@ pub fn clone(
             const last = result.pages.last.?;
             const page = last.page();
             const row = &page.rows.ptr(page.memory)[last.rows() - 1];
-            page.clearCells(row, 0, result.cols);
+            page.clearCells(row, 0, page.size.cols, .{});
         }
 
         // Update our total rows to be our row size.
@@ -1214,7 +1231,7 @@ pub fn clone(
     }
 
     // A clone can copy more history than its inherited line limit.
-    result.limits.enforce(&result, .lines);
+    result.limits.enforce(&result, .lines, .reclaim);
 
     result.assertIntegrity();
     return result;
@@ -1246,6 +1263,33 @@ pub const Resize = struct {
     /// rows back and would otherwise get out of sync with us.
     pull_scrollback: bool = true,
 
+    /// Rows to reflow as blank rows, because the caller is about to clear
+    /// them. The main use is a shell prompt that the shell redraws after
+    /// the terminal is resized.
+    ///
+    /// A column reflow normally rewraps text, so a two-row prompt might
+    /// take three rows at a narrower width. That breaks a shell redraw:
+    /// the shell moves the cursor up by the number of rows the prompt took
+    /// at the old width, so it would redraw over the wrong rows. With this
+    /// set, each of these rows becomes exactly one blank row that ends its
+    /// line, and the prompt keeps the row count it had before the resize.
+    /// Each row keeps its semantic prompt mark and its tracked pins.
+    ///
+    /// A resize that doesn't reflow leaves these rows unchanged, so the
+    /// caller must still clear them afterward. `start` is a tracked pin,
+    /// so it follows the row to wherever the resize moves it:
+    ///
+    /// ```zig
+    /// const start = try pages.trackPin(prompt_start);
+    /// defer pages.untrackPin(start);
+    /// try pages.resize(.{
+    ///     .cols = 40,
+    ///     .blank = .{ .start = start, .extent = .to_bottom },
+    /// });
+    /// // Clear the cells from start.* to the bottom of the screen.
+    /// ```
+    blank: ?Blank = null,
+
     pub const Cursor = struct {
         x: size.CellCountInt,
         y: size.CellCountInt,
@@ -1253,6 +1297,24 @@ pub const Resize = struct {
         /// When set, this pin preserves right-side blank cells up to the cursor
         /// during reflow.
         pin: ?*Pin = null,
+    };
+
+    /// The rows to reflow as blank. See `blank`.
+    pub const Blank = struct {
+        /// The first row. This must be a tracked pin (see `trackPin`).
+        start: *const Pin,
+
+        /// Which rows, starting at `start`.
+        extent: Extent,
+
+        pub const Extent = enum {
+            /// The row of `start` and the rows below it that its line
+            /// wraps onto.
+            line,
+
+            /// The row of `start` and every row below it.
+            to_bottom,
+        };
     };
 };
 
@@ -1284,7 +1346,7 @@ pub fn resize(self: *PageList, opts: Resize) Allocator.Error!void {
         try self.resizeWithoutReflow(opts);
         // Shrinking the active row count turns former active rows into
         // scrollback even without reflow, which can cross the line limit.
-        self.limits.enforce(self, .lines);
+        self.limits.enforce(self, .lines, .reclaim);
         return;
     }
 
@@ -1314,12 +1376,24 @@ pub fn resize(self: *PageList, opts: Resize) Allocator.Error!void {
         .lt => {
             // We first change our row count so that we have the proper amount
             // we can use when shrinking our cols.
+            const old_active_top = self.total_rows - self.rows;
             try self.resizeWithoutReflow(opts: {
                 var copy = opts;
                 copy.cols = self.cols;
                 break :opts copy;
             });
-            try self.resizeCols(cols, opts);
+
+            // Changing the row count doesn't move any content, only the top of
+            // the active area (e.g. when pulling down scrollback), so the
+            // cursor's row in the active area moves by the opposite amount.
+            var cols_opts = opts;
+            if (cols_opts.cursor) |*c| {
+                const screen_y = old_active_top + c.y;
+                const new_active_top = self.total_rows - self.rows;
+                if (screen_y >= new_active_top) c.y = @intCast(screen_y - new_active_top);
+            }
+
+            try self.resizeCols(cols, cols_opts);
         },
     }
 
@@ -1336,7 +1410,7 @@ pub fn resize(self: *PageList, opts: Resize) Allocator.Error!void {
     // Column reflow can change the physical history row count, and a row
     // resize can move the active boundary. Both may expose whole old pages
     // that are now eligible for line-limit pruning.
-    self.limits.enforce(self, .lines);
+    self.limits.enforce(self, .lines, .reclaim);
 }
 
 /// Resize the pagelist with reflow by adding or removing columns.
@@ -1478,8 +1552,32 @@ fn resizeCols(
     // Reflow all our rows.
     {
         var reflow_cursor: ReflowCursor = .init(first_rewritten_node);
+
+        // Check each row against `blank.start` before reflowing it,
+        // because reflowing that row moves the pin into the new pages.
+        var blank_start: ?*const Pin = if (opts.blank) |b| b.start else null;
+        var blanking = false;
+
         while (it.next()) |row| {
-            try reflow_cursor.reflowRow(
+            // A wrap flag can be left over from older output, so a line
+            // also ends at a row without a prompt mark.
+            if (blanking and opts.blank.?.extent == .line and
+                row.rowAndCell().row.semantic_prompt == .none) blanking = false;
+
+            if (blank_start) |p| {
+                if (p.node == row.node and p.y == row.y) {
+                    blanking = true;
+                    blank_start = null;
+                }
+            }
+
+            if (blanking) {
+                try reflow_cursor.reflowBlankRow(self, row);
+                switch (opts.blank.?.extent) {
+                    .line => blanking = row.rowAndCell().row.wrap,
+                    .to_bottom => {},
+                }
+            } else try reflow_cursor.reflowRow(
                 self,
                 row,
                 if (preserved_cursor) |c| c.tracked_pin else null,
@@ -1749,7 +1847,25 @@ const ReflowCursor = struct {
             self.new_rows -= 1;
         }
 
-        self.copyRowMetadata(src_row);
+        // A destination row takes the prompt mark of the source row that
+        // starts it. For example, widening from 4 to 8 columns joins a
+        // prompt row with its wrapped continuation, and the joined row is
+        // still the prompt start:
+        //
+        //   "$ ec" (.prompt)
+        //   "ho"   (.prompt_continuation)  ->  "$ echo" (.prompt)
+        //
+        // So a wrap continuation that joins the current destination row
+        // only sets the mark if that row has none. That keeps a prompt
+        // that starts partway through a row findable. With a pending wrap,
+        // the continuation starts the next row instead, and the loop below
+        // marks that row.
+        if (!src_row.wrap_continuation or
+            (!self.pending_wrap and
+                (self.x == 0 or self.page_row.semantic_prompt == .none)))
+        {
+            self.copyRowMetadata(src_row);
+        }
 
         var x: usize = 0;
         while (x < cols_len) {
@@ -1758,6 +1874,17 @@ const ReflowCursor = struct {
                 try self.cursorScrollOrNewPage(list, cap);
                 self.copyRowMetadata(src_row);
                 self.page_row.wrap_continuation = true;
+
+                // This row continues the source row, so it can't be a
+                // prompt start. Narrowing from 8 to 4 columns splits a
+                // prompt row into the same marks that printing it at 4
+                // columns would give:
+                //
+                //   "$ echo" (.prompt)  ->  "$ ec" (.prompt)
+                //                           "ho"   (.prompt_continuation)
+                if (self.page_row.semantic_prompt == .prompt) {
+                    self.page_row.semantic_prompt = .prompt_continuation;
+                }
             }
 
             // Fast path: bulk-copy a run of simple cells directly
@@ -1842,6 +1969,24 @@ const ReflowCursor = struct {
                     // Move our last row to a new page.
                     try self.moveLastRowToNewPage(list, cap);
 
+                    // The failed write may have left managed memory
+                    // in the destination cell, for example a grapheme
+                    // set before its hyperlink ran out of space, and
+                    // the row we just moved carried it along. Release
+                    // it so the retry starts from a clean cell rather
+                    // than setting the same grapheme twice. Styles are
+                    // copied last, after their own capacity check, so
+                    // a failed write never leaves one behind.
+                    const cell = self.page_cell;
+                    if (cell.hasGrapheme()) {
+                        self.page.clearGrapheme(cell);
+                        self.page.updateRowGraphemeFlag(self.page_row);
+                    }
+                    if (cell.hyperlink) {
+                        self.page.clearHyperlink(cell);
+                        self.page.updateRowHyperlinkFlag(self.page_row);
+                    }
+
                     // Do NOT increment x so that we retry writing
                     // the same existing cell.
                 },
@@ -1852,6 +1997,64 @@ const ReflowCursor = struct {
         if (!src_row.wrap) {
             self.new_rows += 1;
         }
+    }
+
+    /// Reflow the provided row in to this cursor as one blank row that
+    /// ends its line (see Resize.blank). The row keeps only its prompt
+    /// mark and its tracked pins. Its text is dropped, so it never wraps
+    /// onto a second row or joins the rows around it.
+    fn reflowBlankRow(
+        self: *ReflowCursor,
+        list: *PageList,
+        row: Pin,
+    ) Allocator.Error!void {
+        const src_page: *Page = row.node.page();
+        const src_row = row.rowAndCell().row;
+
+        // If this row continued a line that isn't blanked, then that line
+        // now ends at the row before this one.
+        if (self.new_rows == 0 and (self.x > 0 or self.pending_wrap)) {
+            self.new_rows = 1;
+        }
+
+        // A blank row with no prompt mark and no pins is deferred like
+        // any other blank row, so blank rows at the end are never
+        // written. A prompt row is kept even though it's blank, the
+        // same as in reflowRow.
+        keep: {
+            if (src_row.semantic_prompt != .none) break :keep;
+            for (list.tracked_pins.keys()) |p| {
+                if (p.node == row.node and p.y == row.y) break :keep;
+            }
+
+            self.new_rows += 1;
+            return;
+        }
+
+        // Write any rows we deferred. See reflowRow for the capacity.
+        const cap: Capacity = if (self.cap_memo) |memo| cap: {
+            if (memo.src_page == src_page) break :cap memo.cap;
+            break :cap self.computeAndMemoizeCap(src_page);
+        } else self.computeAndMemoizeCap(src_page);
+        while (self.new_rows > 0) {
+            try self.cursorScrollOrNewPage(list, cap);
+            self.new_rows -= 1;
+        }
+
+        self.copyRowMetadata(src_row);
+
+        // Pins keep their column, clamped to the new width. This includes
+        // the cursor. Unlike reflowRow, we don't keep the blank cells
+        // before the cursor, because they could wrap this row onto a
+        // second row.
+        for (list.tracked_pins.keys()) |p| {
+            if (p.node != row.node or p.y != row.y) continue;
+            p.node = self.node;
+            p.y = self.y;
+            p.x = @min(p.x, self.page.size.cols - 1);
+        }
+
+        self.new_rows += 1;
     }
 
     /// Compute and memoize the new-page capacity for the given source
@@ -2322,7 +2525,7 @@ const ReflowCursor = struct {
             // If our page can't support an additional cell
             // with a hyperlink then we increase capacity.
             if (self.page.hyperlinkCount() >= self.page.hyperlinkCapacity()) {
-                try self.increaseCapacity(list, .hyperlink_bytes);
+                try self.increaseCapacity(list, .hyperlink_cells);
             }
 
             // Ensure that the string alloc has sufficient capacity
@@ -2357,10 +2560,11 @@ const ReflowCursor = struct {
                 // call fails so we aren't leaking memory.
                 dst_link.free(self.page);
 
-                // If the add failed then either the set needs to grow
-                // or it needs to be rehashed. Either one of those can
-                // be accomplished by increasing capacity, either with
-                // no actual change or with an increased hyperlink cap.
+                // If the add failed then the set needs to grow, which
+                // increasing the hyperlink cap does. `NeedsRehash` only
+                // happens if the set's bookkeeping is wrong (safe builds
+                // panic instead), and increasing capacity with no
+                // actual change rebuilds it.
                 try self.increaseCapacity(list, switch (err) {
                     error.OutOfMemory => .hyperlink_bytes,
                     error.NeedsRehash => null,
@@ -2471,10 +2675,11 @@ const ReflowCursor = struct {
                 style,
                 cell.style_id,
             ) catch |err| id: {
-                // If the add failed then either the set needs to grow
-                // or it needs to be rehashed. Either one of those can
-                // be accomplished by increasing capacity, either with
-                // no actual change or with an increased style cap.
+                // If the add failed then the set needs to grow, which
+                // increasing the style cap does. `NeedsRehash` only
+                // happens if the set's bookkeeping is wrong (safe builds
+                // panic instead), and increasing capacity with no
+                // actual change rebuilds it.
                 try self.increaseCapacity(list, switch (err) {
                     error.OutOfMemory => .styles,
                     error.NeedsRehash => null,
@@ -2519,18 +2724,23 @@ const ReflowCursor = struct {
         return .success;
     }
 
-    /// Create a new page in the provided list with the provided
-    /// capacity then clone the row currently being worked on to
-    /// it and delete it from the old page. Places cursor in the
+    /// Create a new page in the provided list with at least the
+    /// provided capacity then clone the row currently being worked
+    /// on to it and delete it from the old page. Places cursor in the
     /// same position it was in in the old row in the new one.
     ///
     /// Asserts that the cursor is on the final row of the page.
     ///
-    /// Expects that the provided capacity is sufficient to copy
-    /// the row.
+    /// The caller doesn't need to size `cap` for the row. The new
+    /// page starts with the larger of `cap` and the old page's
+    /// capacity for styles, graphemes, hyperlinks and strings, and
+    /// grows from there until the row fits.
     ///
     /// If this is the only row in the page, the page is removed
     /// from the list after cloning the row.
+    ///
+    /// This fails only if the new page can't be allocated. The row
+    /// and the cursor stay where they were in that case.
     fn moveLastRowToNewPage(
         self: *ReflowCursor,
         list: *PageList,
@@ -2549,29 +2759,95 @@ const ReflowCursor = struct {
         const old_total_rows = self.total_rows;
         defer self.total_rows = old_total_rows;
 
-        try self.cursorNewPage(list, cap);
-        assert(self.node != old_node);
-        assert(self.y == 0);
+        // `cap` comes from the current source page, but the row we're
+        // moving was written into the old page, which may have grown
+        // past it: a wrapped line joined from several source pages can
+        // need more than any one of them. Give the new page at least
+        // the old page's managed memory so the row fits.
+        var new_cap: Capacity = new_cap: {
+            var c = cap;
+            inline for (.{
+                "styles",
+                "hyperlink_bytes",
+                "hyperlink_cells",
+                "grapheme_bytes",
+                "string_bytes",
+            }) |field| {
+                @field(c, field) = @max(
+                    @field(c, field),
+                    @field(old_page.capacity, field),
+                );
+            }
+            break :new_cap c;
+        };
+
+        // Clone the row into a page that isn't in the list yet. If the
+        // clone fails, we throw the page away and nothing else has
+        // changed, so there is nothing to undo.
+        const new_node = while (true) {
+            const new_node = try list.createPage(.{ .cap = new_cap });
+            const new_page: *Page = new_node.page();
+            new_page.size.rows = 1;
+            new_page.cloneRowFrom(
+                old_page,
+                new_page.getRow(0),
+                old_row,
+            ) catch |err| {
+                list.destroyNode(new_node);
+
+                // The old page's capacity is not always enough, even
+                // though the row fit there. Graphemes and hyperlink
+                // strings live in bitmap allocators, which hand out
+                // chunks from 64-chunk bitmap words, and an allocation
+                // can't span two words. How well a row packs depends
+                // on what was allocated before it.
+                //
+                // For example, a word with 12 chunks used by the row
+                // above takes four 13-chunk cells exactly. An empty
+                // word takes the same four cells and has 12 chunks
+                // left that a fifth can't use.
+                //
+                // Grow the dimension that ran out and try again.
+                grow: {
+                    const dim = IncreaseCapacity.forCloneError(
+                        err,
+                    ) orelse break :grow;
+                    new_cap = grownCapacity(
+                        old_page,
+                        new_cap,
+                        dim,
+                    ) catch break :grow;
+                    continue;
+                }
+
+                // We only get here for two errors that shouldn't
+                // happen. A set that needs a rehash, which an empty
+                // page never does. Or a dimension that can't grow,
+                // which means this one row needs more than a whole
+                // page. We can't safely recover from either.
+                log.err(
+                    "error cloning single row for moveLastRowToNewPage err={}",
+                    .{err},
+                );
+                @panic("unexpected copy row failure");
+            };
+
+            break new_node;
+        };
 
         // We have no cleanup for our old state from here on out. No failures!
         errdefer comptime unreachable;
 
-        // Restore the x position of the cursor.
-        self.cursorAbsolute(old_x, 0);
-
-        // Copy our old data. This should NOT fail because we have the
-        // capacity of the old page which already fits the data we requested.
-        self.page.cloneRowFrom(
-            old_page,
-            self.page_row,
-            old_row,
-        ) catch |err| {
-            log.err(
-                "error cloning single row for moveLastRowToNewPage err={}",
-                .{err},
-            );
-            @panic("unexpected copy row failure");
-        };
+        // Add the new page to the list and move the cursor to the same
+        // x position in it. Reinitializing the cursor on the new page
+        // clears `new_rows`, so we carry it across.
+        {
+            const new_rows = self.new_rows;
+            list.pages.insertAfter(old_node, new_node);
+            self.* = .init(new_node);
+            self.new_rows = new_rows;
+            self.cursorAbsolute(old_x, 0);
+        }
 
         // Move any tracked pins from that last row into this new node.
         {
@@ -2826,7 +3102,7 @@ fn resizeWithoutReflow(self: *PageList, opts: Resize) Allocator.Error!void {
                         // If the cut splits a wide char, clear its head too.
                         const cells = row.cells.ptr(page.memory);
                         const start = if (cells[cols - 1].wide == .wide) cols - 1 else cols;
-                        page.clearCells(row, start, self.cols);
+                        page.clearCells(row, start, self.cols, .{});
                     }
 
                     page.size.cols = cols;
@@ -2892,6 +3168,17 @@ fn resizeWithoutReflow(self: *PageList, opts: Resize) Allocator.Error!void {
             // Making rows larger we adjust our row count, and then grow
             // to the row count.
             .gt => gt: {
+                // We set self.rows to the new size before growing (so that
+                // grow() doesn't prune pages the active area needs), which
+                // means that until the last grow() the list holds fewer
+                // rows than the active area claims. A viewport pin in
+                // history can then appear to have too few rows below it,
+                // so the integrity check each grow() runs would fail on a
+                // state that is only temporary. The final state is checked
+                // by our caller once the resize is complete.
+                self.pauseIntegrityChecks(true);
+                defer self.pauseIntegrityChecks(false);
+
                 // If our rows increased and our cursor is NOT at the bottom,
                 // we want to try to preserve the y value of the old cursor.
                 // In other words, we don't want to "pull down" scrollback.
@@ -2994,7 +3281,7 @@ fn resizeWithoutReflowGrowCols(
     // Try to fit our new column size into our existing page capacity.
     // If that doesn't work then use a non-standard page with the
     // given columns.
-    const cap = page.capacity.adjust(
+    var cap = page.capacity.adjust(
         .{ .cols = cols },
     ) catch |err| err: {
         comptime assert(@TypeOf(err) == error{OutOfMemory});
@@ -3051,33 +3338,46 @@ fn resizeWithoutReflowGrowCols(
             page.size.rows,
         );
 
+        const prev_start = prev_page.size.rows;
         const src_rows = page.rows.ptr(page.memory)[0..len];
-        const dst_rows = prev_page.rows.ptr(prev_page.memory)[prev_page.size.rows..];
-        for (dst_rows, src_rows) |*dst_row, *src_row| {
-            prev_page.size.rows += 1;
-            copied += 1;
-            prev_page.cloneRowFrom(
-                page,
-                dst_row,
-                src_row,
-            ) catch {
-                // If an error happens, we undo our row copy and break out
-                // into creating a new page.
-                prev_page.size.rows -= 1;
-                copied -= 1;
-                break :prev;
-            };
+        const dst_rows = prev_page.rows.ptr(prev_page.memory)[prev_start..];
+        {
+            // As in Page.cloneFrom, check the page once after the loop
+            // rather than after every row.
+            prev_page.pauseIntegrityChecks(true);
+            defer prev_page.pauseIntegrityChecks(false);
+            for (dst_rows, src_rows) |*dst_row, *src_row| {
+                prev_page.size.rows += 1;
+                prev_page.cloneRowFrom(
+                    page,
+                    dst_row,
+                    src_row,
+                ) catch {
+                    // If an error happens, we undo this row's partial copy
+                    // and stop. The rows copied so far stay in prev and the
+                    // rest go into new pages below. The retired row must be
+                    // left in the default state (see resetRow).
+                    prev_page.resetRow(dst_row);
+                    prev_page.size.rows -= 1;
+                    break;
+                };
+                copied += 1;
+            }
         }
+        prev_page.assertIntegrity();
 
-        assert(copied == len);
+        assert(copied <= len);
         assert(prev_page.size.rows <= prev_page.capacity.rows);
 
-        // Remap any tracked pins that pointed to rows we just copied to prev.
+        // Remap any tracked pins that pointed to rows we just copied to
+        // prev. This must also run when the copy stopped early, since the
+        // loop below only remaps the rows it copies and the source page
+        // is destroyed at the end.
         const pin_keys = self.tracked_pins.keys();
         for (pin_keys) |p| {
-            if (p.node != chunk.node or p.y >= len) continue;
+            if (p.node != chunk.node or p.y >= copied) continue;
             p.node = prev_node;
-            p.y += prev_page.size.rows - len;
+            p.y += prev_start;
         }
     }
 
@@ -3107,7 +3407,6 @@ fn resizeWithoutReflowGrowCols(
     while (copied < page.size.rows) {
         const new_node = try self.createPage(.{ .cap = cap });
         const new_page = new_node.page();
-        defer new_page.assertIntegrity();
 
         // The length we can copy into the new page is at most the number
         // of rows in our cap. But if we can finish our source page we use that.
@@ -3117,31 +3416,61 @@ fn resizeWithoutReflowGrowCols(
         const y_start = copied;
         const src_rows = page.rows.ptr(page.memory)[y_start .. copied + len];
         const dst_rows = new_page.rows.ptr(new_page.memory)[0..len];
-        for (dst_rows, src_rows) |*dst_row, *src_row| {
-            new_page.size.rows += 1;
-            if (new_page.cloneRowFrom(
-                page,
-                dst_row,
-                src_row,
-            )) |_| {
+        const clone_err: ?Page.CloneFromError = err: {
+            // Check the page once when it is full, not after every row.
+            new_page.pauseIntegrityChecks(true);
+            defer new_page.pauseIntegrityChecks(false);
+            for (dst_rows, src_rows) |*dst_row, *src_row| {
+                new_page.size.rows += 1;
+                new_page.cloneRowFrom(
+                    page,
+                    dst_row,
+                    src_row,
+                ) catch |err| {
+                    // Undo this row's partial copy and stop. The retired
+                    // row must be left in the default state (see resetRow).
+                    new_page.resetRow(dst_row);
+                    new_page.size.rows -= 1;
+                    break :err err;
+                };
                 copied += 1;
-            } else |err| {
-                // I don't THINK this should be possible, because while our
-                // row count may diminish due to the adjustment, our
-                // prior capacity should have been sufficient to hold all the
-                // managed memory.
-                log.warn(
-                    "unexpected cloneRowFrom failure during resizeWithoutReflowGrowCols: {}",
-                    .{err},
-                );
-
-                // We can actually safely handle this though by exiting
-                // this loop early and cutting our copy short.
-                new_page.size.rows -= 1;
-                break;
             }
-        }
+            break :err null;
+        };
         const y_end = copied;
+
+        // A row can fail to clone even though the new page has the old
+        // page's capacity for everything but rows. Graphemes and hyperlink
+        // strings live in bitmap allocators, where an allocation can't
+        // span two bitmap words. cloneRowFrom allocates them in row order,
+        // which can pack worse than the order the old page allocated them
+        // in.
+        //
+        // If the page took at least one row, we keep it cut short and
+        // the failed row goes first into the next page. If it took none,
+        // another empty page of the same capacity would fail the same
+        // way, so grow the dimension that ran out and try again.
+        if (y_end == y_start) {
+            const err = clone_err.?;
+            self.destroyNode(new_node);
+
+            // The page was empty, so its sets never need a rehash. If
+            // they do, we're in no man's land and can't safely recover.
+            const dim = IncreaseCapacity.forCloneError(err) orelse {
+                log.err("resizeWithoutReflowGrowCols clone failed err={}", .{err});
+                @panic("unexpected clone failure");
+            };
+            log.debug(
+                "resizeWithoutReflowGrowCols clone failed, growing err={} dim={}",
+                .{ err, dim },
+            );
+            cap = grownCapacity(page, cap, dim) catch |e| {
+                comptime assert(@TypeOf(e) == error{OutOfSpace});
+                return error.OutOfMemory;
+            };
+            continue;
+        }
+        new_page.assertIntegrity();
 
         // Insert our new page
         self.pages.insertBefore(chunk.node, new_node);
@@ -3214,10 +3543,11 @@ fn trimTrailingBlankRows(
     const bl_pin = self.getBottomRight(.screen).?;
     var it = bl_pin.rowIterator(.left_up, null);
     while (it.next()) |row_pin| {
-        const cells = row_pin.cells(.all);
-
-        // If the row has any text then we're done.
-        if (pagepkg.Cell.hasTextAny(cells)) return trimmed;
+        // If the row has any text then we're done. A row marked blank
+        // has no text, so we don't need to read its cells.
+        const rac = row_pin.rowAndCell();
+        if (!rac.row.blank and
+            pagepkg.Cell.hasTextAny(row_pin.cells(.all))) return trimmed;
 
         // If our tracked pins are in this row then we cannot trim it
         // because it implies some sort of importance. If we trimmed this
@@ -3247,7 +3577,7 @@ fn trimTrailingBlankRows(
 
         row_pin.node.page().size.rows -= 1;
         if (row_pin.node.page().size.rows == 0) {
-            self.erasePage(row_pin.node);
+            self.erasePage(row_pin.node, .reclaim);
         } else {
             row_pin.node.page().assertIntegrity();
         }
@@ -3578,9 +3908,16 @@ pub fn scrollClear(self: *PageList) Allocator.Error!void {
             for (0..page.rows()) |i| {
                 const rev_i = page.rows() - i - 1;
                 const row = rows[rev_i];
-                const cells = row.cells.ptr(current_page.memory)[0..self.cols];
-                for (cells) |cell| {
-                    if (!cell.isEmpty()) break :non_empty self.rows - n;
+
+                // A row marked blank holds only zero cells, which are
+                // empty, so we don't need to read them. Shells that
+                // clear this way (`CSI 22 J`, or `CSI 2 J` at a prompt)
+                // usually have mostly blank rows below the content.
+                if (!row.blank) {
+                    const cells = row.cells.ptr(current_page.memory)[0..self.cols];
+                    if (!pagepkg.Cell.isEmptyAll(cells)) {
+                        break :non_empty self.rows - n;
+                    }
                 }
 
                 n += 1;
@@ -3729,6 +4066,8 @@ pub const SplitError = error{
 /// above" by splitting the row following the desired split row.
 ///
 /// Since the split happens below the pin, the pin remains valid.
+///
+/// The new page is dirty if the original page was.
 pub fn split(
     self: *PageList,
     p: Pin,
@@ -3804,6 +4143,11 @@ pub fn split(
         page.resetRow(row);
     }
     page.size.rows -= y_end - y_start;
+
+    // A dirty page means that all of its rows are dirty. That is
+    // still true for the rows we moved, and copying them didn't
+    // copy the page's flag.
+    target.page().dirty = page.dirty;
 
     self.pages.insertAfter(original_node, target);
 }
@@ -3976,7 +4320,7 @@ pub fn setMaxBytes(self: *PageList, max: ?usize) void {
     defer self.assertIntegrity();
 
     self.limits.set(.bytes, max);
-    self.limits.enforce(self, .bytes);
+    self.limits.enforce(self, .bytes, .reclaim);
     if (self.limits.bytes.explicit == 0) self.viewport = .active;
 }
 
@@ -3990,7 +4334,7 @@ pub fn setMaxLines(self: *PageList, max: ?usize) void {
     defer self.assertIntegrity();
 
     self.limits.set(.lines, max);
-    self.limits.enforce(self, .lines);
+    self.limits.enforce(self, .lines, .reclaim);
 }
 
 /// Grow the active area by exactly one row.
@@ -4023,19 +4367,27 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
 
         // Growing inside the last page moves the active boundary without
         // allocating; that alone can make the first page wholly historical.
-        self.limits.enforce(self, .lines);
+        // At a steady line limit this prunes one page for every page of
+        // output, and the next new page takes the pruned item straight
+        // back out of the pool, so keep its memory.
+        self.limits.enforce(self, .lines, .retain);
         return null;
     }
 
     // Slower path: we have no space, we need to allocate a new page.
 
     // Get the layout first so our failable work is done early.
-    // We'll need this for both paths.
-    const cap = initialCapacity(self.cols);
+    // We'll need this for both paths. `grow_hints` is only updated once
+    // the new page exists (see `GrowCapacity.need`).
+    const grow_cap = self.growCapacity(last);
+    const cap = grow_cap.cap;
+    const layout = Page.layout(cap);
+    const pooled = layout.total_size <= std_size;
+    const new_size = if (pooled) PagePool.item_size else layout.total_size;
 
     // If allocation would exceed our max size, we prune the first page.
-    // We don't need to reallocate because we can simply reuse that first
-    // page.
+    // When the first page and the new page both come from the pool, we
+    // reuse the first page's pool item instead of allocating a new one.
     //
     // We only take this path if we have more than one page since pruning
     // reuses the popped page. It is possible to have a single page and
@@ -4043,7 +4395,7 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
     // initial allocation.
     if (self.pages.first != null and
         self.pages.first != self.pages.last and
-        self.page_size + PagePool.item_size > self.limits.max(.bytes))
+        self.page_size + new_size > self.limits.max(.bytes))
     prune: {
         const first = self.pages.popFirst().?;
         assert(first != last);
@@ -4090,8 +4442,13 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
         self.viewport_pin.garbage = false;
 
         switch (first.owned) {
-            // Pool-owned pages are reused below.
-            .pool => {},
+            // Pool-owned pages are reused below, but only if the new
+            // layout fits in a pool item. A capacity carried over from
+            // earlier pages (see growCapacity) might not.
+            .pool => if (!pooled) {
+                self.destroyNode(first);
+                break :prune;
+            },
 
             // Heap-owned pages can't be reused because they may be
             // any size (larger or smaller than a standard page), so
@@ -4102,17 +4459,30 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
             },
         }
 
-        // Reset our memory
-        const buf = first.restore(.discard).memory;
-        @memset(buf, 0);
-        assert(buf.len <= std_size);
+        // Reset our memory. The new layout may be larger than the old
+        // one, so we lay it out over the whole pool item, as createPage
+        // does when it recycles a page. Only the old layout's bytes can
+        // be dirty, since every path that gives up a pool item zeroes
+        // the bytes it used.
+        const old_memory = first.restore(.discard).memory;
+        assert(old_memory.len <= std_size);
+        assert(layout.total_size <= std_size);
+        const item: *align(std.heap.page_size_min) [std_size]u8 =
+            @ptrCast(@alignCast(old_memory.ptr));
+        @memset(old_memory, 0);
+        if (comptime build_options.slow_runtime_safety) {
+            // Check that the rest of the item is zero. verifyIntegrity
+            // can't catch stale bytes because they look like page data.
+            assert(std.mem.allEqual(u8, item[old_memory.len..], 0));
+        }
 
         // Initialize our new page and reinsert it as the last
-        first.data = .{ .resident = .initBuf(.init(buf), Page.layout(cap)) };
+        first.data = .{ .resident = .initBuf(.init(item), layout) };
         const page = first.page();
         page.size.rows = 1;
         self.pages.insertAfter(last, first);
         self.total_rows += 1;
+        self.pushGrowHint(grow_cap.need, grow_cap.used);
 
         // Reusing the node gives it a fresh generation. Do not begin a new
         // page_serial_epoch here: generations are not monotonic in list order,
@@ -4121,14 +4491,20 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
         first.serial = self.page_serial;
         self.page_serial += 1;
 
-        // In this case we do NOT need to update page_size because
-        // we're reusing an existing page so nothing has changed.
+        // We don't update page_size. A pool-owned page always counts as
+        // one pool item, whatever its layout.
 
         page.assertIntegrity();
 
+        // An earlier grow may have left us over the byte limit, because
+        // pruning would have cut into the active area (see the trimming
+        // costs in growCapacity). Reuse swaps one pool item for another,
+        // so it can't fix that on its own. Enforce the limit here.
+        self.limits.enforce(self, .bytes, .reclaim);
+
         // Byte-limit recycling may leave history above the independent line
         // limit, so enforce it after the recycled page becomes the new tail.
-        self.limits.enforce(self, .lines);
+        self.limits.enforce(self, .lines, .reclaim);
         return first;
     }
 
@@ -4137,27 +4513,440 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
     // we don't errdefer this because we've added it to the linked
     // list and its fine to have dangling unused pages.
     self.pages.append(next_node);
+    self.pushGrowHint(grow_cap.need, grow_cap.used);
     const page = next_node.page();
     page.size.rows = 1;
-
-    // We should never be more than our max size here because we've
-    // verified the case above.
     page.assertIntegrity();
 
     // Record the increased row count
     self.total_rows += 1;
 
+    // The prune above removes at most one old page for this new one,
+    // and the two may differ in size. A pooled page is always one pool
+    // item, while a heap page is as large as its capacity. If a larger
+    // page replaced a smaller one we can be over the byte limit, so
+    // remove more history until we are back under it.
+    self.limits.enforce(self, .bytes, .reclaim);
+
     // Appending a page can cross the line limit and can make the oldest
-    // active-boundary page wholly historical.
-    self.limits.enforce(self, .lines);
+    // active-boundary page wholly historical. As in the fast path above,
+    // the next new page reuses the pruned item, so keep its memory.
+    self.limits.enforce(self, .lines, .retain);
     return next_node;
 }
+
+/// Choose the capacity for a page that `grow` is about to append after
+/// `last`, the page that just filled up.
+///
+/// The grid size (cols and rows) is always the standard one from
+/// `initialCapacity`. The other dimensions (styles, graphemes, strings,
+/// and hyperlinks) hold variable-size data. When a page runs out of room
+/// in one of them, `increaseCapacity` doubles that dimension and copies
+/// the whole page into a new, larger page. That copy is expensive. If
+/// every new page started over from the standard capacity, output with
+/// many styles or hyperlinks would pay for those copies again on every
+/// page, around ten copies per page in practice.
+///
+/// Instead, each new page starts from what recent pages used:
+///
+///   1. `utilizationCapacity` measures `last`. A dimension that was well
+///      used keeps its capacity, and one that was mostly empty shrinks
+///      back toward the standard size. See `DimensionUsage.nextCapacity`.
+///   2. Each dimension is raised to at least what the `grow_hint_pages`
+///      pages before `last` needed (`grow_hints`), as long as `last`
+///      still used the dimension. Usage varies from page to page even
+///      when the output is steady, and a few light pages should not
+///      throw away capacity that the next heavy page will need again.
+///      Random OSC 8 output, for example, puts between 700 and 10000
+///      linked cells on a page, and with a one-page memory about one
+///      page in nine shrank the hyperlink map after a light page and
+///      grew it again, copying the whole page, on the next heavy one.
+///      Remembering three pages makes that about one page in ninety.
+///      If `last` and the page before it used none of a dimension,
+///      only the page before `last` counts, so output that stops using
+///      a dimension gets standard pages again as quickly as before.
+///
+/// For example, suppose a program draws a few hundred unique styles on
+/// every screen. The first page grows its style capacity a few times.
+/// Every page after that starts with the larger capacity and never needs
+/// to grow. Once the output goes back to plain text, two full pages of
+/// plain text are enough for new pages to return to the standard size.
+///
+/// A page with the standard capacity comes from the memory pool. When
+/// the carried capacity is too large for a pool item, this gives the
+/// page fewer rows so that it still fits, as long as that keeps at least
+/// 90% of the rows per byte that a heap page with all its rows would
+/// have. Every page has a block of storage for styles, graphemes,
+/// strings, and hyperlinks in addition to its rows, so fewer rows in the
+/// same memory means less scrollback per byte. For example, if the heap
+/// page would be 1.5 times the size of a pool item and hold 215 rows,
+/// the pooled page must hold at least 215 / 1.5 * 0.9 = 129 rows.
+///
+/// Otherwise the page is allocated on the heap at its full size, just
+/// like a page that `increaseCapacity` grew. If even that would exceed
+/// the maximum page size, this returns the standard capacity.
+///
+/// Trimming rows has two costs:
+///
+///   - A trimmed page can have as few as about 68% of the standard rows,
+///     so it holds less scrollback per pool item. Heap pages keep all
+///     their rows, but each is its own allocation that `grow` can't
+///     reuse in place. On styled output that meant hundreds of times
+///     more allocations for about the same scrollback per byte.
+///   - A tall terminal may need more trimmed pages to hold its active
+///     area than the minimum byte limit allows (see `Limits.minMaxSize`).
+///     The page list then stays one pool item over the limit until new
+///     pages are standard again. Using heap pages there instead kept the
+///     limit but was about 17% slower.
+///
+/// This doesn't change the PageList. `grow` stores the returned `need`
+/// in `grow_hints` once the new page exists.
+fn growCapacity(self: *const PageList, last: *List.Node) GrowCapacity {
+    const need = self.utilizationCapacity(last);
+
+    // A compressed page can't be inspected, so it counts as using
+    // every dimension.
+    const used: GrowHint.Used = if (last.pageIfResident()) |p|
+        .init(p.usage())
+    else
+        .all;
+
+    const cap: Capacity = cap: {
+        var cap = need;
+        const all = self.growHint() orelse break :cap cap;
+        const newest = self.grow_hints[
+            (self.grow_hint_next + grow_hint_pages - 1) % grow_hint_pages
+        ].?;
+        inline for (.{
+            "styles",
+            "grapheme_bytes",
+            "string_bytes",
+            "hyperlink_bytes",
+            "hyperlink_cells",
+        }) |f| {
+            // A page that uses a dimension at all may just be a light
+            // page of a steady stream, and so may a single page that
+            // uses none of it (random link output has one such page
+            // in ten). Either gets what any remembered page needed.
+            // Two pages in a row that use none of it are more likely
+            // the end of that kind of output, so only the page before
+            // `last` counts, and the next page is standard again.
+            const hint = if (@field(used, f) or @field(newest.used, f))
+                @field(all, f)
+            else
+                @field(newest.need, f);
+            @field(cap, f) = @max(@field(cap, f), hint);
+        }
+        break :cap cap;
+    };
+
+    // Prefer a pooled page. Pool items are all the same size, so the
+    // prune path in `grow` can reuse them in place instead of freeing
+    // one allocation and making another. If the page doesn't fit in one,
+    // trade rows for it when that keeps enough rows per byte.
+    const heap_size = Page.layout(cap).total_size;
+    if (heap_size > std_size) pool: {
+        // This is null if the other storage alone leaves no room for a
+        // row. Since `cap` doesn't fit, the result has fewer rows.
+        const fitted = cap.fitRows(std_size) orelse break :pool;
+
+        // Check rows / std_size >= 0.9 * cap.rows / heap_size without
+        // dividing. This uses 64-bit math because on 32-bit targets
+        // (wasm32) the right side overflows for terminals narrower than
+        // about 37 columns.
+        const rows: u64 = fitted.rows;
+        if (rows * heap_size * 10 < @as(u64, cap.rows) * std_size * 9) break :pool;
+
+        return .{ .cap = fitted, .need = need, .used = used };
+    }
+
+    if (heap_size > size.max_page_size) return .{
+        .cap = initialCapacity(self.cols),
+        .need = need,
+        .used = used,
+    };
+    return .{ .cap = cap, .need = need, .used = used };
+}
+
+/// How many full pages before the last one `growCapacity` remembers.
+/// See `grow_hints`.
+const grow_hint_pages = 3;
+
+/// What one remembered page needed and which dimensions it used.
+const GrowHint = struct {
+    need: Capacity,
+    used: Used,
+
+    /// One flag per `Capacity` dimension that `utilizationCapacity`
+    /// measures: whether a page used any of it.
+    pub const Used = struct {
+        styles: bool,
+        grapheme_bytes: bool,
+        string_bytes: bool,
+        hyperlink_bytes: bool,
+        hyperlink_cells: bool,
+
+        pub const all: Used = .{
+            .styles = true,
+            .grapheme_bytes = true,
+            .string_bytes = true,
+            .hyperlink_bytes = true,
+            .hyperlink_cells = true,
+        };
+
+        pub fn init(usage: Page.Usage) Used {
+            return .{
+                .styles = usage.styles.used > 0,
+                .grapheme_bytes = usage.grapheme_bytes.used > 0,
+                .string_bytes = usage.string_bytes.used > 0,
+                .hyperlink_bytes = usage.hyperlink_set.used > 0,
+                .hyperlink_cells = usage.hyperlink_map.used > 0,
+            };
+        }
+    };
+};
+
+/// Remember what a page that just filled up needed, dropping the
+/// oldest remembered page.
+fn pushGrowHint(self: *PageList, need: Capacity, used: GrowHint.Used) void {
+    self.grow_hints[self.grow_hint_next] = .{ .need = need, .used = used };
+    self.grow_hint_next = (self.grow_hint_next + 1) % grow_hint_pages;
+}
+
+/// The largest capacity, dimension by dimension, that any remembered
+/// page needed, or null if no page has filled up yet.
+fn growHint(self: *const PageList) ?Capacity {
+    var result: ?Capacity = null;
+    for (self.grow_hints) |maybe| {
+        const hint = (maybe orelse continue).need;
+        const acc = &(result orelse {
+            result = hint;
+            continue;
+        });
+        acc.styles = @max(acc.styles, hint.styles);
+        acc.grapheme_bytes = @max(acc.grapheme_bytes, hint.grapheme_bytes);
+        acc.string_bytes = @max(acc.string_bytes, hint.string_bytes);
+        acc.hyperlink_bytes = @max(acc.hyperlink_bytes, hint.hyperlink_bytes);
+        acc.hyperlink_cells = @max(acc.hyperlink_cells, hint.hyperlink_cells);
+        result = acc.*;
+    }
+    return result;
+}
+
+/// The result of `growCapacity`.
+const GrowCapacity = struct {
+    /// The capacity for the new page.
+    cap: Capacity,
+
+    /// The capacity that `last` needed, which `grow` remembers in
+    /// `grow_hints`.
+    ///
+    /// `grow` stores it only after the new page exists. Creating the page
+    /// can fail with OutOfMemory, and callers such as the stream handler
+    /// then retry `grow`. The retry must still see the hint from the page
+    /// before `last`, or a single light page could drop a carried
+    /// capacity.
+    need: Capacity,
+
+    /// Which dimensions `last` used at all.
+    used: GrowHint.Used,
+};
+
+/// Return the capacity that a new page should have to hold the same kind
+/// of content as `node`.
+///
+/// The grid size is the standard one for this PageList's column count.
+/// Styles, graphemes, strings, and hyperlinks are each measured against
+/// what `node` has room for and passed to `DimensionUsage.nextCapacity`,
+/// which decides whether the new page keeps the capacity of `node` or
+/// shrinks.
+///
+/// Usage is compared per row. `growCapacity` can give a page fewer rows
+/// than the standard so that it fits in a pool item, and the same output
+/// on fewer rows fills less of the page's storage. Each amount is scaled
+/// to the standard row count first (see `scaleUsage`), since that is the
+/// row count the new page gets.
+///
+/// For example, if the standard is 600 rows, a page trimmed to 450 rows
+/// that uses 30% of its string storage counts as using 40%. That is over
+/// a third, so the new page keeps the storage. Without scaling it would
+/// shrink, and the next full page of the same output would run out of
+/// room and have to grow by copying itself.
+///
+/// A compressed page can't be inspected without restoring it, so it is
+/// treated as needing only the standard capacity.
+fn utilizationCapacity(self: *const PageList, node: *List.Node) Capacity {
+    var cap = initialCapacity(self.cols);
+    const page = node.pageIfResident() orelse return cap;
+    const prev = page.capacity;
+
+    // Scale by the rows in use, since that is what the usage describes.
+    // `grow` only measures full pages, where this equals `prev.rows`.
+    const usage = scaleUsage(page.usage(), page.size.rows, cap.rows);
+
+    // `Capacity.styles` is not a style count. It is the size requested
+    // for the style set's hash table, so `capacityForCount` converts the
+    // number of styles we want into that unit.
+    cap.styles = @intCast(DimensionUsage.nextCapacity(.{
+        .prev = prev.styles,
+        .standard = cap.styles,
+        .usage = usage.styles,
+        .request = @TypeOf(page.styles).capacityForCount(headroom(usage.styles.used)),
+        .max = std.math.maxInt(size.StyleCountInt),
+    }));
+
+    // Graphemes and strings are measured in bytes, the same unit as
+    // their capacity fields.
+    cap.grapheme_bytes = @intCast(DimensionUsage.nextCapacity(.{
+        .prev = prev.grapheme_bytes,
+        .standard = cap.grapheme_bytes,
+        .usage = usage.grapheme_bytes,
+        .request = headroom(usage.grapheme_bytes.used),
+        .max = std.math.maxInt(size.GraphemeBytesInt),
+    }));
+    cap.string_bytes = @intCast(DimensionUsage.nextCapacity(.{
+        .prev = prev.string_bytes,
+        .standard = cap.string_bytes,
+        .usage = usage.string_bytes,
+        .request = headroom(usage.string_bytes.used),
+        .max = std.math.maxInt(size.StringBytesInt),
+    }));
+
+    // Hyperlinks have two tables with their own capacity fields: the
+    // set of unique hyperlinks, sized in bytes, and the map from cells
+    // to hyperlinks, sized in cells. Like `Capacity.styles`, the set's
+    // field is not a count, so `hyperlinkBytesForCount` converts the
+    // number of hyperlinks we want into bytes.
+    //
+    // A page that has any links carries a set of at least
+    // `hyperlink_set_carry_min` items. The number of unique links on a
+    // page varies a lot from one page to the next (random OSC 8 output
+    // has 4 to 12 per page) while the standard set holds 4, so without
+    // a floor the set shrinks after a light page and the next heavy
+    // page grows it again by cloning the whole page. The floor costs
+    // about 2 KB on a page that is already carrying link storage.
+    cap.hyperlink_bytes = @intCast(DimensionUsage.nextCapacity(.{
+        .prev = prev.hyperlink_bytes,
+        .standard = cap.hyperlink_bytes,
+        .usage = usage.hyperlink_set,
+        .request = if (usage.hyperlink_set.used == 0)
+            0
+        else
+            Page.hyperlinkBytesForCount(@max(
+                headroom(usage.hyperlink_set.used),
+                hyperlink_set_carry_min,
+            )),
+        .max = std.math.maxInt(size.HyperlinkCountInt),
+    }));
+    cap.hyperlink_cells = @intCast(DimensionUsage.nextCapacity(.{
+        .prev = prev.hyperlink_cells,
+        .standard = cap.hyperlink_cells,
+        .usage = usage.hyperlink_map,
+        .request = headroom(usage.hyperlink_map.used),
+        .max = std.math.maxInt(size.HyperlinkCountInt),
+    }));
+
+    return cap;
+}
+
+/// Return `usage`, measured on a page with `from_rows` rows, as it would
+/// be on a page with `to_rows` rows holding the same content per row.
+/// Only the amounts used change. For example, 300 of 1000 styles in use
+/// on 450 rows becomes 400 of 1000 on 600 rows:
+///
+///     const scaled = scaleUsage(page.usage(), 450, 600);
+///
+/// Each amount is capped at its capacity so it stays in the range that
+/// `Page.usage` returns. The cap never changes what
+/// `DimensionUsage.nextCapacity` decides, because any amount over a third
+/// of the capacity keeps it.
+fn scaleUsage(usage: Page.Usage, from_rows: usize, to_rows: usize) Page.Usage {
+    if (from_rows == 0) return usage;
+    var result = usage;
+    inline for (@typeInfo(Page.Usage).@"struct".field_names) |name| {
+        const amount = &@field(result, name);
+        const scaled = @as(u64, amount.used) * to_rows / from_rows;
+        amount.used = @intCast(@min(scaled, amount.capacity));
+    }
+    return result;
+}
+
+/// The fewest unique hyperlinks a carried capacity makes room for on a
+/// page that has any. See `utilizationCapacity`.
+const hyperlink_set_carry_min = 32;
+
+/// Return `used` plus 50%. This leaves room for a page that is somewhat
+/// fuller than the last one, and for the rounding that `Page.layout`
+/// applies to each dimension (hash tables round up to a power of two,
+/// for example).
+///
+/// This is a really simple function but its called a handful of times
+/// and gives us one location to change policy.
+inline fn headroom(used: usize) usize {
+    return used + used / 2;
+}
+
+/// How much of one capacity dimension a page that just filled up used.
+const DimensionUsage = struct {
+    /// The previous page's value for this dimension's `Capacity` field.
+    prev: usize,
+
+    /// The standard value for this dimension's `Capacity` field.
+    standard: usize,
+
+    /// How much of this dimension's storage the previous page's contents
+    /// use, out of how much it had after `Page.layout` rounded it. This
+    /// can be in a different unit than `prev`. The amount used is scaled
+    /// to the standard row count (see `utilizationCapacity`).
+    usage: Page.Usage.Amount,
+
+    /// The `Capacity` field value that holds `headroom(usage.used)`.
+    /// This is in the same unit as `prev`.
+    request: usize,
+
+    /// The largest value the `Capacity` field's integer type can hold.
+    max: usize,
+
+    /// Return the value of this dimension's `Capacity` field for the
+    /// next page.
+    ///
+    /// If the previous page used at least a third of its capacity, the
+    /// next page gets the same capacity. Since `increaseCapacity` doubles
+    /// a dimension when it runs out, a page that really needed its
+    /// capacity uses about half of it or more. A third leaves some margin
+    /// for a page that happens to be lighter than the one before it.
+    ///
+    /// If the previous page used less than a third, its capacity was left
+    /// over from a burst and shrinks to `headroom(usage.used)`, which is 50%
+    /// more than what the contents use. The result is never below the
+    /// standard value.
+    ///
+    /// For example, say the previous page had 16384 bytes of string
+    /// storage, where the standard is 2048 bytes:
+    ///
+    ///   - With 6000 bytes in use, the next page keeps 16384 bytes.
+    ///   - With 3000 bytes in use, the next page asks for 4500 bytes.
+    ///   - With 1000 bytes in use, the next page would ask for 1500
+    ///     bytes, so it gets the standard 2048 bytes instead.
+    ///
+    /// It only shrinks when the capacity is clearly unused, rather than
+    /// always sizing the next page from its usage. Usage that sits just
+    /// below a power of two would otherwise shrink the capacity on one
+    /// page and grow it again on the next.
+    fn nextCapacity(self: DimensionUsage) usize {
+        if (self.usage.used * 3 < self.usage.capacity) {
+            return @min(@max(self.request, self.standard), self.max);
+        }
+        return @min(@max(self.prev, self.standard), self.max);
+    }
+};
 
 /// Possible dimensions to increase capacity for.
 pub const IncreaseCapacity = enum {
     styles,
     grapheme_bytes,
     hyperlink_bytes,
+    hyperlink_cells,
     string_bytes,
 
     /// Returns the capacity dimension that must be increased for the
@@ -4178,10 +4967,13 @@ pub const IncreaseCapacity = enum {
             error.StringAllocOutOfMemory,
             => .string_bytes,
 
-            // Increase hyperlink memory
+            // Increase hyperlink set memory
             error.HyperlinkSetOutOfMemory,
-            error.HyperlinkMapOutOfMemory,
             => .hyperlink_bytes,
+
+            // Increase hyperlink map memory
+            error.HyperlinkMapOutOfMemory,
+            => .hyperlink_cells,
 
             // Increase grapheme memory
             error.GraphemeMapOutOfMemory,
@@ -4215,7 +5007,8 @@ pub const IncreaseCapacityError = error{
 /// Adjustment can be null if you want to recreate, reclone the page
 /// with the same capacity. This is a special case used for rehashing since
 /// the logic is otherwise the same. In this case, OutOfMemory is the
-/// only possible error.
+/// only likely error; OutOfSpace is possible only if the clone needs
+/// more grapheme or string memory than the page can grow to (see below).
 pub fn increaseCapacity(
     self: *PageList,
     node: *List.Node,
@@ -4224,9 +5017,88 @@ pub fn increaseCapacity(
     defer self.assertIntegrity();
     const page: *Page = node.page();
 
-    // Apply our adjustment
     var cap = page.capacity;
-    if (adjustment) |v| switch (v) {
+    if (adjustment) |v| cap = try grownCapacity(page, cap, v);
+
+    // Create our new page and clone the old page into it.
+    const new_node = while (true) {
+        log.debug("adjusting page capacity={}", .{cap});
+
+        const new_node = try self.createPage(.{ .cap = cap });
+        const new_page: *Page = new_node.page();
+        assert(new_page.capacity.rows >= page.capacity.rows);
+        assert(new_page.capacity.cols >= page.capacity.cols);
+        new_page.size.rows = page.size.rows;
+        new_page.size.cols = page.size.cols;
+        new_page.cloneFrom(
+            page,
+            0,
+            page.size.rows,
+        ) catch |err| {
+            self.destroyNode(new_node);
+
+            // Every dimension is at least as large as the source page's,
+            // but that is not always enough. Graphemes and hyperlink
+            // strings live in bitmap allocators, where an allocation
+            // can't span two bitmap words. cloneFrom allocates them in
+            // row order, which can pack worse than the order the source
+            // page allocated them in, so a clone can run out of room the
+            // source page didn't. Grow the dimension that ran out and
+            // try again.
+            //
+            // The new page is empty, so its sets never need a rehash.
+            // If they do, we're in no man's land and can't safely
+            // recover.
+            const dim = IncreaseCapacity.forCloneError(err) orelse {
+                log.err("increaseCapacity clone failed err={}", .{err});
+                @panic("unexpected clone failure");
+            };
+            log.debug(
+                "increaseCapacity clone failed, growing err={} dim={}",
+                .{ err, dim },
+            );
+            cap = try grownCapacity(page, cap, dim);
+            continue;
+        };
+
+        break new_node;
+    };
+    const new_page: *Page = new_node.page();
+
+    // Preserve page-level dirty flag (cloneFrom only copies row data)
+    new_page.dirty = page.dirty;
+
+    // Must not fail after this because the operations we do after this
+    // can't be recovered.
+    errdefer comptime unreachable;
+
+    // Fix up all our tracked pins to point to the new page.
+    const pin_keys = self.tracked_pins.keys();
+    for (pin_keys) |p| {
+        if (p.node != node) continue;
+        p.node = new_node;
+    }
+
+    // Insert this page and destroy the old page
+    self.pages.insertBefore(node, new_node);
+    self.pages.remove(node);
+    self.destroyNode(node);
+    self.page_compression.markActivity();
+
+    new_page.assertIntegrity();
+    return new_node;
+}
+
+/// Returns `cap` grown in the `adjustment` dimension, for a page with
+/// the content of `page`. Returns OutOfSpace if the dimension can't
+/// grow any further.
+fn grownCapacity(
+    page: *const Page,
+    cap_in: Capacity,
+    adjustment: IncreaseCapacity,
+) error{OutOfSpace}!Capacity {
+    var cap = cap_in;
+    switch (adjustment) {
         inline else => |tag| {
             const field_name = @tagName(tag);
             const Int = @FieldType(Capacity, field_name);
@@ -4293,8 +5165,10 @@ pub fn increaseCapacity(
             project: {
                 // The dimensions we project must measure their current
                 // usage in the same units as the capacity field.
+                const usage = page.usage();
                 const used: u64 = switch (comptime tag) {
-                    .grapheme_bytes => page.grapheme_alloc.usedBytes(page.memory),
+                    .grapheme_bytes => usage.grapheme_bytes.used,
+                    .string_bytes => usage.string_bytes.used,
 
                     // Living item count. Note the capacity field is a
                     // requested item count that Layout.init rounds in
@@ -4303,9 +5177,17 @@ pub fn increaseCapacity(
                     // approximation in capacity units; the headroom
                     // below absorbs the error and an undershoot only
                     // costs one more (non-ladder) growth event.
-                    .styles => page.styles.count(),
+                    .styles => usage.styles.used,
 
-                    else => break :project,
+                    // The set's field is in bytes, so convert the
+                    // number of unique hyperlinks in use.
+                    .hyperlink_bytes => Page.hyperlinkBytesForCount(
+                        usage.hyperlink_set.used,
+                    ),
+
+                    // The map's field is a cell count, the same unit
+                    // as its usage.
+                    .hyperlink_cells => usage.hyperlink_map.used,
                 };
                 if (used == 0 or page.size.rows == 0) break :project;
 
@@ -4314,11 +5196,40 @@ pub fn increaseCapacity(
                 const density = used * @as(u64, cap.rows) / page.size.rows;
                 const projected_raw = density + density / 4;
 
-                // Bound the jump to 32× the pre-growth capacity. Arbitrary
-                // choice until we can show otherwise.
+                // Bound the jump to 32× a base capacity, so that a few
+                // dense rows at the top of a page can't project to an
+                // enormous page. The base is the pre-growth capacity or,
+                // if larger, a floor that ordinary content on a full
+                // page can reach. Without the floor, a dimension that
+                // starts small stays bounded too tightly: hyperlinks
+                // start at 4 set items, so 32× that is 128 items, and a
+                // page with one unique link per row would still have to
+                // grow a second time.
+                //
+                // For the hyperlink set on a page of standard height,
+                // 32× the floor exceeds the field's integer range, so in
+                // practice it is bounded by the field alone.
+                const floor: u64 = switch (comptime tag) {
+                    .styles,
+                    .grapheme_bytes,
+                    => @field(std_capacity, field_name),
+
+                    // One unique hyperlink on every row.
+                    .hyperlink_bytes => Page.hyperlinkBytesForCount(cap.rows),
+
+                    // One linked cell on every row, so the bound is 32
+                    // linked cells per row: a link the length of a
+                    // typical URI or path on every row fits in one
+                    // growth, and a page of fully linked rows takes two.
+                    .hyperlink_cells => cap.rows,
+
+                    // One URI of up to 64 bytes on every row. Most URIs
+                    // are about 40 to 80 bytes.
+                    .string_bytes => @as(u64, cap.rows) * 64,
+                };
                 const projected = @min(
                     projected_raw,
-                    @as(u64, old) * 32,
+                    @max(@as(u64, old), floor) * 32,
                     std.math.maxInt(Int),
                 );
                 if (projected <= @field(cap, field_name)) break :project;
@@ -4331,53 +5242,32 @@ pub fn increaseCapacity(
                 cap = proj_cap;
             }
         },
-    };
-
-    log.debug("adjusting page capacity={}", .{cap});
-
-    // Create our new page and clone the old page into it.
-    const new_node = try self.createPage(.{ .cap = cap });
-    errdefer self.destroyNode(new_node);
-    const new_page: *Page = new_node.page();
-    assert(new_page.capacity.rows >= page.capacity.rows);
-    assert(new_page.capacity.cols >= page.capacity.cols);
-    new_page.size.rows = page.size.rows;
-    new_page.size.cols = page.size.cols;
-    new_page.cloneFrom(
-        page,
-        0,
-        page.size.rows,
-    ) catch |err| {
-        // cloneFrom only errors if there isn't capacity for the data
-        // from the source page but we're only increasing capacity so
-        // this should never be possible. If it happens, we should crash
-        // because we're in no man's land and can't safely recover.
-        log.err("increaseCapacity clone failed err={}", .{err});
-        @panic("unexpected clone failure");
-    };
-
-    // Preserve page-level dirty flag (cloneFrom only copies row data)
-    new_page.dirty = page.dirty;
-
-    // Must not fail after this because the operations we do after this
-    // can't be recovered.
-    errdefer comptime unreachable;
-
-    // Fix up all our tracked pins to point to the new page.
-    const pin_keys = self.tracked_pins.keys();
-    for (pin_keys) |p| {
-        if (p.node != node) continue;
-        p.node = new_node;
     }
 
-    // Insert this page and destroy the old page
-    self.pages.insertBefore(node, new_node);
-    self.pages.remove(node);
-    self.destroyNode(node);
-    self.page_compression.markActivity();
+    return cap;
+}
 
-    new_page.assertIntegrity();
-    return new_node;
+/// Returns `cap` with more rows, enough to fill the memory a pooled page
+/// takes up anyway. If a page with `cap` is too large for the pool, this
+/// returns `cap` unchanged.
+///
+/// Every page small enough for the pool gets a full `std_size` buffer,
+/// even when its capacity needs less. The leftover space can hold more
+/// rows at no extra cost. Use this when allocating a page that will keep
+/// receiving rows. A page allocated with only as many rows as it holds is
+/// already full, so the next `grow` has to allocate a whole new page.
+///
+/// Only `rows` changes, and it never gets smaller.
+///
+/// ```zig
+/// // Leave room for new output in a restored active page.
+/// const allocation = try list.allocatePage(PageList.fillPooled(capacity));
+/// ```
+pub fn fillPooled(cap: Capacity) Capacity {
+    if (Page.layout(cap).total_size > std_size) return cap;
+    const filled = cap.fitRows(std_size) orelse return cap;
+    assert(filled.rows >= cap.rows);
+    return filled;
 }
 
 /// Allocate a new page using the PageList's memory pools.
@@ -4421,6 +5311,7 @@ pub const PageAllocation = struct {
             &self.destination.pool,
             node,
             null,
+            .reclaim,
         );
         self.node = null;
     }
@@ -4645,7 +5536,7 @@ inline fn createPageExt(
     // come from the OS page allocator (zeroed pages), destroyNodeExt
     // zeroes buffers before returning them to the pool, and the pool
     // never writes into its items (see PagePool).
-    if (comptime std.debug.runtime_safety or builtin.os.tag == .freestanding)
+    if (comptime std.debug.runtime_safety or builtin.target.os.tag == .freestanding)
         @memset(page_buf, 0);
 
     page.* = .{
@@ -5093,13 +5984,29 @@ fn compressPage(self: *PageList, node: *List.Node) bool {
 /// responsible for accounting for the removed rows. This function only
 /// updates `page_size` (byte accounting), not row accounting.
 fn destroyNode(self: *PageList, node: *List.Node) void {
-    destroyNodeExt(&self.pool, node, &self.page_size);
+    destroyNodeExt(&self.pool, node, &self.page_size, .reclaim);
 }
+
+/// What `destroyNodeExt` does with the memory of a pool-owned page
+/// that goes back to the pool's free list.
+const DestroyMode = enum {
+    /// Give the physical memory back to the OS and keep only the
+    /// address range (see `terminal_mem.decommit`). This is right when
+    /// the page list is shrinking and the item may sit unused.
+    reclaim,
+
+    /// Zero the memory and keep it. This is for callers that expect the
+    /// pool to hand the item out again right away. Giving it back to the
+    /// OS only to take it back costs system calls and, on Linux, a page
+    /// fault for every OS page of the item.
+    retain,
+};
 
 fn destroyNodeExt(
     pool: *MemoryPool,
     node: *List.Node,
     total_size: ?*usize,
+    mode: DestroyMode,
 ) void {
     const page = node.restore(.discard);
 
@@ -5116,12 +6023,40 @@ fn destroyNodeExt(
         .pool => {
             assert(page.memory.len <= std_size);
 
-            // Reset the memory to zero (and decommit it, where
-            // supported) so it can be reused.
             const item: *align(std.heap.page_size_min) [std_size]u8 =
                 @ptrCast(@alignCast(page.memory.ptr));
-            _ = terminal_mem.decommit(.zero, item, page.memory.len);
-            pool.pages.destroy(item);
+
+            // A pooled page gets here only when `grow` could not reuse
+            // its item in place: `increaseCapacity` replaced it, a heap
+            // page took its place at the byte limit, or the line limit
+            // pruned it (see `DestroyMode.retain`). Keep a few
+            // zeroed items for reuse and give the rest back to the OS.
+            // A decommitted item is still mapped and, on Darwin, stays
+            // resident until the kernel needs the memory, so an
+            // unbounded free list reads as resident memory the size of
+            // every pooled page the list ever held at once.
+            reuse: {
+                // The wasm pool has no way to give an item back.
+                if (comptime !wasm_page_pool) {
+                    if (pool.pages.freeCount() >= page_preheat) {
+                        pool.pages.release(item);
+                        break :reuse;
+                    }
+                }
+
+                // Reset the memory to zero so it can be reused. Unless
+                // the caller wants it kept, also decommit it where
+                // supported.
+                switch (mode) {
+                    .reclaim => _ = terminal_mem.decommit(
+                        .zero,
+                        item,
+                        page.memory.len,
+                    ),
+                    .retain => @memset(page.memory, 0),
+                }
+                pool.pages.destroy(item);
+            }
         },
 
         .heap => {
@@ -5133,14 +6068,32 @@ fn destroyNodeExt(
     pool.nodes.destroy(node);
 }
 
-/// Clone the given source row into the row at `dst_y` of the given
-/// node's page, increasing the node's capacity as necessary to fit the
-/// source row's managed memory (styles, hyperlinks, etc.).
+/// Copy a row from another page into row `dst_y` of the given node.
+/// This always succeeds, because callers are in the middle of moving
+/// rows and can't undo that.
 ///
-/// Since increasing capacity replaces the node in the page list, the
-/// (possibly replaced) node is returned and the caller must use it in
-/// place of the old node. The source must NOT be on the given node
-/// since the node's page memory may be freed on capacity increase.
+/// If the page has no room for the row's managed memory (styles,
+/// hyperlinks, graphemes), room is made in this order:
+///
+///   1. Grow the page, which replaces the node.
+///   2. At the maximum size, split the page in half and retry on the
+///      half that holds the row, as often as it takes.
+///   3. If the row is alone on its page and still doesn't fit, or an
+///      allocation fails, copy it without the items that don't fit
+///      and log a warning.
+///
+/// Returns the node that holds the row afterwards, which the caller
+/// must use in place of `node`:
+///
+/// ```zig
+/// node = self.cloneRowGrowCapacity(node, y, src_page, src_row);
+/// ```
+///
+/// After a split the row may also have a new index in that node.
+/// Track a pin on the row if you need to find it again.
+///
+/// The source must NOT be on `node`, since growing frees that page's
+/// memory.
 fn cloneRowGrowCapacity(
     self: *PageList,
     node: *List.Node,
@@ -5151,32 +6104,56 @@ fn cloneRowGrowCapacity(
     assert(src_page != node.page());
 
     var current = node;
+    var y = dst_y;
     while (true) {
         const cur_page = current.page();
-        const cur_rows = cur_page.rows.ptr(cur_page.memory.ptr);
+        const cur_row = &cur_page.rows.ptr(cur_page.memory.ptr)[y];
         cur_page.cloneRowFrom(
             src_page,
-            &cur_rows[dst_y],
+            cur_row,
             src_row,
         ) catch |err| {
-            // Adjust our page capacity to make room for what we
-            // didn't have space for.
+            // Make room for what didn't fit and retry the row copy.
             current = self.increaseCapacity(
                 current,
                 IncreaseCapacity.forCloneError(err),
-            ) catch |e| switch (e) {
-                // We can't gracefully recover from either of these
-                // here: our callers have already rotated rows, so
-                // returning an error would leave the page list
-                // half-mutated (and corrupt), so a crash is better.
-                error.OutOfMemory,
-                => @panic("increaseCapacity system allocator OOM"),
+            ) catch |grow_err| {
+                split: {
+                    // OutOfSpace means the page is at its maximum
+                    // size. Anything else is an allocation failure,
+                    // which a split can't fix.
+                    if (grow_err != error.OutOfSpace) break :split;
 
-                error.OutOfSpace,
-                => @panic("increaseCapacity OutOfSpace"),
+                    // Rows from `mid` on move to a new node after
+                    // this one. Follow our row if it moved.
+                    const mid = current.rows() / 2;
+                    self.split(.{
+                        .node = current,
+                        .y = @intCast(mid),
+                    }) catch break :split;
+                    if (y >= mid) {
+                        current = current.next.?;
+                        y -= mid;
+                    }
+                    continue;
+                }
+
+                // Last resort: keep the row's text and whatever
+                // else fits.
+                log.warn(
+                    "row copy dropped managed memory that did not fit err={}",
+                    .{grow_err},
+                );
+                cur_page.clonePartialRowFromLossy(
+                    src_page,
+                    cur_row,
+                    src_row,
+                    0,
+                    cur_page.size.cols,
+                );
+                return current;
             };
 
-            // Retry the row copy with the increased capacity.
             continue;
         };
 
@@ -5254,11 +6231,11 @@ pub fn eraseRow(
         //    6         6         6  |      7
         //    7         7         7 <'      4
         //
-        // The copy may replace the destination node in order to
-        // increase its capacity. We can discard the replacement
-        // because we advance to the next node below, and the
-        // replacement is already linked in its place (so e.g. the
-        // `node.prev` access in the pin fixups below is correct).
+        // The copy may replace or split the destination node to make
+        // room. We can discard the result because we advance to the
+        // next node below, and the node that holds the copied row is
+        // always linked right before it (so e.g. the `node.prev`
+        // access in the pin fixups below is correct).
         _ = self.cloneRowGrowCapacity(
             node,
             node.rows() - 1,
@@ -5420,11 +6397,11 @@ pub fn eraseRowBounded(
         const next_page = next.page();
         const next_rows = next_page.rows.ptr(next_page.memory.ptr);
 
-        // The copy may replace the destination node in order to
-        // increase its capacity. We can discard the replacement
-        // because we advance to the next node below, and the
-        // replacement is already linked in its place (so e.g. the
-        // `node.prev` access in the pin fixups below is correct).
+        // The copy may replace or split the destination node to make
+        // room. We can discard the result because we advance to the
+        // next node below, and the node that holds the copied row is
+        // always linked right before it (so e.g. the `node.prev`
+        // access in the pin fixups below is correct).
         _ = self.cloneRowGrowCapacity(
             node,
             node.rows() - 1,
@@ -5557,6 +6534,10 @@ fn eraseRows(
     // The count of rows that was erased.
     var erased: usize = 0;
 
+    // Erased history rows are gone for good, so mark the pins that pointed
+    // to them as garbage.
+    const discard = tl_pt == .history;
+
     // A pageIterator iterates one page at a time from the back forward.
     // "back" here is in terms of scrollback, but actually the front of the
     // linked list.
@@ -5580,7 +6561,10 @@ fn eraseRows(
             }
 
             erased += chunk.node.rows();
-            self.erasePage(chunk.node);
+            if (discard) for (self.tracked_pins.keys()) |p| {
+                if (p.node == chunk.node) p.garbage = true;
+            };
+            self.erasePage(chunk.node, .reclaim);
             continue;
         }
 
@@ -5626,6 +6610,7 @@ fn eraseRows(
             } else {
                 p.y = 0;
                 p.x = 0;
+                if (discard) p.garbage = true;
             }
         }
 
@@ -5662,7 +6647,7 @@ fn eraseRows(
 /// IMPORTANT: This function does NOT update `total_rows`. The caller is
 /// responsible for accounting for the removed rows before or after calling
 /// this function.
-fn erasePage(self: *PageList, node: *List.Node) void {
+fn erasePage(self: *PageList, node: *List.Node, mode: DestroyMode) void {
     // Must not be the final page.
     assert(node.next != null or node.prev != null);
 
@@ -5684,7 +6669,7 @@ fn erasePage(self: *PageList, node: *List.Node) void {
 
     // Remove the page from the linked list
     self.pages.remove(node);
-    self.destroyNode(node);
+    destroyNodeExt(&self.pool, node, &self.page_size, mode);
 }
 
 /// Returns the pin for the given point. The pin is NOT tracked so it
@@ -5716,7 +6701,7 @@ pub fn trackPin(self: *PageList, p: Pin) Allocator.Error!*Pin {
     if (build_options.slow_runtime_safety) assert(self.pinIsValid(p));
 
     // Create our tracked pin
-    const tracked = try self.pool.pins.create();
+    const tracked = try self.pool.pins.create(self.pool.alloc);
     errdefer self.pool.pins.destroy(tracked);
     tracked.* = p;
 
@@ -7080,6 +8065,7 @@ const Limits = struct {
         self: *const Limits,
         pagelist: *PageList,
         key: Key,
+        mode: DestroyMode,
     ) void {
         if (!self.exceeded(pagelist, key)) return;
 
@@ -7112,7 +8098,7 @@ const Limits = struct {
             // erasePage updates the list, pin targets, and byte accounting.
             // Row accounting belongs to the caller because erasePage is also used
             // by paths that already adjusted total_rows.
-            pagelist.erasePage(first);
+            pagelist.erasePage(first, mode);
             pagelist.total_rows -= first_rows;
             removed += first_rows;
         }
@@ -7640,6 +8626,7 @@ pub const Builder = struct {
             &self.pool,
             node,
             &self.page_size,
+            .reclaim,
         );
         // Free memory pool
         self.pool.deinit();
@@ -7713,7 +8700,7 @@ pub const Builder = struct {
         };
 
         // Set our viewport up to the active
-        const viewport_pin = try self.pool.pins.create();
+        const viewport_pin = try self.pool.pins.create(self.pool.alloc);
         errdefer self.pool.pins.destroy(viewport_pin);
         viewport_pin.* = active_top;
 
@@ -12369,6 +13356,250 @@ test "PageList increaseCapacity to increase string_bytes" {
     }
 }
 
+test "PageList increaseCapacity hyperlinks grows once for one link per row" {
+    // A page that starts receiving a unique hyperlink on every row
+    // projects its hyperlink and string capacity from the rows written
+    // so far, so each grows once and then holds the full page.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 1, .max_size = null });
+    defer s.deinit();
+
+    const std_cap = initialCapacity(s.cols);
+    try testing.expectEqual(std_cap, s.pages.first.?.capacity());
+
+    const link_cells = 8;
+    var grows: std.EnumArray(IncreaseCapacity, usize) = .initFill(0);
+    for (0..std_cap.rows) |y| {
+        if (y > 0) try testing.expect(try s.grow() == null);
+
+        while (true) {
+            const page = s.pages.last.?.page();
+            try testing.expectEqual(y + 1, page.size.rows);
+
+            var buf: [64]u8 = undefined;
+            const uri = try std.mem.print(&buf, "http://example.com/{d}", .{y});
+            const dim: IncreaseCapacity = dim: {
+                const id = page.insertHyperlink(.{
+                    .id = .{ .implicit = @intCast(y) },
+                    .uri = uri,
+                }) catch |err| switch (err) {
+                    error.StringsOutOfMemory => break :dim .string_bytes,
+                    error.SetOutOfMemory => break :dim .hyperlink_bytes,
+                    error.SetNeedsRehash => unreachable,
+                };
+
+                // Every cell of the link holds one reference to it. The
+                // first comes from insertHyperlink.
+                for (0..link_cells) |x| {
+                    const rac = page.getRowAndCell(x, y);
+                    rac.cell.* = .{
+                        .content_tag = .codepoint,
+                        .content = .{ .codepoint = .{ .data = 'A' } },
+                    };
+                    if (x > 0) page.hyperlink_set.use(page.memory, id);
+                    page.setHyperlink(rac.row, rac.cell, id) catch {
+                        page.hyperlink_set.release(page.memory, id);
+                        break :dim .hyperlink_cells;
+                    };
+                }
+
+                break;
+            };
+
+            grows.getPtr(dim).* += 1;
+            _ = try s.increaseCapacity(s.pages.last.?, dim);
+        }
+    }
+
+    // The page is full, holds every link, and grew each dimension once.
+    try testing.expect(s.pages.first == s.pages.last);
+    const page = s.pages.first.?.page();
+    try testing.expectEqual(std_cap.rows, page.size.rows);
+    try testing.expectEqual(std_cap.rows, page.hyperlink_set.count());
+    try testing.expectEqual(std_cap.rows * link_cells, page.hyperlinkCount());
+    try testing.expectEqual(1, grows.get(.hyperlink_bytes));
+    try testing.expectEqual(1, grows.get(.hyperlink_cells));
+    try testing.expectEqual(1, grows.get(.string_bytes));
+    try testing.expectEqual(0, grows.get(.styles));
+    try testing.expectEqual(0, grows.get(.grapheme_bytes));
+}
+
+test "PageList increaseCapacity hyperlink map grows hyperlink_cells only" {
+    // Filling the hyperlink map with one link grows the map's capacity
+    // and leaves the set's alone, and the other way around.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24, .max_size = null });
+    defer s.deinit();
+
+    const std_cap = initialCapacity(s.cols);
+    try testing.expectEqual(std_cap, s.pages.first.?.capacity());
+
+    // One link on every cell of the page until the map is full.
+    {
+        const page = s.pages.first.?.page();
+        const id = try page.insertHyperlink(.{
+            .id = .{ .implicit = 1 },
+            .uri = "http://example.com",
+        });
+        var linked: usize = 0;
+        outer: for (0..s.rows) |y| {
+            for (0..s.cols) |x| {
+                const rac = page.getRowAndCell(x, y);
+                rac.cell.* = .{
+                    .content_tag = .codepoint,
+                    .content = .{ .codepoint = .{ .data = 'A' } },
+                };
+                if (linked > 0) page.hyperlink_set.use(page.memory, id);
+                page.setHyperlink(rac.row, rac.cell, id) catch |err| {
+                    try testing.expectEqual(error.HyperlinkMapOutOfMemory, err);
+                    page.hyperlink_set.release(page.memory, id);
+                    break :outer;
+                };
+                linked += 1;
+            }
+        }
+        try testing.expectEqual(page.hyperlinkCapacity(), linked);
+        try testing.expectEqual(1, page.hyperlink_set.count());
+    }
+
+    const node = try s.increaseCapacity(s.pages.first.?, .hyperlink_cells);
+    const cap = node.capacity();
+    try testing.expect(cap.hyperlink_cells > std_cap.hyperlink_cells);
+    try testing.expectEqual(std_cap.hyperlink_bytes, cap.hyperlink_bytes);
+    try testing.expectEqual(std_cap.string_bytes, cap.string_bytes);
+    try testing.expectEqual(std_cap.styles, cap.styles);
+    try testing.expectEqual(std_cap.grapheme_bytes, cap.grapheme_bytes);
+
+    // The map holds every link and still has room: the projection
+    // sized it for the whole page at the measured density.
+    const page = node.page();
+    try testing.expect(page.hyperlinkCount() < page.hyperlinkCapacity());
+    try testing.expectEqual(1, page.hyperlink_set.count());
+
+    // Growing the set does not touch the map.
+    const node2 = try s.increaseCapacity(node, .hyperlink_bytes);
+    const cap2 = node2.capacity();
+    try testing.expectEqual(cap.hyperlink_cells, cap2.hyperlink_cells);
+    try testing.expect(cap2.hyperlink_bytes > cap.hyperlink_bytes);
+}
+
+test "PageList utilizationCapacity carries a minimum hyperlink set" {
+    // A page with a few links carries a set that holds at least
+    // `hyperlink_set_carry_min` links, so that the next page's link
+    // count can vary without shrinking and regrowing the set. A page
+    // with no links carries the standard set.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24, .max_size = null });
+    defer s.deinit();
+    const node = s.pages.first.?;
+    const std_cap = initialCapacity(s.cols);
+
+    try testing.expectEqual(std_cap.hyperlink_bytes, s.utilizationCapacity(node).hyperlink_bytes);
+
+    for (0..5) |i| {
+        var buf: [64]u8 = undefined;
+        const uri = try std.mem.print(&buf, "http://example.com/{d}", .{i});
+        while (true) {
+            const page = s.pages.first.?.page();
+            const id = page.insertHyperlink(.{
+                .id = .{ .implicit = @intCast(i) },
+                .uri = uri,
+            }) catch |err| switch (err) {
+                error.SetOutOfMemory => {
+                    _ = try s.increaseCapacity(s.pages.first.?, .hyperlink_bytes);
+                    continue;
+                },
+                else => return err,
+            };
+            const rac = page.getRowAndCell(0, i);
+            rac.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'A' } },
+            };
+            try page.setHyperlink(rac.row, rac.cell, id);
+            break;
+        }
+    }
+    const cap = s.utilizationCapacity(s.pages.first.?);
+    try testing.expect(cap.hyperlink_bytes >= Page.hyperlinkBytesForCount(hyperlink_set_carry_min));
+    try testing.expectEqual(std_cap.hyperlink_cells, cap.hyperlink_cells);
+}
+
+test "PageList grow carries one link per row onto pooled pages" {
+    // A stream with a short unique link on every row fills the set with
+    // one link per row and the map with a few cells per row. The next
+    // page carries that capacity, which fits a pool item with most of
+    // its rows, so the pages stay pooled.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 120, .rows = 80, .max_size = null });
+    defer s.deinit();
+
+    const std_cap = initialCapacity(s.cols);
+    const link_cells = 4;
+    var pages: usize = 0;
+    var i: usize = 0;
+    while (pages < 3) : (i += 1) {
+        // Write a unique link into the bottom row of the last page,
+        // growing whatever runs out of room.
+        while (true) {
+            const p = s.pages.last.?.page();
+            const y = p.size.rows - 1;
+            var buf: [64]u8 = undefined;
+            const uri = try std.mem.print(&buf, "http://example.com/{d}", .{i});
+            const dim: IncreaseCapacity = dim: {
+                const id = p.insertHyperlink(.{
+                    .id = .{ .implicit = @intCast(i) },
+                    .uri = uri,
+                }) catch |err| switch (err) {
+                    error.StringsOutOfMemory => break :dim .string_bytes,
+                    error.SetOutOfMemory => break :dim .hyperlink_bytes,
+                    error.SetNeedsRehash => unreachable,
+                };
+                for (0..link_cells) |x| {
+                    const rac = p.getRowAndCell(x, y);
+                    rac.cell.* = .{
+                        .content_tag = .codepoint,
+                        .content = .{ .codepoint = .{ .data = 'A' } },
+                    };
+                    if (x > 0) p.hyperlink_set.use(p.memory, id);
+                    p.setHyperlink(rac.row, rac.cell, id) catch {
+                        p.hyperlink_set.release(p.memory, id);
+                        break :dim .hyperlink_cells;
+                    };
+                }
+                break;
+            };
+            _ = try s.increaseCapacity(s.pages.last.?, dim);
+        }
+
+        if (try s.grow()) |_| pages += 1;
+    }
+
+    // Every page after the first carried a larger hyperlink capacity
+    // and is still pooled with most of the standard rows. (At 120
+    // columns this is 348 of 397 rows, with about 50 KB of hyperlink
+    // set, map, and string storage.)
+    var it = s.pages.first.?.next;
+    var n: usize = 0;
+    while (it) |node| : (it = node.next) {
+        n += 1;
+        try testing.expectEqual(.pool, node.owned);
+        const cap = node.capacity();
+        try testing.expect(cap.hyperlink_bytes > std_cap.hyperlink_bytes);
+        try testing.expect(cap.hyperlink_cells > std_cap.hyperlink_cells);
+        try testing.expect(@as(usize, cap.rows) * 5 >= @as(usize, std_cap.rows) * 4);
+    }
+    try testing.expectEqual(3, n);
+}
+
 test "PageList increaseCapacity tracked pins" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -14284,6 +15515,34 @@ test "PageList erase row with tracked pin resets to top-left" {
     try testing.expectEqual(s.pages.first.?, p.node);
     try testing.expectEqual(@as(usize, 0), p.y);
     try testing.expectEqual(@as(usize, 0), p.x);
+
+    // Its row was erased, so it should be garbage
+    try testing.expect(p.garbage);
+}
+
+test "PageList eraseHistory marks pins in erased rows as garbage" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24 });
+    defer s.deinit();
+
+    // A few rows of history on the same page as the active area.
+    for (0..10) |_| _ = try s.grow();
+    try testing.expectEqual(@as(usize, 34), s.total_rows);
+
+    const history = try s.trackPin(s.pin(.{ .history = .{ .y = 5 } }).?);
+    defer s.untrackPin(history);
+    const active = try s.trackPin(s.pin(.{ .active = .{ .y = 2 } }).?);
+    defer s.untrackPin(active);
+
+    s.eraseHistory(null);
+    try testing.expectEqual(s.rows, s.total_rows);
+
+    // The history row is gone, the active row just moved up.
+    try testing.expect(history.garbage);
+    try testing.expect(!active.garbage);
+    try testing.expectEqual(point.Point{ .screen = .{ .y = 2 } }, s.pointFromPin(.screen, active.*).?);
 }
 
 test "PageList erase row with tracked pin shifts" {
@@ -14679,7 +15938,7 @@ test "PageList eraseRow hyperlink-dense row crosses page boundary" {
         const page = s.pages.last.?.page();
         for (0..link_count) |x| {
             var buf: [64]u8 = undefined;
-            const uri = try std.fmt.bufPrint(&buf, "http://example.com/{d}", .{x});
+            const uri = try std.mem.print(&buf, "http://example.com/{d}", .{x});
             const id = try page.insertHyperlink(.{
                 .id = .{ .implicit = @intCast(x) },
                 .uri = uri,
@@ -14727,7 +15986,7 @@ test "PageList eraseRow hyperlink-dense row crosses page boundary" {
         const id = page.lookupHyperlink(list_cell.cell).?;
         const link = page.hyperlink_set.get(page.memory, id);
         var buf: [64]u8 = undefined;
-        const uri = try std.fmt.bufPrint(&buf, "http://example.com/{d}", .{x});
+        const uri = try std.mem.print(&buf, "http://example.com/{d}", .{x});
         try testing.expectEqualStrings(uri, link.uri.slice(page.memory));
     }
 
@@ -14791,7 +16050,7 @@ test "PageList eraseRowBounded hyperlink-dense row crosses page boundary" {
         const page = s.pages.last.?.page();
         for (0..link_count) |x| {
             var buf: [64]u8 = undefined;
-            const uri = try std.fmt.bufPrint(&buf, "http://example.com/{d}", .{x});
+            const uri = try std.mem.print(&buf, "http://example.com/{d}", .{x});
             const id = try page.insertHyperlink(.{
                 .id = .{ .implicit = @intCast(x) },
                 .uri = uri,
@@ -14836,7 +16095,7 @@ test "PageList eraseRowBounded hyperlink-dense row crosses page boundary" {
         const id = page.lookupHyperlink(list_cell.cell).?;
         const link = page.hyperlink_set.get(page.memory, id);
         var buf: [64]u8 = undefined;
-        const uri = try std.fmt.bufPrint(&buf, "http://example.com/{d}", .{x});
+        const uri = try std.mem.print(&buf, "http://example.com/{d}", .{x});
         try testing.expectEqualStrings(uri, link.uri.slice(page.memory));
     }
 
@@ -14969,6 +16228,35 @@ test "PageList clone less than active" {
 
     var s2 = try s.clone(alloc, .{
         .top = .{ .active = .{ .y = 5 } },
+    });
+    defer s2.deinit();
+    try testing.expectEqual(@as(usize, s.rows), s2.totalRows());
+}
+
+test "PageList clone less than active on a narrower page" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // The list has 4 columns, but its page has only 2. When the
+    // clone adds blank rows, it must clear only 2 columns per row.
+    var s: PageList = s: {
+        var builder = try Builder.init(alloc, .{
+            .cols = 4,
+            .rows = 3,
+        });
+        defer builder.deinit();
+
+        const page = try builder.allocatePage(.{
+            .cols = 2,
+            .rows = 3,
+        });
+        page.size.rows = 3;
+        break :s try builder.finish();
+    };
+    defer s.deinit();
+
+    var s2 = try s.clone(alloc, .{
+        .top = .{ .active = .{ .y = 2 } },
     });
     defer s2.deinit();
     try testing.expectEqual(@as(usize, s.rows), s2.totalRows());
@@ -15297,6 +16585,38 @@ test "PageList resize (no reflow) less rows cursor in scrollback" {
             .y = 5,
         } }, pt);
     }
+}
+
+test "PageList scrollClear skips blank rows and stops at a spacer" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 10, .rows = 6, .max_size = 0 });
+    defer s.deinit();
+    try testing.expect(s.pages.first == s.pages.last);
+    const page = s.pages.first.?.page();
+    for (0..s.rows) |y| page.getRow(y).blank = false;
+
+    // From the top: text, a wide spacer head with no text, a styled
+    // cell with no text, a zero row without the blank bit (the bit is
+    // only a hint), and two rows marked blank.
+    page.getRowAndCell(0, 0).cell.* = .init('A');
+    page.getRowAndCell(s.cols - 1, 1).cell.wide = .spacer_head;
+    page.getRow(1).wrap = true;
+    page.getRowAndCell(3, 2).cell.style_id = try page.styles.add(
+        page.memory,
+        .{ .flags = .{ .bold = true } },
+    );
+    page.getRow(2).styled = true;
+    page.getRow(4).blank = true;
+    page.getRow(5).blank = true;
+    try page.verifyIntegrity(alloc);
+
+    // Every row below the spacer is empty, so the text and the spacer
+    // row scroll into history.
+    const before = s.totalRows();
+    try s.scrollClear();
+    try testing.expectEqual(@as(usize, 2), s.totalRows() - before);
 }
 
 test "PageList resize (no reflow) less rows trims blank lines" {
@@ -16125,6 +17445,25 @@ test "PageList resize (no reflow) more rows adds blank rows if cursor at bottom"
         const expected: u21 = @intCast(y + 2);
         try testing.expectEqual(expected, get.cell.content.codepoint.data);
     }
+}
+
+test "PageList resize reflow from max cols to narrow" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // A max-width page is large enough that narrowing it to 2 columns
+    // frees memory for more rows than a page can hold. The resize must
+    // cap the row count instead of overflowing it.
+    var s = try init(alloc, .{
+        .cols = std.math.maxInt(size.CellCountInt),
+        .rows = 1,
+        .max_size = 0,
+    });
+    defer s.deinit();
+
+    try s.resize(.{ .cols = 2, .reflow = true });
+    try testing.expectEqual(@as(usize, 2), s.cols);
+    s.assertIntegrity();
 }
 
 test "PageList resize reflow more cols no wrapped rows" {
@@ -16960,9 +18299,10 @@ test "PageList resize reflow exceeds hyperlink memory forcing capacity increase"
     // Mark the final row as wrapped.
     {
         const page = s.pages.first.?.page();
+        const uri: [pagepkg.string_bytes_default - 1]u8 = @splat('a');
         const id = try page.insertHyperlink(.{
             .id = .{ .implicit = 0 },
-            .uri = "a" ** (pagepkg.string_bytes_default - 1),
+            .uri = &uri,
         });
         const rac = page.getRowAndCell(page.size.cols - 1, page.size.rows - 1);
         rac.row.wrap = true;
@@ -16984,9 +18324,10 @@ test "PageList resize reflow exceeds hyperlink memory forcing capacity increase"
     // Mark the first row as a wrap continuation.
     {
         const page = s.pages.last.?.page();
+        const uri: [pagepkg.string_bytes_default - 1]u8 = @splat('a');
         const id = try page.insertHyperlink(.{
             .id = .{ .implicit = 1 },
-            .uri = "a" ** (pagepkg.string_bytes_default - 1),
+            .uri = &uri,
         });
         const rac = page.getRowAndCell(0, 0);
         rac.row.wrap_continuation = true;
@@ -17058,9 +18399,9 @@ test "PageList resize reflow hyperlink dupe string alloc chunk rounding" {
     //  …B | <- B is hyperlinked with a 33-byte URI and 31-byte ID.
     //  +--+
 
-    const uri_a = "a" ** (pagepkg.string_bytes_default - 64);
-    const uri_b = "b" ** 33;
-    const id_b = "i" ** 31;
+    const uri_a: [pagepkg.string_bytes_default - 64]u8 = @splat('a');
+    const uri_b: [33]u8 = @splat('b');
+    const id_b: [31]u8 = @splat('i');
 
     // Hyperlink A in the bottom right of the first page. Mark the final
     // row as wrapped.
@@ -17068,7 +18409,7 @@ test "PageList resize reflow hyperlink dupe string alloc chunk rounding" {
         const page = s.pages.first.?.page();
         const id = try page.insertHyperlink(.{
             .id = .{ .implicit = 0 },
-            .uri = uri_a,
+            .uri = &uri_a,
         });
         const rac = page.getRowAndCell(page.size.cols - 1, page.size.rows - 1);
         rac.row.wrap = true;
@@ -17086,8 +18427,8 @@ test "PageList resize reflow hyperlink dupe string alloc chunk rounding" {
         try std.testing.expectError(
             error.StringsOutOfMemory,
             page.insertHyperlink(.{
-                .id = .{ .explicit = id_b },
-                .uri = uri_b,
+                .id = .{ .explicit = &id_b },
+                .uri = &uri_b,
             }),
         );
     }
@@ -17097,8 +18438,8 @@ test "PageList resize reflow hyperlink dupe string alloc chunk rounding" {
     {
         const page = s.pages.last.?.page();
         const id = try page.insertHyperlink(.{
-            .id = .{ .explicit = id_b },
-            .uri = uri_b,
+            .id = .{ .explicit = &id_b },
+            .uri = &uri_b,
         });
         const rac = page.getRowAndCell(0, 0);
         rac.row.wrap_continuation = true;
@@ -17127,11 +18468,11 @@ test "PageList resize reflow hyperlink dupe string alloc chunk rounding" {
                 const entry = page.hyperlink_set.get(page.memory, link_id);
                 const uri = entry.uri.slice(page.memory);
                 switch (entry.id) {
-                    .implicit => try testing.expectEqualStrings(uri_a, uri),
+                    .implicit => try testing.expectEqualStrings(&uri_a, uri),
                     .explicit => |slice| {
-                        try testing.expectEqualStrings(uri_b, uri);
+                        try testing.expectEqualStrings(&uri_b, uri);
                         try testing.expectEqualStrings(
-                            id_b,
+                            &id_b,
                             slice.slice(page.memory),
                         );
                     },
@@ -17270,11 +18611,11 @@ test "PageList resize reflow exceeds style memory forcing capacity increase" {
             const id = page.styles.add(
                 page.memory,
                 .{
-                    .bg_color = .{ .rgb = .{
+                    .bg_color = .rgb(.{
                         .r = @truncate(x),
                         .g = @truncate(x >> 8),
                         .b = @truncate(x >> 16),
-                    } },
+                    }),
                 },
             ) catch break;
 
@@ -17297,11 +18638,11 @@ test "PageList resize reflow exceeds style memory forcing capacity increase" {
             const id = page.styles.add(
                 page.memory,
                 .{
-                    .fg_color = .{ .rgb = .{
+                    .fg_color = .rgb(.{
                         .r = @truncate(x),
                         .g = @truncate(x >> 8),
                         .b = @truncate(x >> 16),
-                    } },
+                    }),
                 },
             ) catch break;
 
@@ -17614,9 +18955,118 @@ test "PageList resize reflow less cols no reflow preserves semantic prompt" {
             try testing.expect(rac.row.semantic_prompt == .prompt);
         }
         {
+            // The rest of the split row continues the prompt. It isn't a
+            // second prompt start.
             const p = s.pin(.{ .active = .{ .y = 2 } }).?;
             const rac = p.rowAndCell();
-            try testing.expect(rac.row.semantic_prompt == .prompt);
+            try testing.expect(rac.row.semantic_prompt == .prompt_continuation);
+        }
+    }
+}
+
+test "PageList resize reflow semantic prompt marks" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Each case writes `rows` at `cols`, reflows to `new_cols`, and checks
+    // the marks of the rows from the top. A reflowed prompt must have the
+    // marks it would have had if it were printed at the new width. Only
+    // its first row is `.prompt`, and every other row of it is
+    // `.prompt_continuation`.
+    const Source = struct {
+        text: []const u8,
+        mark: Row.SemanticPrompt,
+        wrap: bool = false,
+    };
+    const cases = [_]struct {
+        cols: size.CellCountInt,
+        new_cols: size.CellCountInt,
+        rows: []const Source,
+        marks: []const Row.SemanticPrompt,
+    }{
+        // Splitting a prompt row.
+        .{
+            .cols = 4,
+            .new_cols = 2,
+            .rows = &.{.{ .text = "abcd", .mark = .prompt }},
+            .marks = &.{ .prompt, .prompt_continuation },
+        },
+        // Splitting a wrapped prompt, where the continuation starts a row.
+        .{
+            .cols = 4,
+            .new_cols = 2,
+            .rows = &.{
+                .{ .text = "abcd", .mark = .prompt, .wrap = true },
+                .{ .text = "ef", .mark = .prompt_continuation },
+            },
+            .marks = &.{ .prompt, .prompt_continuation, .prompt_continuation },
+        },
+        // Joining a prompt with its continuation into one row.
+        .{
+            .cols = 2,
+            .new_cols = 4,
+            .rows = &.{
+                .{ .text = "ab", .mark = .prompt, .wrap = true },
+                .{ .text = "cd", .mark = .prompt_continuation },
+            },
+            .marks = &.{ .prompt, .none },
+        },
+        // Joining part of a continuation.
+        .{
+            .cols = 3,
+            .new_cols = 4,
+            .rows = &.{
+                .{ .text = "abc", .mark = .prompt, .wrap = true },
+                .{ .text = "def", .mark = .prompt_continuation },
+            },
+            .marks = &.{ .prompt, .prompt_continuation },
+        },
+        // Joining two prompts in a row, each into its own row.
+        .{
+            .cols = 2,
+            .new_cols = 4,
+            .rows = &.{
+                .{ .text = "ab", .mark = .prompt, .wrap = true },
+                .{ .text = "cd", .mark = .prompt_continuation },
+                .{ .text = "ef", .mark = .prompt, .wrap = true },
+                .{ .text = "gh", .mark = .prompt_continuation },
+            },
+            .marks = &.{ .prompt, .prompt, .none },
+        },
+        // Splitting output doesn't add marks.
+        .{
+            .cols = 4,
+            .new_cols = 2,
+            .rows = &.{
+                .{ .text = "abcd", .mark = .none },
+                .{ .text = "ef", .mark = .prompt },
+            },
+            .marks = &.{ .none, .none, .prompt },
+        },
+    };
+
+    for (cases) |case| {
+        var s = try init(alloc, .{ .cols = case.cols, .rows = 4, .max_size = 0 });
+        defer s.deinit();
+        const page = s.pages.first.?.page();
+        for (case.rows, 0..) |src, y| {
+            const row = page.getRow(y);
+            row.semantic_prompt = src.mark;
+            row.wrap = src.wrap;
+            row.wrap_continuation = y > 0 and case.rows[y - 1].wrap;
+            for (src.text, 0..) |c, x| {
+                page.getRowAndCell(x, y).cell.* = .{
+                    .content_tag = .codepoint,
+                    .content = .{ .codepoint = .{ .data = c } },
+                };
+            }
+        }
+
+        try s.resize(.{ .cols = case.new_cols, .reflow = true });
+
+        for (case.marks, 0..) |mark, y| {
+            const p = s.pin(.{ .screen = .{ .y = @intCast(y) } }).?;
+            try testing.expectEqual(mark, p.rowAndCell().row.semantic_prompt);
         }
     }
 }
@@ -19445,6 +20895,375 @@ test "PageList resize reflow grapheme map capacity exceeded" {
     try testing.expectEqual(@as(usize, 2), s.cols);
 }
 
+test "PageList resize reflow moves a joined row that outgrew its source page" {
+    // Widening joins the last row of one page with the first row of
+    // the next, so the destination row can need more grapheme memory
+    // than either source page has. If a later cell in that row is out
+    // of space, reflow moves the row to a new page, which must be big
+    // enough to hold it.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 200, .rows = 10, .max_size = 0 });
+    defer s.deinit();
+
+    // Fill the first page's rows and start a second page.
+    {
+        const page = s.pages.first.?.page();
+        page.pauseIntegrityChecks(true);
+        for (page.size.rows..page.capacity.rows) |_| _ = try s.grow();
+        page.pauseIntegrityChecks(false);
+        try s.growRows(1);
+        try testing.expectEqual(@as(usize, 2), s.totalPages());
+    }
+
+    // Give cells just above the first page's last row their own
+    // hyperlinks until the hyperlink set can't grow any further. They
+    // reflow into the same destination page as the joined row, so that
+    // page has no room for another link.
+    var node = s.pages.first.?;
+    var n: u32 = 0;
+    fill: while (true) {
+        const page = node.page();
+        const y = page.size.rows - 2 - n / page.size.cols;
+        const id = page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        }) catch |err| switch (err) {
+            error.StringsOutOfMemory => {
+                node = try s.increaseCapacity(node, .string_bytes);
+                continue;
+            },
+            error.SetOutOfMemory => {
+                node = s.increaseCapacity(node, .hyperlink_bytes) catch |err2| switch (err2) {
+                    error.OutOfSpace => break :fill,
+                    else => return err2,
+                };
+                continue;
+            },
+            error.SetNeedsRehash => return err,
+        };
+        const rac = page.getRowAndCell(n % page.size.cols, y);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'A' } },
+        };
+        page.setHyperlink(rac.row, rac.cell, id) catch {
+            page.hyperlink_set.release(page.memory, id);
+            rac.cell.* = .{};
+            node = try s.increaseCapacity(node, .hyperlink_cells);
+            continue;
+        };
+        n += 1;
+    }
+
+    // Fill a row with graphemes until it uses two thirds of the page's
+    // grapheme memory, so two such rows don't fit in one page. Returns
+    // the first column left free.
+    const cps: [16]u21 = @splat(0x0301);
+    const fillGraphemes = struct {
+        fn fill(page: *Page, y: usize, cp: []const u21) !usize {
+            var x: usize = 0;
+            while (page.usage().grapheme_bytes.used * 3 <
+                page.usage().grapheme_bytes.capacity * 2)
+            {
+                const rac = page.getRowAndCell(x, y);
+                rac.cell.* = .{
+                    .content_tag = .codepoint,
+                    .content = .{ .codepoint = .{ .data = 'a' } },
+                };
+                try page.setGraphemes(rac.row, rac.cell, cp);
+                x += 1;
+            }
+            return x;
+        }
+    }.fill;
+
+    // The first page's last row wraps onto the second page's first row.
+    {
+        const page = s.pages.first.?.page();
+        const y = page.size.rows - 1;
+        _ = try fillGraphemes(page, y, &cps);
+        page.getRow(y).wrap = true;
+    }
+
+    // The continuation ends with a cell whose new link is out of space.
+    const tracked = tracked: {
+        const page = s.pages.last.?.page();
+        page.getRow(0).wrap_continuation = true;
+        const x = try fillGraphemes(page, 0, &cps);
+        const rac = page.getRowAndCell(x, 0);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'b' } },
+        };
+        const id = try page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        });
+        try page.setHyperlink(rac.row, rac.cell, id);
+        break :tracked try s.trackPin(.{
+            .node = s.pages.last.?,
+            .x = @intCast(x),
+            .y = 0,
+        });
+    };
+    defer s.untrackPin(tracked);
+
+    // Widen so the two rows join.
+    try s.resize(.{ .cols = 400, .reflow = true });
+
+    // The cell after the joined graphemes keeps its link.
+    const rac = tracked.rowAndCell();
+    try testing.expectEqual(@as(u21, 'b'), rac.cell.codepoint());
+    try testing.expect(rac.cell.hyperlink);
+}
+
+test "PageList resize reflow grapheme cell whose hyperlink is out of space" {
+    // A grapheme cell is copied in stages: its grapheme first, then its
+    // hyperlink. If the hyperlink can't fit, reflow moves the row to a
+    // new page and writes the cell again, so the grapheme that already
+    // came along with the row must not be set a second time.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 2, .rows = 10, .max_size = 0 });
+    defer s.deinit();
+
+    // Fill the first page's rows and start a second page.
+    {
+        const page = s.pages.first.?.page();
+        page.pauseIntegrityChecks(true);
+        for (page.size.rows..page.capacity.rows) |_| _ = try s.grow();
+        page.pauseIntegrityChecks(false);
+        try s.growRows(1);
+        try testing.expectEqual(@as(usize, 2), s.totalPages());
+    }
+
+    // Give every cell at the end of the first page its own hyperlink
+    // until the hyperlink set can't grow any further. A destination
+    // page inherits this capacity, so it can hold these links and
+    // nothing more.
+    var node = s.pages.first.?;
+    var n: u32 = 0;
+    fill: while (true) {
+        const page = node.page();
+        const y = page.size.rows - 1 - n / 2;
+        try testing.expect(y > 0);
+        const id = page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        }) catch |err| switch (err) {
+            error.StringsOutOfMemory => {
+                node = try s.increaseCapacity(node, .string_bytes);
+                continue;
+            },
+            error.SetOutOfMemory => {
+                node = s.increaseCapacity(node, .hyperlink_bytes) catch |err2| switch (err2) {
+                    error.OutOfSpace => break :fill,
+                    else => return err2,
+                };
+                continue;
+            },
+            error.SetNeedsRehash => return err,
+        };
+        const rac = page.getRowAndCell(n % 2, y);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'A' } },
+        };
+        page.setHyperlink(rac.row, rac.cell, id) catch {
+            page.hyperlink_set.release(page.memory, id);
+            rac.cell.* = .{};
+            node = try s.increaseCapacity(node, .hyperlink_cells);
+            continue;
+        };
+        n += 1;
+    }
+
+    // The first cell of the second page is a grapheme with a link of
+    // its own, which the destination page has no room left for.
+    const tracked = tracked: {
+        const page = s.pages.last.?.page();
+        const rac = page.getRowAndCell(0, 0);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'a' } },
+        };
+        try page.appendGrapheme(rac.row, rac.cell, 0x0301);
+        const id = try page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        });
+        try page.setHyperlink(rac.row, rac.cell, id);
+        break :tracked try s.trackPin(.{ .node = s.pages.last.?, .x = 0, .y = 0 });
+    };
+    defer s.untrackPin(tracked);
+
+    // At one column, both pages reflow into the same destination page.
+    try s.resize(.{ .cols = 1, .reflow = true });
+
+    // The cell keeps its grapheme.
+    const rac = tracked.rowAndCell();
+    const page = tracked.node.page();
+    try testing.expectEqual(@as(u21, 'a'), rac.cell.codepoint());
+    try testing.expectEqualSlices(u21, &.{0x0301}, page.lookupGrapheme(rac.cell).?);
+}
+
+test "PageList resize reflow moves a row that packs worse on its own" {
+    // When a cell is out of space, reflow moves the row it is writing
+    // to a new page with the same grapheme memory as the old page. The
+    // row fit in the old page behind the row above it. A grapheme
+    // allocation can't span two bitmap words, so the same cells can
+    // pack worse in an empty page and no longer fit. The new page has
+    // to grow for the move to work.
+    //
+    // The setup has three parts: fill the hyperlink set so that one
+    // more link is out of space, size the grapheme memory, then write
+    // a row that only fits behind the row above it.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 24, .rows = 10, .max_size = 0 });
+    defer s.deinit();
+
+    // Fill the first page's rows and start a second page with two rows.
+    {
+        const page = s.pages.first.?.page();
+        page.pauseIntegrityChecks(true);
+        for (page.size.rows..page.capacity.rows) |_| _ = try s.grow();
+        page.pauseIntegrityChecks(false);
+        try s.growRows(2);
+        try testing.expectEqual(@as(usize, 2), s.totalPages());
+        try testing.expectEqual(@as(usize, 2), s.pages.last.?.rows());
+    }
+
+    // Give cells at the end of the first page their own hyperlinks
+    // until the hyperlink set can't grow any further. Reflow writes
+    // these rows to a page with the same hyperlink capacity, so that
+    // page can hold these links and not one more.
+    var node = s.pages.first.?;
+    var n: u32 = 0;
+    fill: while (true) {
+        const page = node.page();
+        const y = page.size.rows - 1 - n / 20;
+        try testing.expect(y > 0);
+        const id = page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        }) catch |err| switch (err) {
+            error.StringsOutOfMemory => {
+                node = try s.increaseCapacity(node, .string_bytes);
+                continue;
+            },
+            error.SetOutOfMemory => {
+                node = s.increaseCapacity(node, .hyperlink_bytes) catch |err2| switch (err2) {
+                    error.OutOfSpace => break :fill,
+                    else => return err2,
+                };
+                continue;
+            },
+            error.SetNeedsRehash => return err,
+        };
+        const rac = page.getRowAndCell(n % 20, y);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'A' } },
+        };
+        page.setHyperlink(rac.row, rac.cell, id) catch {
+            page.hyperlink_set.release(page.memory, id);
+            rac.cell.* = .{};
+            node = try s.increaseCapacity(node, .hyperlink_cells);
+            continue;
+        };
+        n += 1;
+    }
+
+    // Room for 256 grapheme chunks in both pages: four 64-chunk bitmap
+    // words. The page reflow writes to gets the same amount.
+    for ([_]*List.Node{ s.pages.first.?, s.pages.last.? }) |start| {
+        var grown = start;
+        while (grown.capacity().grapheme_bytes < 4096) {
+            grown = try s.increaseCapacity(grown, .grapheme_bytes);
+        }
+        try testing.expectEqual(4096, grown.capacity().grapheme_bytes);
+    }
+
+    // Chunks per cell in the second row, set left to right. Each cell
+    // goes in the first word with room for it.
+    //
+    // The first row has one cell of 12 chunks. Behind it, the second
+    // row fills the four words to 64, 62, 61 and 58 chunks. Without
+    // it, the first 16 cells fill every word to 55 chunks, and the
+    // last cell needs 13 where each word has 9 free.
+    const cps: [64]u21 = @splat(0x301);
+    const lens = [_]usize{ 16, 13, 13, 13, 13, 13, 13, 16, 16, 16, 13, 10, 16, 10, 13, 16, 13 };
+    const tracked = tracked: {
+        const page = s.pages.last.?.page();
+        {
+            const rac = page.getRowAndCell(0, 0);
+            rac.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'a' } },
+            };
+            try page.setGraphemes(rac.row, rac.cell, cps[0 .. 12 * 4]);
+        }
+        for (lens, 0..) |len, x| {
+            const rac = page.getRowAndCell(x, 1);
+            rac.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'a' } },
+            };
+            try page.setGraphemes(rac.row, rac.cell, cps[0 .. len * 4]);
+        }
+        try testing.expectEqual(4096, page.capacity.grapheme_bytes);
+
+        // The row ends with a cell that has a new link. Reflow has no
+        // room for this link, which is what makes it move the row.
+        const rac = page.getRowAndCell(lens.len, 1);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'b' } },
+        };
+        const id = try page.insertHyperlink(.{
+            .id = .{ .implicit = n },
+            .uri = "u",
+        });
+        try page.setHyperlink(rac.row, rac.cell, id);
+        break :tracked try s.trackPin(.{
+            .node = s.pages.last.?,
+            .x = @intCast(lens.len),
+            .y = 1,
+        });
+    };
+    defer s.untrackPin(tracked);
+
+    // A page with fewer columns has room for more rows, so the rows
+    // of both pages reflow into one page. No row is wide enough to
+    // wrap.
+    try s.resize(.{ .cols = 20, .reflow = true });
+
+    // The row is the first row of a new page, and that page had to
+    // grow its grapheme memory to hold it.
+    try testing.expect(tracked.node != s.pages.first.?);
+    try testing.expectEqual(@as(usize, 0), tracked.y);
+    try testing.expect(tracked.node.capacity().grapheme_bytes > 4096);
+
+    // The row kept its graphemes and the last cell its link.
+    const page = tracked.node.page();
+    const rac = tracked.rowAndCell();
+    try testing.expectEqual(@as(u21, 'b'), rac.cell.codepoint());
+    try testing.expect(rac.cell.hyperlink);
+    for (lens, 0..) |len, x| {
+        const cell = &page.getCells(rac.row)[x];
+        try testing.expectEqualSlices(
+            u21,
+            cps[0 .. len * 4],
+            page.lookupGrapheme(cell).?,
+        );
+    }
+}
+
 test "PageList resize grow cols with unwrap fixes viewport pin" {
     // Regression test: after resize/reflow, the viewport pin can end up at a
     // position where pin.y + rows > total_rows, causing getBottomRight to panic.
@@ -19644,6 +21463,376 @@ test "PageList grow non-standard page prune protection" {
     try testing.expect(s.totalRows() >= s.rows);
 }
 
+test "PageList grow carries used capacity to the next page" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24 });
+    defer s.deinit();
+
+    // Grow the style capacity the way dense styled output would and
+    // fill half of it with unique styles. Only the number of styles in
+    // the set matters, so no cell needs to use them.
+    var node = s.pages.last.?;
+    while (node.capacity().styles < 4 * std_capacity.styles) {
+        node = try s.increaseCapacity(node, .styles);
+    }
+    const styles = node.capacity().styles;
+    const page = node.page();
+    for (0..page.styles.layout.cap / 2) |i| {
+        _ = try page.styles.add(page.memory, .{
+            .bg_color = .rgb(.{
+                .r = @truncate(i),
+                .g = @truncate(i >> 8),
+                .b = 0,
+            }),
+        });
+    }
+
+    // Fill the page and grow into a new one. It starts with the
+    // capacity the previous page needed instead of the standard one.
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+    const second = (try s.grow()).?;
+    try testing.expectEqual(styles, second.capacity().styles);
+
+    // The second page uses no styles. Its successor still keeps the
+    // capacity of the page before it (the grow hint), and the page
+    // after that is standard again.
+    while (second.rows() < second.capacity().rows) _ = try s.grow();
+    const third = (try s.grow()).?;
+    try testing.expectEqual(styles, third.capacity().styles);
+    while (third.rows() < third.capacity().rows) _ = try s.grow();
+    const fourth = (try s.grow()).?;
+    try testing.expectEqual(initialCapacity(s.cols), fourth.capacity());
+}
+
+test "PageList grow keeps capacity through light pages that still use it" {
+    // A page that uses a dimension lightly, but does use it, keeps the
+    // capacity that any of the last `grow_hint_pages` pages needed.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24 });
+    defer s.deinit();
+
+    // Grow the style capacity and fill half of it.
+    var node = s.pages.last.?;
+    for (0..2) |_| node = try s.increaseCapacity(node, .styles);
+    const styles = node.capacity().styles;
+    for (0..node.page().styles.layout.cap / 2) |i| {
+        _ = try node.page().styles.add(node.page().memory, .{
+            .bg_color = .rgb(.{ .r = @truncate(i), .g = @truncate(i >> 8), .b = 0 }),
+        });
+    }
+
+    // Two pages in a row that each use a handful of styles still carry
+    // the capacity: the styled page is still within the remembered
+    // pages, and a light page is not the end of styled output.
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+    for (0..grow_hint_pages - 1) |_| {
+        node = (try s.grow()).?;
+        try testing.expectEqual(styles, node.capacity().styles);
+        for (0..12) |i| {
+            _ = try node.page().styles.add(node.page().memory, .{
+                .bg_color = .rgb(.{ .r = @truncate(i), .g = 1, .b = 1 }),
+            });
+        }
+        while (node.rows() < node.capacity().rows) _ = try s.grow();
+    }
+
+    // A single page with no styles still carries it (its predecessor
+    // used styles), and the page after a second one is standard.
+    node = (try s.grow()).?;
+    try testing.expectEqual(styles, node.capacity().styles);
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+    node = (try s.grow()).?;
+    try testing.expectEqual(styles, node.capacity().styles);
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+    node = (try s.grow()).?;
+    try testing.expectEqual(initialCapacity(s.cols), node.capacity());
+}
+
+test "PageList grow carry-over respects byte limit" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24, .max_size = 8 * std_size });
+    defer s.deinit();
+
+    // Eight standard pages fill the byte limit exactly.
+    while (s.totalPages() < 8) _ = try s.grow();
+    var node = s.pages.last.?;
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+    try testing.expectEqual(8 * std_size, s.page_size);
+
+    // Grow the last page's style capacity until the style table alone
+    // is larger than a pool item, and fill half of it with unique
+    // styles. Its successor carries that capacity, so it must be a heap
+    // page.
+    for (0..7) |_| node = try s.increaseCapacity(node, .styles);
+    const page = node.page();
+    for (0..page.styles.layout.cap / 2) |i| {
+        _ = try page.styles.add(page.memory, .{
+            .bg_color = .rgb(.{
+                .r = @truncate(i),
+                .g = @truncate(i >> 8),
+                .b = 0,
+            }),
+        });
+    }
+    try testing.expect(s.page_size > s.limits.max(.bytes));
+
+    // The next page is larger than the pooled page it replaces. Growing
+    // must prune enough history to get back under the limit.
+    const free = s.pool.pages.freeCount();
+    const next = (try s.grow()).?;
+    try testing.expectEqual(.heap, next.owned);
+    try testing.expect(s.page_size <= s.limits.max(.bytes));
+
+    // The first page was destroyed instead of reused, and three more
+    // were pruned after it, so four pool items went back to the pool,
+    // which keeps at most `page_preheat` of them.
+    try testing.expectEqual(5, s.totalPages());
+    try testing.expectEqual(@min(free + 4, page_preheat), s.pool.pages.freeCount());
+}
+
+test "PageList grow trims rows only while 90% of rows per byte remain" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // At 80 columns, doubling the style capacity a few times makes a
+    // page that doesn't fit a pool item. At first a pooled page with
+    // fewer rows keeps enough rows per byte; with more styles it doesn't,
+    // so the page goes on the heap with all its rows. Layouts round up to
+    // the OS page size, so the doubling where this flips depends on the
+    // target. Check each doubling count that doesn't fit until the first
+    // heap page, and require both outcomes.
+    var saw_pool = false;
+    var saw_heap = false;
+    for (1..10) |doublings| {
+        var s = try init(alloc, .{ .cols = 80, .rows = 24 });
+        defer s.deinit();
+
+        var node = s.pages.last.?;
+        for (0..doublings) |_| node = try s.increaseCapacity(node, .styles);
+
+        // `cap` is the carried capacity with all the standard rows.
+        var cap = initialCapacity(s.cols);
+        cap.styles = node.capacity().styles;
+        const heap_size = Page.layout(cap).total_size;
+        if (heap_size <= std_size) continue;
+        if (heap_size > size.max_page_size) break;
+
+        // Compare rows per byte of the trimmed pool page with the heap
+        // page that keeps all its rows.
+        const fitted = cap.fitRows(std_size);
+        const pool = if (fitted) |f|
+            @as(f64, @floatFromInt(f.rows)) / @as(f64, @floatFromInt(std_size)) >=
+                0.9 * @as(f64, @floatFromInt(cap.rows)) / @as(f64, @floatFromInt(heap_size))
+        else
+            false;
+
+        const page = node.page();
+        for (0..page.styles.layout.cap / 2) |i| {
+            _ = try page.styles.add(page.memory, .{
+                .bg_color = .rgb(.{ .r = @truncate(i), .g = @truncate(i >> 8), .b = 0 }),
+            });
+        }
+        while (node.rows() < node.capacity().rows) _ = try s.grow();
+        const next = (try s.grow()).?;
+
+        try testing.expectEqual(cap.styles, next.capacity().styles);
+        if (pool) {
+            saw_pool = true;
+            try testing.expectEqual(.pool, next.owned);
+            try testing.expectEqual(fitted.?.rows, next.capacity().rows);
+            try testing.expect(next.capacity().rows < cap.rows);
+        } else {
+            saw_heap = true;
+            try testing.expectEqual(.heap, next.owned);
+            try testing.expectEqual(cap.rows, next.capacity().rows);
+            break;
+        }
+    }
+    try testing.expect(saw_pool);
+    try testing.expect(saw_heap);
+}
+
+test "PageList grow reuses a pruned page for a larger layout" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // This needs a width where a standard page leaves room in its pool
+    // item for a larger layout. Wide rows can leave a gap of more than
+    // an OS page: about 2088 columns with 16 KiB pages. With the 64 KiB
+    // pages of wasm no width works.
+    const styles = 4 * std_capacity.styles;
+    const cols: size.CellCountInt = for (256..std.math.maxInt(size.CellCountInt)) |c| {
+        const std_cap = initialCapacity(@intCast(c));
+        var cap = std_cap;
+        cap.styles = styles;
+        const old_size = Page.layout(std_cap).total_size;
+        const new_size = Page.layout(cap).total_size;
+        if (std_cap.rows > 4 and old_size < new_size and new_size <= std_size) {
+            break @intCast(c);
+        }
+    } else return error.SkipZigTest;
+
+    var s = try init(alloc, .{ .cols = cols, .rows = 4, .max_size = 4 * std_size });
+    defer s.deinit();
+
+    // Fill the byte limit with standard pages, then give the last page
+    // a larger style capacity for the next page to carry.
+    while (s.totalPages() < 4) _ = try s.grow();
+    var node = s.pages.last.?;
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+    for (0..2) |_| node = try s.increaseCapacity(node, .styles);
+    try testing.expectEqual(styles, node.capacity().styles);
+    for (0..node.page().styles.layout.cap / 2) |i| {
+        _ = try node.page().styles.add(node.page().memory, .{
+            .bg_color = .rgb(.{ .r = @truncate(i), .g = @truncate(i >> 8), .b = 0 }),
+        });
+    }
+
+    // The pruned first page is reused with a layout larger than before.
+    const first = s.pages.first.?;
+    const old_len = first.page().memory.len;
+    const next = (try s.grow()).?;
+    try testing.expectEqual(first, next);
+    try testing.expectEqual(.pool, next.owned);
+    try testing.expectEqual(styles, next.capacity().styles);
+    try testing.expect(next.page().memory.len > old_len);
+
+    // Every row and every style of the new layout is usable.
+    while (next.rows() < next.capacity().rows) _ = try s.grow();
+    const page = next.page();
+    for (0..page.size.rows) |y| {
+        page.getRowAndCell(page.size.cols - 1, y).cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'A' } },
+        };
+    }
+    for (1..page.styles.layout.cap) |i| {
+        _ = try page.styles.add(page.memory, .{
+            .bg_color = .rgb(.{ .r = @truncate(i), .g = @truncate(i >> 8), .b = 0 }),
+        });
+    }
+    try testing.expectEqual(page.styles.layout.cap - 1, page.styles.count());
+    try page.verifyIntegrity(alloc);
+}
+
+test "PageList reset clears the grow hint" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24 });
+    defer s.deinit();
+
+    const node = s.pages.last.?;
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+    _ = try s.grow();
+    try testing.expect(s.growHint() != null);
+
+    s.reset();
+    try testing.expect(s.growHint() == null);
+}
+
+test "PageList grow keeps the grow hint when allocation fails" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24 });
+    defer s.deinit();
+
+    // Page A uses many styles. Page B carries A's capacity but uses none,
+    // so the page after B keeps that capacity only through the hint.
+    var a = s.pages.last.?;
+    for (0..2) |_| a = try s.increaseCapacity(a, .styles);
+    const styles = a.capacity().styles;
+    for (0..a.page().styles.layout.cap / 2) |i| {
+        _ = try a.page().styles.add(a.page().memory, .{
+            .bg_color = .rgb(.{ .r = @truncate(i), .g = @truncate(i >> 8), .b = 0 }),
+        });
+    }
+    while (a.rows() < a.capacity().rows) _ = try s.grow();
+    const b = (try s.grow()).?;
+    while (b.rows() < b.capacity().rows) _ = try s.grow();
+    const hint = s.growHint().?;
+    try testing.expectEqual(styles, hint.styles);
+
+    // Fail the next page allocation. Taking every free pool item forces
+    // the pool to allocate.
+    var held: std.ArrayList(PagePool.ItemPtr) = .empty;
+    defer {
+        for (held.items) |item| s.pool.pages.destroy(item);
+        held.deinit(alloc);
+    }
+    while (s.pool.pages.freeCount() > 0) {
+        try held.append(alloc, try s.pool.pages.create());
+    }
+    const page_alloc = s.pool.pages.allocator;
+    var failing: std.testing.FailingAllocator = .init(page_alloc, .{ .fail_index = 0 });
+    s.pool.pages.allocator = failing.allocator();
+    try testing.expectError(error.OutOfMemory, s.grow());
+    s.pool.pages.allocator = page_alloc;
+
+    // The hint survived the failure, so the retry still carries it.
+    try testing.expectEqual(hint, s.growHint().?);
+    const c = (try s.grow()).?;
+    try testing.expectEqual(styles, c.capacity().styles);
+}
+
+test "PageList grow returns to the byte limit after a styled burst" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // At 215 by 215 the minimum byte limit is two pool items. Pages with
+    // trimmed rows hold less of the active area, so during a burst of
+    // styled output the page list needs a third. Once new pages are
+    // standard again it must get back under the limit.
+    var s = try init(alloc, .{ .cols = 215, .rows = 215, .max_size = 0 });
+    defer s.deinit();
+    try testing.expectEqual(2 * std_size, s.limits.max(.bytes));
+
+    // 4096 styles carry into the next two pages, which are trimmed.
+    var node = s.pages.last.?;
+    for (0..5) |_| node = try s.increaseCapacity(node, .styles);
+    for (0..node.page().styles.layout.cap / 2) |i| {
+        _ = try node.page().styles.add(node.page().memory, .{
+            .bg_color = .rgb(.{ .r = @truncate(i), .g = @truncate(i >> 8), .b = 0 }),
+        });
+    }
+    for (0..10) |_| {
+        const last = s.pages.last.?;
+        while (last.rows() < last.capacity().rows) _ = try s.grow();
+        _ = try s.grow();
+    }
+
+    try testing.expectEqual(initialCapacity(s.cols), s.pages.last.?.capacity());
+    try testing.expect(s.page_size <= s.limits.max(.bytes));
+}
+
+test "PageList grow trims rows on a narrow terminal" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Narrow terminals have many rows per page. On 32-bit targets that
+    // used to overflow the rows per byte check, so this test only catches
+    // a regression when run on wasm32.
+    var s = try init(alloc, .{ .cols = 20, .rows = 24 });
+    defer s.deinit();
+
+    const node = s.pages.last.?;
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+
+    var hint = initialCapacity(s.cols);
+    hint.styles = 129;
+    s.pushGrowHint(hint, .all);
+    const next = (try s.grow()).?;
+    try testing.expectEqual(.pool, next.owned);
+    try testing.expectEqual(hint.fitRows(std_size).?, next.capacity());
+}
+
 test "PageList resize (no reflow) more cols remaps pins in backfill path" {
     // Regression test: when resizeWithoutReflowGrowCols copies rows to a previous
     // page with spare capacity, tracked pins in those rows must be remapped.
@@ -19705,6 +21894,123 @@ test "PageList resize (no reflow) more cols remaps pins in backfill path" {
     const cell = tracked.rowAndCell().cell;
     try testing.expectEqual(.codepoint, cell.content_tag);
     try testing.expectEqual(marker, cell.content.codepoint.data);
+}
+
+test "PageList resize (no reflow) more cols remaps viewport pin when backfill stops early" {
+    // Regression test: the backfill in resizeWithoutReflowGrowCols stops
+    // at the first row that doesn't fit in the previous page (here, its
+    // graphemes exceed that page's capacity). The rows copied before it
+    // must still have their tracked pins remapped, or a viewport scrolled
+    // onto one of them is left on the destroyed page.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const cols: size.CellCountInt = 5;
+    const new_cols: size.CellCountInt = cols + 1;
+    const new_cap = try std_capacity.adjust(.{ .cols = new_cols });
+
+    var s = try init(alloc, .{ .cols = cols, .rows = 10 });
+    defer s.deinit();
+
+    // Three pages with the active area entirely in the last one. In Debug
+    // builds every grow checks the whole last page, so filling a page one
+    // row at a time checks it thousands of times. Pause each page's checks
+    // while it fills, and check it once when the next page starts.
+    {
+        var cur = s.pages.last.?;
+        cur.page().pauseIntegrityChecks(true);
+        while (s.totalPages() < 3) {
+            if (try s.grow()) |new_node| {
+                cur.page().pauseIntegrityChecks(false);
+                cur.page().assertIntegrity();
+                cur = new_node;
+                cur.page().pauseIntegrityChecks(true);
+            }
+        }
+        cur.page().pauseIntegrityChecks(false);
+        cur.page().assertIntegrity();
+    }
+    for (0..s.rows) |_| _ = try s.grow();
+    try testing.expectEqual(3, s.totalPages());
+
+    // Leave the first page one row longer than a page at the new width
+    // holds, so its copy ends in a one-row page with spare capacity that
+    // the second page backfills.
+    {
+        const first = s.pages.first.?;
+        try testing.expect(first.rows() > new_cap.rows + 1);
+        s.eraseHistory(.{ .history = .{
+            .y = first.rows() - (new_cap.rows + 1) - 1,
+        } });
+        try testing.expectEqual(first, s.pages.first.?);
+        try testing.expectEqual(new_cap.rows + 1, first.rows());
+    }
+
+    // Give the second page more grapheme capacity than the backfill
+    // target has and fill its row 1 past the target's capacity. Row 0
+    // is plain, so the backfill copies it and then stops at row 1.
+    const cps: [64]u21 = @splat(0x0301);
+    const second = second: {
+        var node = s.pages.first.?.next.?;
+        for (0..3) |_| node = try s.increaseCapacity(node, .grapheme_bytes);
+        break :second node;
+    };
+    {
+        const page = second.page();
+        const rac = page.getRowAndCell(0, 0);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'X' } },
+        };
+
+        for (0..cols) |x| {
+            const g = page.getRowAndCell(x, 1);
+            g.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'G' } },
+            };
+            try page.setGraphemes(g.row, g.cell, &cps);
+        }
+    }
+
+    // Scroll the viewport to the row the backfill copies.
+    s.scroll(.{ .pin = .{ .node = second, .y = 0 } });
+    try testing.expect(s.viewport == .pin);
+    const offset = s.scrollbar().offset;
+
+    try s.resize(.{ .cols = new_cols, .reflow = false });
+
+    // The viewport is still on the same row, in a live page.
+    try testing.expect(s.viewport == .pin);
+    try testing.expectEqual(offset, s.scrollbar().offset);
+    {
+        const cell = s.viewport_pin.rowAndCell().cell;
+        try testing.expectEqual('X', cell.content.codepoint.data);
+    }
+
+    // The backfilled page ends at the viewport row. The row that didn't
+    // fit was retired from it in the default state, without leaking the
+    // graphemes it partially copied.
+    {
+        const node = s.viewport_pin.node;
+        const page = node.page();
+        try testing.expectEqual(s.viewport_pin.y + 1, node.rows());
+        const retired = &page.rows.ptr(page.memory)[node.rows()];
+        try testing.expect(!retired.managedMemory());
+        try testing.expectEqual(0, page.graphemeCount());
+    }
+
+    // The row that didn't fit keeps its graphemes in the next page.
+    {
+        const p = s.viewport_pin.down(1).?;
+        try testing.expect(p.node != s.viewport_pin.node);
+        const rac = p.rowAndCell();
+        try testing.expectEqual('G', rac.cell.content.codepoint.data);
+        try testing.expectEqual(
+            cps.len,
+            p.node.page().lookupGrapheme(rac.cell).?.len,
+        );
+    }
 }
 
 test "PageList compact pool page produces exact-size heap page" {
@@ -19945,6 +22251,7 @@ test "PageList increaseCapacity from zero-capacity dimensions" {
     try testing.expectEqual(0, node.capacity().grapheme_bytes);
     try testing.expectEqual(0, node.capacity().string_bytes);
     try testing.expectEqual(0, node.capacity().hyperlink_bytes);
+    try testing.expectEqual(0, node.capacity().hyperlink_cells);
 
     // Increasing each dimension from zero must actually grow it.
     // Regression: 0 * 2 == 0 used to "succeed" without growing,
@@ -19957,6 +22264,8 @@ test "PageList increaseCapacity from zero-capacity dimensions" {
     try testing.expect(node.capacity().string_bytes > 0);
     node = try s.increaseCapacity(node, .hyperlink_bytes);
     try testing.expect(node.capacity().hyperlink_bytes > 0);
+    node = try s.increaseCapacity(node, .hyperlink_cells);
+    try testing.expect(node.capacity().hyperlink_cells > 0);
 
     // Increasing a non-zero dimension still doubles.
     const styles = node.capacity().styles;
@@ -20116,6 +22425,23 @@ test "PageList split single row page returns OutOfSpace" {
     const result = s.split(split_pin);
 
     try testing.expectError(error.OutOfSpace, result);
+}
+
+test "PageList split keeps the page dirty flag" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    for ([_]bool{ false, true }) |dirty| {
+        var s = try init(alloc, .{ .cols = 10, .rows = 10, .max_size = 0 });
+        defer s.deinit();
+
+        // A dirty page means that all of its rows are dirty, so the
+        // rows that move to the new page have to stay dirty.
+        s.pages.first.?.page().dirty = dirty;
+        try s.split(.{ .node = s.pages.first.?, .y = 5, .x = 0 });
+        try testing.expectEqual(dirty, s.pages.first.?.page().dirty);
+        try testing.expectEqual(dirty, s.pages.first.?.next.?.page().dirty);
+    }
 }
 
 test "PageList split moves tracked pins" {
@@ -20802,4 +23128,316 @@ test "PageList memory pool fast path does not allocate" {
     }
     try testing.expectEqual(extra.len, counting.allocations);
     try testing.expectEqual(0, counting.deallocations);
+}
+
+test "PageList scaleUsage" {
+    const testing = std.testing;
+
+    const usage: Page.Usage = .{
+        .styles = .{ .used = 300, .capacity = 1000 },
+        .grapheme_bytes = .{ .used = 0, .capacity = 4096 },
+        .string_bytes = .{ .used = 3000, .capacity = 8192 },
+        .hyperlink_set = .{ .used = 50, .capacity = 100 },
+        .hyperlink_map = .{ .used = 90, .capacity = 100 },
+    };
+
+    // 450 rows scaled to 600: every amount used grows by a third, and
+    // the hyperlink map is capped at its capacity.
+    const up = scaleUsage(usage, 450, 600);
+    try testing.expectEqual(400, up.styles.used);
+    try testing.expectEqual(0, up.grapheme_bytes.used);
+    try testing.expectEqual(4000, up.string_bytes.used);
+    try testing.expectEqual(66, up.hyperlink_set.used);
+    try testing.expectEqual(100, up.hyperlink_map.used);
+    try testing.expectEqual(1000, up.styles.capacity);
+
+    // Scaling to fewer rows shrinks the amounts. A page with no rows
+    // has nothing to scale.
+    try testing.expectEqual(150, scaleUsage(usage, 1200, 600).styles.used);
+    try testing.expectEqual(usage, scaleUsage(usage, 0, 600));
+}
+
+test "PageList grow measures trimmed pages per row" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24 });
+    defer s.deinit();
+    const standard = initialCapacity(s.cols);
+
+    // A heap page with the standard row count and large string and style
+    // storage, 40% of each in use. Its capacity is too large for a pool
+    // item, so the next page is a pooled page with fewer rows.
+    var node = s.pages.last.?;
+    for (0..5) |_| node = try s.increaseCapacity(node, .string_bytes);
+    for (0..3) |_| node = try s.increaseCapacity(node, .styles);
+    const big = node.capacity();
+    try testing.expectEqual(standard.rows, big.rows);
+
+    // Fill each page with the same content per row: 40% of the storage
+    // for a page with the standard row count.
+    for (0..3) |_| {
+        const page = node.page();
+        const rows = page.capacity.rows;
+        const styles = page.styles.layout.cap * 4 / 10 * rows / standard.rows;
+        for (0..styles) |i| {
+            _ = try page.styles.add(page.memory, .{
+                .bg_color = .rgb(.{ .r = @truncate(i), .g = @truncate(i >> 8), .b = 0 }),
+            });
+        }
+        const strings = page.string_alloc.capacityBytes() * 4 / 10 * rows / standard.rows;
+        _ = try page.string_alloc.alloc(u8, page.memory, strings);
+        while (node.rows() < rows) _ = try s.grow();
+
+        // Without scaling, the trimmed pages look under a third used, and
+        // after two of them the next page would shrink both capacities.
+        node = (try s.grow()).?;
+        try testing.expectEqual(big.string_bytes, node.capacity().string_bytes);
+        try testing.expectEqual(big.styles, node.capacity().styles);
+        try testing.expect(node.capacity().rows < standard.rows);
+    }
+}
+
+test "PageList grow requests trimmed page usage per row" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24 });
+    defer s.deinit();
+    const standard = initialCapacity(s.cols);
+
+    // A full page using half of its large string storage passes that
+    // capacity on, and the next page only fits a pool item with fewer rows.
+    var node = s.pages.last.?;
+    for (0..5) |_| node = try s.increaseCapacity(node, .string_bytes);
+    _ = try node.page().string_alloc.alloc(u8, node.page().memory, 32 * 1024);
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+    node = (try s.grow()).?;
+    const rows = node.capacity().rows;
+    try testing.expect(rows < standard.rows);
+
+    // Use a tenth of its string storage, which shrinks it. The next page
+    // has the standard row count, so it asks for room for this content
+    // scaled to that many rows.
+    const page = node.page();
+    const tenth = page.string_alloc.capacityBytes() / 10;
+    _ = try page.string_alloc.alloc(u8, page.memory, tenth);
+    while (node.rows() < rows) _ = try s.grow();
+
+    const used = page.usage().string_bytes.used;
+    const need = s.utilizationCapacity(node);
+    try testing.expectEqual(headroom(used * standard.rows / rows), need.string_bytes);
+}
+
+test "PageList grow shrinks a mostly unused capacity to its headroom" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 80, .rows = 24 });
+    defer s.deinit();
+    const standard = initialCapacity(s.cols);
+
+    // A page with 16 times the standard style and string storage, using
+    // a quarter of its styles and 30% of its strings. Both are under a
+    // third, so the next page shrinks each to `headroom` of what is in
+    // use: smaller than before, but larger than the standard.
+    var node = s.pages.last.?;
+    for (0..4) |_| node = try s.increaseCapacity(node, .styles);
+    for (0..4) |_| node = try s.increaseCapacity(node, .string_bytes);
+    const page = node.page();
+    for (0..page.styles.layout.cap / 4) |i| {
+        _ = try page.styles.add(page.memory, .{
+            .bg_color = .rgb(.{ .r = @truncate(i), .g = @truncate(i >> 8), .b = 0 }),
+        });
+    }
+    const strings = page.string_alloc.capacityBytes() * 3 / 10;
+    _ = try page.string_alloc.alloc(u8, page.memory, strings);
+    while (node.rows() < node.capacity().rows) _ = try s.grow();
+    const usage = page.usage();
+
+    const next = (try s.grow()).?.capacity();
+    const StyleSet = @TypeOf(page.styles);
+    try testing.expectEqual(
+        StyleSet.capacityForCount(headroom(usage.styles.used)),
+        next.styles,
+    );
+    try testing.expectEqual(headroom(usage.string_bytes.used), next.string_bytes);
+    try testing.expect(next.styles > standard.styles and
+        next.styles < 16 * standard.styles);
+    try testing.expect(next.string_bytes > standard.string_bytes and
+        next.string_bytes < 16 * standard.string_bytes);
+}
+
+test "PageList increaseCapacity when graphemes pack worse in row order" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 10, .rows = 2, .max_size = 0 });
+    defer s.deinit();
+
+    // Room for 128 grapheme chunks: two 64-chunk bitmap words.
+    while (s.pages.first.?.capacity().grapheme_bytes < 2048) {
+        _ = try s.increaseCapacity(s.pages.first.?, .grapheme_bytes);
+    }
+    try testing.expectEqual(2048, s.pages.first.?.capacity().grapheme_bytes);
+
+    // Chunks per cell, left to right: 13 16 13 16 13 16 13 16 12.
+    // That is 128 chunks. An allocation cannot span two bitmap words.
+    const cps: [64]u21 = @splat(0x301);
+    const lens = [9]usize{ 52, 64, 52, 64, 52, 64, 52, 64, 48 };
+
+    // Set the four 16-chunk cells first, so they fill the first word,
+    // and the rest fill the second. Everything fits.
+    const order = [9]usize{ 1, 3, 5, 7, 0, 2, 4, 6, 8 };
+    const page = s.pages.first.?.page();
+    for (order) |x| {
+        const rac = page.getRowAndCell(x, 0);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'a' } },
+        };
+        try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
+    }
+
+    // Growing another dimension clones the cells left to right. Each
+    // word then ends with 6 free chunks and the last cell needs 12, so
+    // the clone also has to grow the grapheme memory.
+    const old_styles = s.pages.first.?.capacity().styles;
+    const node = try s.increaseCapacity(s.pages.first.?, .styles);
+    try testing.expect(node.capacity().styles > old_styles);
+    try testing.expect(node.capacity().grapheme_bytes > 2048);
+
+    // Every cell kept its graphemes.
+    const new_page = node.page();
+    for (lens, 0..) |len, x| {
+        const rac = new_page.getRowAndCell(x, 0);
+        try testing.expectEqualSlices(
+            u21,
+            cps[0..len],
+            new_page.lookupGrapheme(rac.cell).?,
+        );
+    }
+}
+
+test "PageList resize (no reflow) more cols when graphemes pack worse in row order" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 10, .rows = 2, .max_size = 0 });
+    defer s.deinit();
+
+    // Room for 128 grapheme chunks: two 64-chunk bitmap words.
+    while (s.pages.first.?.capacity().grapheme_bytes < 2048) {
+        _ = try s.increaseCapacity(s.pages.first.?, .grapheme_bytes);
+    }
+    try testing.expectEqual(2048, s.pages.first.?.capacity().grapheme_bytes);
+
+    // Same layout as "PageList increaseCapacity when graphemes pack
+    // worse in row order": fits as written, not in cell order.
+    const cps: [64]u21 = @splat(0x301);
+    const lens = [9]usize{ 52, 64, 52, 64, 52, 64, 52, 64, 48 };
+    const order = [9]usize{ 1, 3, 5, 7, 0, 2, 4, 6, 8 };
+    {
+        const page = s.pages.first.?.page();
+        for (order) |x| {
+            const rac = page.getRowAndCell(x, 0);
+            rac.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'a' } },
+            };
+            try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
+        }
+    }
+
+    // Wider than the page's column capacity, so every row is cloned
+    // into a new page.
+    try testing.expect(s.pages.first.?.capacity().cols < 300);
+    try s.resize(.{ .cols = 300, .reflow = false });
+    try testing.expectEqual(300, s.cols);
+    try testing.expectEqual(2, s.totalRows());
+
+    // The row doesn't fit an empty page of the old grapheme capacity,
+    // so the new page has more.
+    try testing.expect(s.pages.first == s.pages.last);
+    try testing.expect(s.pages.first.?.capacity().grapheme_bytes > 2048);
+
+    // Every cell kept its graphemes.
+    const new_page = s.pages.first.?.page();
+    for (lens, 0..) |len, x| {
+        const rac = new_page.getRowAndCell(x, 0);
+        try testing.expectEqualSlices(
+            u21,
+            cps[0..len],
+            new_page.lookupGrapheme(rac.cell).?,
+        );
+    }
+}
+
+test "PageList resize (no reflow) more cols when a later row fails to clone" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 10, .rows = 2, .max_size = 0 });
+    defer s.deinit();
+
+    // Room for 128 grapheme chunks: two 64-chunk bitmap words.
+    while (s.pages.first.?.capacity().grapheme_bytes < 2048) {
+        _ = try s.increaseCapacity(s.pages.first.?, .grapheme_bytes);
+    }
+    try testing.expectEqual(2048, s.pages.first.?.capacity().grapheme_bytes);
+
+    // Row 1 holds chunks 13 16 13 16 13 16 13 16, written 16s first so
+    // they fill the first word. Row 0 holds one 12-chunk cell, written
+    // last. That is 128 chunks. Cloned in row order, row 0 fits and the
+    // last cell of row 1 does not.
+    const cps: [64]u21 = @splat(0x301);
+    const lens = [8]usize{ 52, 64, 52, 64, 52, 64, 52, 64 };
+    const order = [8]usize{ 1, 3, 5, 7, 0, 2, 4, 6 };
+    {
+        const page = s.pages.first.?.page();
+        for (order) |x| {
+            const rac = page.getRowAndCell(x, 1);
+            rac.cell.* = .{
+                .content_tag = .codepoint,
+                .content = .{ .codepoint = .{ .data = 'a' } },
+            };
+            try page.setGraphemes(rac.row, rac.cell, cps[0..lens[x]]);
+        }
+        const rac = page.getRowAndCell(0, 0);
+        rac.cell.* = .{
+            .content_tag = .codepoint,
+            .content = .{ .codepoint = .{ .data = 'a' } },
+        };
+        try page.setGraphemes(rac.row, rac.cell, cps[0..48]);
+    }
+
+    try testing.expect(s.pages.first.?.capacity().cols < 300);
+    try s.resize(.{ .cols = 300, .reflow = false });
+    try testing.expectEqual(300, s.cols);
+    try testing.expectEqual(2, s.totalRows());
+
+    // Every cell kept its graphemes, and no page holds graphemes
+    // outside its rows.
+    var graphemes: usize = 0;
+    var node_it = s.pages.first;
+    while (node_it) |node| : (node_it = node.next) {
+        graphemes += node.page().graphemeCount();
+    }
+    try testing.expectEqual(9, graphemes);
+    {
+        const p = s.pin(.{ .active = .{ .x = 0, .y = 0 } }).?;
+        try testing.expectEqualSlices(
+            u21,
+            cps[0..48],
+            p.node.page().lookupGrapheme(p.rowAndCell().cell).?,
+        );
+    }
+    for (lens, 0..) |len, x| {
+        const p = s.pin(.{ .active = .{ .x = @intCast(x), .y = 1 } }).?;
+        try testing.expectEqualSlices(
+            u21,
+            cps[0..len],
+            p.node.page().lookupGrapheme(p.rowAndCell().cell).?,
+        );
+    }
 }

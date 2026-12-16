@@ -23,6 +23,7 @@ const gresource = @import("../build/gresource.zig");
 const ext = @import("../ext.zig");
 const gsettings = @import("../gsettings.zig");
 const gtk_key = @import("../key.zig");
+const gtk_version = @import("../gtk_version.zig");
 const ApprtSurface = @import("../Surface.zig");
 const Common = @import("../class.zig").Common;
 const Application = @import("application.zig").Application;
@@ -30,16 +31,17 @@ const Config = @import("config.zig").Config;
 const ResizeOverlay = @import("resize_overlay.zig").ResizeOverlay;
 const SearchOverlay = @import("search_overlay.zig").SearchOverlay;
 const KeyStateOverlay = @import("key_state_overlay.zig").KeyStateOverlay;
+const A11y = @import("surface_a11y.zig");
 const ChildExited = @import("surface_child_exited.zig").SurfaceChildExited;
 const ClipboardConfirmationDialog = @import("clipboard_confirmation_dialog.zig").ClipboardConfirmationDialog;
 const TitleDialog = @import("title_dialog.zig").TitleDialog;
 const Window = @import("window.zig").Window;
 const InspectorWindow = @import("inspector_window.zig").InspectorWindow;
 const SplitTree = @import("split_tree.zig").SplitTree;
+const SurfaceScrolledWindow = @import("surface_scrolled_window.zig").SurfaceScrolledWindow;
 const RenderSurface = @import("render_surface.zig").RenderSurface;
 const i18n = @import("../../../os/i18n.zig");
 const global = @import("../../../global.zig");
-const gtk_version = @import("../gtk_version.zig");
 const Overrides = @import("Overrides.zig");
 const scale_util = @import("../scale.zig");
 const DesktopNotifications = @import("../desktop_notifications.zig");
@@ -50,7 +52,10 @@ pub const Surface = extern struct {
     const Self = @This();
     parent_instance: Parent,
     pub const Parent = adw.Bin;
-    pub const Implements = [_]type{gtk.Scrollable};
+    pub const Implements = [_]type{
+        gtk.Scrollable,
+        gtk.AccessibleText,
+    };
     pub const getGObjectType = gobject.ext.defineClass(Self, .{
         .name = "GhosttySurface",
         .instanceInit = &init,
@@ -59,6 +64,9 @@ pub const Surface = extern struct {
         .private = .{ .Type = Private, .offset = &Private.offset },
         .implements = &.{
             gobject.ext.implement(gtk.Scrollable, .{}),
+            gobject.ext.implement(gtk.AccessibleText, .{
+                .init = &A11y.initAccessibleTextInterface,
+            }),
         },
     });
 
@@ -483,7 +491,11 @@ pub const Surface = extern struct {
             );
         };
 
-        /// Emitted whenever the clipboard has been written.
+        /// Emitted whenever the clipboard has been written. The string
+        /// is the text representation of the written contents, empty
+        /// when there is none (e.g. an image-only Kitty clipboard
+        /// protocol write). The boolean is true when the write cleared
+        /// the clipboard, i.e. it carried no non-empty representation.
         pub const @"clipboard-write" = struct {
             pub const name = "clipboard-write";
             pub const connect = impl.connect;
@@ -493,6 +505,7 @@ pub const Surface = extern struct {
                 &.{
                     apprt.Clipboard,
                     [*:0]const u8,
+                    bool,
                 },
                 void,
             );
@@ -585,6 +598,13 @@ pub const Surface = extern struct {
         /// not the surface itself.
         min_size: ?*Size = null,
 
+        /// The smallest size, in logical pixels, that this surface can be
+        /// resized to within a split: one cell plus the window padding.
+        split_min_size: Size = .{ .width = 1, .height = 1 },
+
+        /// The size of a cell, in pixels, from the last cell_size action.
+        cell_size: ?Size = null,
+
         /// The requested font size. This only applies to initialization
         /// and has no effect later.
         font_size_request: ?*font.face.DesiredSize = null,
@@ -594,6 +614,13 @@ pub const Surface = extern struct {
 
         /// Whether the mouse should be hidden or not as requested externally.
         mouse_hidden: bool = false,
+
+        /// The source that applies the mouse shape and hidden state to
+        /// the render surface's cursor. See `queueCursorUpdate`.
+        idle_cursor: ?c_uint = null,
+
+        /// The name of the cursor last set on the render surface.
+        cursor_name: ?[:0]const u8 = null,
 
         /// The URL that the mouse is currently hovering over.
         mouse_hover_url: ?[:0]const u8 = null,
@@ -627,6 +654,7 @@ pub const Surface = extern struct {
 
         /// The RenderSurface that displays the rendered output of the surface.
         render_surface: *RenderSurface,
+        graphics_offload: *gtk.GraphicsOffload,
 
         /// The labels for the left/right sides of the URL hover tooltip.
         url_left: *gtk.Label,
@@ -699,6 +727,9 @@ pub const Surface = extern struct {
 
         action_group: ?*gio.SimpleActionGroup = null,
 
+        // Accessibility state for GtkAccessibleText; see surface_a11y.zig.
+        a11y: A11y = .{},
+
         // Gtk.Scrollable interface adjustments
         hadj: ?*gtk.Adjustment = null,
         vadj: ?*gtk.Adjustment = null,
@@ -707,8 +738,8 @@ pub const Surface = extern struct {
         vadj_signal_group: ?*gobject.SignalGroup = null,
 
         // Key state tracking for key sequences and tables
-        key_sequence: std.ArrayListUnmanaged([:0]const u8) = .empty,
-        key_tables: std.ArrayListUnmanaged([:0]const u8) = .empty,
+        key_sequence: std.ArrayList([:0]const u8) = .empty,
+        key_tables: std.ArrayList([:0]const u8) = .empty,
 
         // Template binds
         child_exited_overlay: *ChildExited,
@@ -758,7 +789,7 @@ pub const Surface = extern struct {
         priv.overrides = .{
             .command = if (overrides.command) |c| c.clone(alloc) catch null else null,
             .shell_integration = overrides.shell_integration,
-            .working_directory = if (overrides.working_directory) |wd| alloc.dupeZ(u8, wd) catch null else null,
+            .working_directory = if (overrides.working_directory) |wd| alloc.dupeSentinel(u8, wd, 0) catch null else null,
         };
         return self;
     }
@@ -766,6 +797,11 @@ pub const Surface = extern struct {
     pub fn core(self: *Self) ?*CoreSurface {
         const priv = self.private();
         return priv.core_surface;
+    }
+
+    /// The accessibility state for this surface.
+    pub fn a11y(self: *Self) *A11y {
+        return &self.private().a11y;
     }
 
     pub fn rt(self: *Self) *ApprtSurface {
@@ -822,6 +858,12 @@ pub const Surface = extern struct {
     pub fn redraw(self: *Self) void {
         const priv = self.private();
         priv.render_surface.as(gtk.Widget).queueDraw();
+    }
+
+    /// The renderer pushed a new frame: draw it.
+    pub fn framePushed(self: *Self) void {
+        self.private().a11y.framePushed();
+        self.redraw();
     }
 
     /// Callback used to determine whether border should be shown around the
@@ -986,7 +1028,7 @@ pub const Surface = extern struct {
         switch (value) {
             .activate => |name| {
                 // Duplicate the name string and push onto stack
-                const duped = try alloc.dupeZ(u8, name);
+                const duped = try alloc.dupeSentinel(u8, name, 0);
                 errdefer alloc.free(duped);
                 try priv.key_tables.append(alloc, duped);
             },
@@ -1196,14 +1238,12 @@ pub const Surface = extern struct {
             };
             const title = std.mem.span(title_);
             const body = body: {
-                const exit_code = value.exit_code orelse break :body std.fmt.allocPrintSentinel(
-                    alloc,
+                const exit_code = value.exit_code orelse break :body alloc.printSentinel(
                     "Command took {f}.",
                     .{value.duration.round(std.time.ns_per_ms)},
                     0,
                 ) catch break :notify;
-                break :body std.fmt.allocPrintSentinel(
-                    alloc,
+                break :body alloc.printSentinel(
                     "Command took {f} and exited with code {d}.",
                     .{ value.duration.round(std.time.ns_per_ms), exit_code },
                     0,
@@ -1292,7 +1332,12 @@ pub const Surface = extern struct {
             // were composing because different input methods call the callbacks
             // in different orders. For example, ibus calls commit THEN preedit
             // end but simple calls preedit end THEN commit.
-            priv.in_keyevent = if (priv.im_composing) .composing else .not_composing;
+            priv.in_keyevent = if (action == .release)
+                .release
+            else if (priv.im_composing)
+                .composing
+            else
+                .not_composing;
             defer priv.in_keyevent = .false;
 
             // Pass the event through the input method which returns true if handled.
@@ -1742,8 +1787,9 @@ pub const Surface = extern struct {
     /// Focus this surface. This properly focuses the input part of
     /// our surface.
     pub fn grabFocus(self: *Self) void {
-        const priv = self.private();
-        _ = priv.render_surface.as(gtk.Widget).grabFocus();
+        // Focus the surface, not the render surface, since the surface is
+        // what screen readers read.
+        _ = self.as(gtk.Widget).grabFocus();
     }
 
     pub fn sendDesktopNotification(self: *Self, title: [:0]const u8, body: [:0]const u8) void {
@@ -1815,6 +1861,7 @@ pub const Surface = extern struct {
         priv.size = .{ .width = 0, .height = 0 };
         priv.vadj_signal_group = null;
         priv.desktop_notifications = .{};
+        priv.a11y = .{};
 
         // If our configuration is null then we get the configuration
         // from the application.
@@ -1852,6 +1899,7 @@ pub const Surface = extern struct {
         );
 
         // Setup properties we can't set from our Blueprint file.
+        priv.cursor_name = "text";
         priv.render_surface.as(gtk.Widget).setCursorFromName("text");
         priv.drag_handle.setCursorFromName("grab");
 
@@ -1923,6 +1971,13 @@ pub const Surface = extern struct {
                 log.warn("unable to remove idle source", .{});
             }
             priv.idle_rechild = null;
+        }
+
+        if (priv.idle_cursor) |v| {
+            if (glib.Source.remove(v) == 0) {
+                log.warn("unable to remove idle cursor source", .{});
+            }
+            priv.idle_cursor = null;
         }
 
         if (priv.pending_horizontal_scroll_reset) |v| {
@@ -2012,6 +2067,7 @@ pub const Surface = extern struct {
         priv.key_tables.deinit(alloc);
 
         priv.desktop_notifications.deinit(alloc);
+        priv.a11y.deinit(alloc);
 
         gobject.Object.virtual_methods.finalize.call(
             Class.parent,
@@ -2235,6 +2291,61 @@ pub const Surface = extern struct {
         return ext.StringList.create(alloc, priv.key_tables.items) catch null;
     }
 
+    /// Return the smallest size, in logical pixels, that this surface can
+    /// be resized to within a split.
+    pub fn getSplitMinSize(self: *Self) Size {
+        return self.private().split_min_size;
+    }
+
+    /// Set the size of a cell, in pixels. This determines the smallest size
+    /// that this surface can be resized to within a split, so that a split
+    /// is never so small that none of its terminal is visible.
+    pub fn setCellSize(self: *Self, width: u32, height: u32) void {
+        self.private().cell_size = .{ .width = width, .height = height };
+        self.syncSplitMinSize();
+    }
+
+    /// Update the smallest size that this surface can be resized to within
+    /// a split, from the cell size and the window padding.
+    fn syncSplitMinSize(self: *Self) void {
+        const priv = self.private();
+        const cell_size = priv.cell_size orelse return;
+        const config_obj = priv.config orelse return;
+        const config = config_obj.get();
+
+        // The cell size is in pixels but widget sizes are in logical pixels.
+        const content_scale = self.getContentScale();
+        const width_f32: f32 = @floatFromInt(cell_size.width);
+        const height_f32: f32 = @floatFromInt(cell_size.height);
+        const cell_width: u32 = @intFromFloat(@ceil(width_f32 / content_scale.x));
+        const cell_height: u32 = @intFromFloat(@ceil(height_f32 / content_scale.y));
+
+        // Padding is in points, and is rounded down like scaledPadding in
+        // the core surface.
+        const padding = struct {
+            fn logical(points: u32) u32 {
+                const points_f32: f32 = @floatFromInt(points);
+                return @intFromFloat(@floor(points_f32 * font.face.default_dpi / 72));
+            }
+        }.logical;
+        const padding_x = config.@"window-padding-x";
+        const padding_y = config.@"window-padding-y";
+
+        priv.split_min_size = .{
+            .width = cell_width +
+                padding(padding_x.top_left) +
+                padding(padding_x.bottom_right),
+            .height = cell_height +
+                padding(padding_y.top_left) +
+                padding(padding_y.bottom_right),
+        };
+
+        if (ext.getAncestor(
+            SurfaceScrolledWindow,
+            self.as(gtk.Widget),
+        )) |window| window.syncSplitMinSize();
+    }
+
     /// Return the min size, if set.
     pub fn getMinSize(self: *Self) ?*Size {
         const priv = self.private();
@@ -2352,6 +2463,12 @@ pub const Surface = extern struct {
         const priv = self.private();
         const config = if (priv.config) |c| c.get() else return;
 
+        // A black offload background would hide content behind transparent terminals.
+        priv.graphics_offload.setBlackBackground(@intFromBool(config.@"background-opacity" >= 1));
+
+        // window-padding-x, window-padding-y
+        self.syncSplitMinSize();
+
         // resize-overlay-duration
         {
             const ms = config.@"resize-overlay-duration".asMilliseconds();
@@ -2451,17 +2568,7 @@ pub const Surface = extern struct {
         _: *gobject.ParamSpec,
         _: ?*anyopaque,
     ) callconv(.c) void {
-        const priv = self.private();
-
-        // If we're hidden we set it to "none"
-        if (priv.mouse_hidden) {
-            priv.render_surface.as(gtk.Widget).setCursorFromName("none");
-            return;
-        }
-
-        // If we're not hidden we just trigger the mouse shape
-        // prop notification to handle setting the proper mouse shape.
-        self.propMouseShape(undefined, null);
+        self.queueCursorUpdate();
     }
 
     fn propMouseShape(
@@ -2469,13 +2576,32 @@ pub const Surface = extern struct {
         _: *gobject.ParamSpec,
         _: ?*anyopaque,
     ) callconv(.c) void {
+        self.queueCursorUpdate();
+    }
+
+    /// Update the render surface's cursor on the next idle tick.
+    ///
+    /// Programs can change the mouse shape many times in a single write,
+    /// e.g. tmux toggles mouse reporting after every passthrough chunk of
+    /// a Kitty graphics image, and every toggle changes the shape. Each
+    /// cursor change is a request to the Wayland compositor, so applying
+    /// them one by one can fill the socket buffer and GTK exits when it
+    /// can't flush the display. Applying only the final shape on idle
+    /// collapses a burst into at most one request.
+    fn queueCursorUpdate(self: *Self) void {
         const priv = self.private();
+        if (priv.idle_cursor == null) priv.idle_cursor = glib.idleAdd(
+            onIdleCursor,
+            self,
+        );
+    }
 
-        // If our mouse should be hidden currently then we don't
-        // do anything.
-        if (priv.mouse_hidden) return;
+    fn onIdleCursor(ud: ?*anyopaque) callconv(.c) c_int {
+        const self: *Self = @ptrCast(@alignCast(ud orelse return 0));
+        const priv = self.private();
+        priv.idle_cursor = null;
 
-        const name: [:0]const u8 = switch (priv.mouse_shape) {
+        const name: [:0]const u8 = if (priv.mouse_hidden) "none" else switch (priv.mouse_shape) {
             .default => "default",
             .help => "help",
             .pointer => "pointer",
@@ -2512,8 +2638,13 @@ pub const Surface = extern struct {
             .zoom_out => "zoom-out",
         };
 
-        // Set our new cursor.
+        // A burst usually ends on the shape it started with, so
+        // there's often nothing to change.
+        if (priv.cursor_name) |v| if (std.mem.eql(u8, v, name)) return 0;
+
+        priv.cursor_name = name;
         priv.render_surface.as(gtk.Widget).setCursorFromName(name.ptr);
+        return 0;
     }
 
     fn vadjValueChanged(adj: *gtk.Adjustment, self: *Self) callconv(.c) void {
@@ -2740,6 +2871,7 @@ pub const Surface = extern struct {
             const object = value.getObject() orelse return 0;
             const file = gobject.ext.cast(gio.File, object) orelse return 0;
             const path = file.getPath() orelse return 0;
+            defer glib.free(path);
             var stream: std.Io.Writer.Allocating = .init(alloc);
             defer stream.deinit();
 
@@ -2759,6 +2891,7 @@ pub const Surface = extern struct {
                 return 0;
             };
             defer alloc.free(string);
+            Clipboard.paste(self, string);
             return 1;
         }
 
@@ -2804,12 +2937,12 @@ pub const Surface = extern struct {
         );
     }
 
-    fn ecFocusEnter(_: *gtk.EventControllerFocus, self: *Self) callconv(.c) void {
-        self.updateFocus(true);
-    }
-
-    fn ecFocusLeave(_: *gtk.EventControllerFocus, self: *Self) callconv(.c) void {
-        self.updateFocus(false);
+    fn ecFocusNotifyIsFocus(
+        ec_focus: *gtk.EventControllerFocus,
+        _: *gobject.ParamSpec,
+        self: *Self,
+    ) callconv(.c) void {
+        self.updateFocus(ec_focus.isFocus() != 0);
     }
 
     fn updateFocus(self: *Self, focused: bool) void {
@@ -2868,7 +3001,7 @@ pub const Surface = extern struct {
         const core_surface = priv.core_surface orelse return;
 
         // If we don't have focus, grab it.
-        const widget = priv.render_surface.as(gtk.Widget);
+        const widget = self.as(gtk.Widget);
         const had_focus = widget.hasFocus() != 0;
         if (!had_focus) {
             _ = widget.grabFocus();
@@ -3006,7 +3139,7 @@ pub const Surface = extern struct {
 
         // If we don't have focus, and we want it, grab it.
         if (priv.config) |config| {
-            const widget = priv.render_surface.as(gtk.Widget);
+            const widget = self.as(gtk.Widget);
             if (widget.hasFocus() == 0 and
                 config.get().@"focus-follows-mouse")
             {
@@ -3050,113 +3183,104 @@ pub const Surface = extern struct {
         }
     }
 
-    fn ecMouseScrollVerticalPrecisionBegin(
+    fn ecMouseScrollPrecisionBegin(
         _: *gtk.EventControllerScroll,
         self: *Self,
     ) callconv(.c) void {
         self.private().precision_scroll = true;
     }
 
-    fn ecMouseScrollVerticalPrecisionEnd(
+    fn ecMouseScrollPrecisionEnd(
         _: *gtk.EventControllerScroll,
         self: *Self,
     ) callconv(.c) void {
         self.private().precision_scroll = false;
     }
 
-    fn ecMouseScrollVertical(
-        _: *gtk.EventControllerScroll,
+    /// One controller takes both axes of a scroll. With one controller
+    /// per axis, whichever saw an event first claimed all of it, so a
+    /// scroll that was not perfectly straight (a tablet pen panning, say)
+    /// lost its vertical part.
+    fn ecMouseScroll(
+        ec: *gtk.EventControllerScroll,
         x: f64,
         y: f64,
         self: *Self,
     ) callconv(.c) c_int {
         const priv: *Private = self.private();
-        const surface = priv.core_surface orelse return 0;
 
-        // Multiply precision scrolls by 10 to get a better response from
-        // touchpad scrolling
-        const multiplier: f64 = if (priv.precision_scroll) 10.0 else 1.0;
-        const scroll_mods: input.ScrollMods = .{
-            .precision = priv.precision_scroll,
-        };
+        // A horizontal touchpad scroll may switch tabs instead of
+        // reaching the terminal.
+        const tabs = x != 0 and self.scrollTabs(ec, x);
+        const xoff = if (tabs) 0 else x;
 
-        const scaled = self.scaledCoordinates(x, y);
-        surface.scrollCallback(
-            // We invert because we apply natural scrolling to the values.
-            // This behavior has existed for years without Linux users complaining
-            // but I suspect we'll have to make this configurable in the future
-            // or read a system setting.
-            scaled.x * -1 * multiplier,
-            scaled.y * -1 * multiplier,
-            scroll_mods,
-        ) catch |err| {
-            log.warn("error in scroll callback err={}", .{err});
-            return 0;
-        };
+        const surface = priv.core_surface orelse return @intFromBool(tabs);
+        const scaled = self.scaledCoordinates(xoff, y);
+
+        // We invert because we apply natural scrolling to the values.
+        // This behavior has existed for years without Linux users
+        // complaining but I suspect we'll have to make this configurable
+        // in the future or read a system setting.
+
+        if (y != 0) {
+            // Multiply precision scrolls by 10 to get a better response
+            // from touchpad scrolling
+            const multiplier: f64 = if (priv.precision_scroll) 10.0 else 1.0;
+            surface.scrollCallback(
+                0,
+                scaled.y * -1 * multiplier,
+                .{ .precision = priv.precision_scroll },
+            ) catch |err| {
+                log.warn("error in scroll callback err={}", .{err});
+                return @intFromBool(tabs);
+            };
+        }
+
+        // Forward horizontal scroll to the terminal (e.g. for neovim).
+        if (xoff != 0) {
+            surface.scrollCallback(scaled.x * -1, 0, .{}) catch |err| {
+                log.warn("error in scroll callback err={}", .{err});
+                return @intFromBool(tabs or y != 0);
+            };
+        }
 
         return 1;
     }
 
-    fn ecMouseScrollHorizontal(
-        ec: *gtk.EventControllerScroll,
-        x: f64,
-        _: f64,
-        self: *Self,
-    ) callconv(.c) c_int {
+    /// Switch tabs on a horizontal touchpad scroll, if that is enabled.
+    /// Returns true if the scroll was used for that, and so should not
+    /// reach the terminal.
+    fn scrollTabs(self: *Self, ec: *gtk.EventControllerScroll, x: f64) bool {
         const priv: *Private = self.private();
 
-        // Check if horizontal tab scrolling is enabled and this is a
-        // touchpad surface scroll. If not, forward to the terminal.
         const tab_scroll_enabled = if (priv.config) |config|
             config.get().@"gtk-horizontal-tab-scroll"
         else
             true;
+        if (!tab_scroll_enabled or ec.getUnit() != .surface) return false;
 
-        const is_surface_scroll = ec.getUnit() == .surface;
+        priv.pending_horizontal_scroll += x;
 
-        if (tab_scroll_enabled and is_surface_scroll) {
-            priv.pending_horizontal_scroll += x;
-
-            if (@abs(priv.pending_horizontal_scroll) < 120) {
-                if (priv.pending_horizontal_scroll_reset) |v| {
-                    _ = glib.Source.remove(v);
-                    priv.pending_horizontal_scroll_reset = null;
-                }
-                priv.pending_horizontal_scroll_reset = glib.timeoutAdd(500, ecMouseScrollHorizontalReset, self);
-                return @intFromBool(true);
-            }
-
-            _ = self.as(gtk.Widget).activateAction(
-                if (priv.pending_horizontal_scroll < 0.0)
-                    "tab.next-page"
-                else
-                    "tab.previous-page",
-                null,
-            );
-
-            if (priv.pending_horizontal_scroll_reset) |v| {
-                _ = glib.Source.remove(v);
-                priv.pending_horizontal_scroll_reset = null;
-            }
-
-            priv.pending_horizontal_scroll = 0.0;
-
-            return @intFromBool(true);
+        if (priv.pending_horizontal_scroll_reset) |v| {
+            _ = glib.Source.remove(v);
+            priv.pending_horizontal_scroll_reset = null;
         }
 
-        // Forward horizontal scroll to the terminal (e.g. for neovim).
-        const surface = priv.core_surface orelse return @intFromBool(false);
-        const scaled = self.scaledCoordinates(x, 0);
-        surface.scrollCallback(
-            scaled.x * -1,
-            0,
-            .{},
-        ) catch |err| {
-            log.warn("error in scroll callback err={}", .{err});
-            return @intFromBool(false);
-        };
+        if (@abs(priv.pending_horizontal_scroll) < 120) {
+            priv.pending_horizontal_scroll_reset = glib.timeoutAdd(500, ecMouseScrollHorizontalReset, self);
+            return true;
+        }
 
-        return @intFromBool(true);
+        _ = self.as(gtk.Widget).activateAction(
+            if (priv.pending_horizontal_scroll < 0.0)
+                "tab.next-page"
+            else
+                "tab.previous-page",
+            null,
+        );
+        priv.pending_horizontal_scroll = 0.0;
+
+        return true;
     }
 
     fn ecMouseScrollHorizontalReset(ud: ?*anyopaque) callconv(.c) c_int {
@@ -3297,6 +3421,12 @@ pub const Surface = extern struct {
             // and we don't want to encode it alongside the keypress.
             .composing => {},
 
+            // An IME can commit on modifier release (for example, fcitx
+            // switching to English with Shift), even without client preedit.
+            // Send this text independently of the key: release events don't
+            // encode text and would otherwise discard the commit.
+            .release => {},
+
             // If we're not composing then this commit is just a normal
             // key encoding and we want our key event to handle it so
             // that Ghostty can be aware of the key event alongside
@@ -3316,8 +3446,8 @@ pub const Surface = extern struct {
             },
         }
 
-        // If we reach this point from above it means we're composing OR
-        // not in a keypress. In either case, we want to commit the text
+        // If we reach this point from above it means we're composing, handling
+        // a key release, or not in a key event. We want to commit the text
         // given to us because that's what GTK is asking us to do. If we're
         // not in a keypress it means that this commit came via a non-keyboard
         // event (i.e. on-screen keyboard, tablet of some kind, etc.).
@@ -3413,16 +3543,28 @@ pub const Surface = extern struct {
     /// suspended state changes.
     pub fn updateOcclusion(self: *Self) void {
         const surface = self.core() orelse return;
-        const visible = self.private().mapped and !self.windowSuspended();
-        surface.occlusionCallback(visible) catch |err| {
+        surface.occlusionCallback(self.isPainted()) catch |err| {
             log.warn("error in occlusion callback err={}", .{err});
         };
+    }
+
+    /// False when the surface is unmapped, such as a background tab, or
+    /// its window is suspended, such as minimized.
+    pub fn isPainted(self: *Self) bool {
+        return self.private().mapped and !self.windowSuspended();
     }
 
     fn windowSuspended(self: *Self) bool {
         const native = self.as(gtk.Widget).getNative() orelse return false;
         const window = gobject.ext.cast(gtk.Window, native) orelse return false;
         return window.isSuspended() != 0;
+    }
+
+    fn renderSurfacePresent(
+        _: *RenderSurface,
+        self: *Self,
+    ) callconv(.c) void {
+        self.private().a11y.frameRendered(self);
     }
 
     fn renderSurfaceResize(
@@ -3594,13 +3736,14 @@ pub const Surface = extern struct {
         var buf: [32]u8 = undefined;
         priv.resize_overlay.setLabel(text: {
             const grid_size = surface.size.grid();
-            break :text std.fmt.bufPrintZ(
+            break :text std.mem.printSentinel(
                 &buf,
                 "{d} x {d}",
                 .{
                     grid_size.columns,
                     grid_size.rows,
                 },
+                0,
             ) catch |err| err: {
                 log.warn("unable to format text: {}", .{err});
                 break :err "";
@@ -3643,7 +3786,7 @@ pub const Surface = extern struct {
         _ = surface.performBindingAction(.end_search) catch |err| {
             log.warn("unable to perform end_search action err={}", .{err});
         };
-        _ = self.private().render_surface.as(gtk.Widget).grabFocus();
+        _ = self.as(gtk.Widget).grabFocus();
     }
 
     fn searchChanged(_: *SearchOverlay, needle: ?[*:0]const u8, self: *Self) callconv(.c) void {
@@ -3749,9 +3892,12 @@ pub const Surface = extern struct {
         x: f64,
         y: f64,
         self: *Self,
-    ) callconv(.c) void {
+    ) callconv(.c) c_int {
+        // Clean up overlay state
+        defer self.setDropOverlayDirection(null);
+
         const dropped_id = v.getUint64();
-        const dropped = self.core().?.app.findSurfaceByID(dropped_id) orelse return;
+        const dropped = self.core().?.app.findSurfaceByID(dropped_id) orelse return 0;
         const from = dropped.rt_surface.gobj();
 
         const st = ext.getAncestor(
@@ -3759,17 +3905,15 @@ pub const Surface = extern struct {
             self.as(gtk.Widget),
         ) orelse {
             log.warn("surface is not placed in a split tree", .{});
-            return;
+            return 0;
         };
 
         const dir = self.calcDropDirection(x, y);
 
         // The only error that could happen here is an OOM,
         // and in that case we're already milliseconds away from crashing, so...
-        st.moveSplit(from, self, dir) catch return;
-
-        // Clean up overlay state
-        self.setDropOverlayDirection(null);
+        st.moveSplit(from, self, dir) catch return 0;
+        return 1;
     }
 
     fn surfaceDropLeave(
@@ -3856,6 +4000,9 @@ pub const Surface = extern struct {
             gobject.ext.ensureType(SearchOverlay);
             gobject.ext.ensureType(KeyStateOverlay);
             gobject.ext.ensureType(ChildExited);
+
+            gtk.WidgetClass.setAccessibleRole(class.as(gtk.Widget.Class), .terminal);
+
             gtk.Widget.Class.setTemplateFromResource(
                 class.as(gtk.Widget.Class),
                 comptime gresource.blueprint(.{
@@ -3867,6 +4014,7 @@ pub const Surface = extern struct {
 
             // Bindings
             class.bindTemplateChildPrivate("render_surface", .{});
+            class.bindTemplateChildPrivate("graphics_offload", .{});
             class.bindTemplateChildPrivate("url_left", .{});
             class.bindTemplateChildPrivate("url_right", .{});
             class.bindTemplateChildPrivate("child_exited_overlay", .{});
@@ -3884,24 +4032,23 @@ pub const Surface = extern struct {
             class.bindTemplateChildPrivate("im_context", .{});
 
             // Template Callbacks
-            class.bindTemplateCallback("focus_enter", &ecFocusEnter);
-            class.bindTemplateCallback("focus_leave", &ecFocusLeave);
+            class.bindTemplateCallback("notify_is_focus", &ecFocusNotifyIsFocus);
             class.bindTemplateCallback("key_pressed", &ecKeyPressed);
             class.bindTemplateCallback("key_released", &ecKeyReleased);
             class.bindTemplateCallback("mouse_down", &gcMouseDown);
             class.bindTemplateCallback("mouse_up", &gcMouseUp);
             class.bindTemplateCallback("mouse_motion", &ecMouseMotion);
             class.bindTemplateCallback("mouse_leave", &ecMouseLeave);
-            class.bindTemplateCallback("scroll_vertical", &ecMouseScrollVertical);
-            class.bindTemplateCallback("scroll_vertical_begin", &ecMouseScrollVerticalPrecisionBegin);
-            class.bindTemplateCallback("scroll_vertical_end", &ecMouseScrollVerticalPrecisionEnd);
-            class.bindTemplateCallback("scroll_horizontal", &ecMouseScrollHorizontal);
+            class.bindTemplateCallback("scroll", &ecMouseScroll);
+            class.bindTemplateCallback("scroll_begin", &ecMouseScrollPrecisionBegin);
+            class.bindTemplateCallback("scroll_end", &ecMouseScrollPrecisionEnd);
             class.bindTemplateCallback("drop", &dtDrop);
             class.bindTemplateCallback("render_surface_realize", &renderSurfaceRealize);
             class.bindTemplateCallback("render_surface_unrealize", &renderSurfaceUnrealize);
             class.bindTemplateCallback("render_surface_map", &renderSurfaceMap);
             class.bindTemplateCallback("render_surface_unmap", &renderSurfaceUnmap);
             class.bindTemplateCallback("render_surface_resize", &renderSurfaceResize);
+            class.bindTemplateCallback("render_surface_present", &renderSurfacePresent);
             class.bindTemplateCallback("im_preedit_start", &imPreeditStart);
             class.bindTemplateCallback("im_preedit_changed", &imPreeditChanged);
             class.bindTemplateCallback("im_preedit_end", &imPreeditEnd);
@@ -4012,10 +4159,14 @@ fn logWarnOnce(comptime format: []const u8, args: anytype) void {
 }
 
 /// The state of the key event while we're doing IM composition.
-/// See gtkKeyPressed for detailed descriptions.
+/// See Surface.keyEvent for detailed descriptions.
 pub const IMKeyEvent = enum {
     /// Not in a key event.
     false,
+
+    /// In a key release. Commits must be sent as independent text even if
+    /// client preedit is disabled and we never entered the composing state.
+    release,
 
     /// In a key event but im_composing was either true or false
     /// prior to the calling IME processing. This is important to
@@ -4054,12 +4205,13 @@ const Clipboard = struct {
         const priv = self.private();
 
         // Grab our plaintext content for use in confirmation dialogs
-        // and signals. We always expect one to exist.
+        // and signals. Kitty clipboard protocol writes may carry no
+        // text representation at all.
         const text: [:0]const u8 = for (contents) |content| {
-            if (std.mem.eql(u8, content.mime, "text/plain")) {
+            if (terminal.clipboard.isTextMime(content.mime)) {
                 break content.data;
             }
-        } else return;
+        } else "";
 
         // If no confirmation is necessary, set the clipboard.
         if (!confirm) {
@@ -4117,10 +4269,16 @@ const Clipboard = struct {
                 clipboard.setText(text);
             }
 
+            // A write that carries no non-empty representation clears
+            // the clipboard.
+            const cleared = for (contents) |content| {
+                if (content.data.len > 0) break false;
+            } else true;
+
             Surface.signals.@"clipboard-write".impl.emit(
                 self,
                 null,
-                .{ clipboard_type, text.ptr },
+                .{ clipboard_type, text.ptr, cleared },
                 null,
             );
 
@@ -4130,7 +4288,7 @@ const Clipboard = struct {
         showClipboardConfirmation(
             self,
             .{ .osc_52_write = clipboard_type },
-            text,
+            &[_]terminal.clipboard.Content{.{ .mime = "text/plain", .data = text }},
         );
     }
 
@@ -4142,17 +4300,42 @@ const Clipboard = struct {
         clipboard_type: apprt.Clipboard,
         state: apprt.ClipboardRequest,
     ) Allocator.Error!apprt.ClipboardReadResult {
-        // The GTK apprt doesn't support the Kitty clipboard protocol
-        // yet.
-        if (state == .kitty_read or
-            state == .kitty_write or
-            state == .list) return .unsupported;
-
         // Get our requested clipboard
         const clipboard = get(
             self.private().render_surface.as(gtk.Widget),
             clipboard_type,
         ) orelse return .unsupported;
+
+        switch (state) {
+            // Kitty clipboard protocol writes carry their own committed
+            // contents and read nothing from the clipboard, so the
+            // request completes immediately. A completion that requires
+            // confirmation diverts into the confirmation dialog flow.
+            .kitty_write => {
+                completeKittyWrite(self, state);
+                return .started;
+            },
+
+            // A mode 5522 paste event only needs the listing of
+            // available MIME types, which the advertised content
+            // formats provide synchronously.
+            .list => {
+                completeList(self, clipboard, state);
+                return .started;
+            },
+
+            // Kitty clipboard protocol reads gather each requested
+            // representation from the clipboard asynchronously.
+            .kitty_read => return try kittyReadStart(
+                self,
+                clipboard,
+                state,
+                false,
+                false,
+            ),
+
+            .paste, .osc_52_read, .osc_52_write => {},
+        }
 
         // For paste requests, check if clipboard has text format available.
         // This is a synchronous check that allows performable keybinds to
@@ -4187,6 +4370,357 @@ const Clipboard = struct {
         return .started;
     }
 
+    /// Complete a MIME type listing request (a mode 5522 paste event).
+    /// The listing reads no clipboard data; it only reports the types
+    /// the clipboard advertises.
+    fn completeList(
+        self: *Surface,
+        clipboard: *gdk.Clipboard,
+        state: apprt.ClipboardRequest,
+    ) void {
+        const surface = self.private().core_surface orelse return;
+
+        var buf: [terminal.kitty.clipboard.max_listing_mimes][]const u8 = undefined;
+        surface.completeClipboardRequest(state, .{
+            .available = availableMimes(clipboard, &buf),
+        }) catch |err| {
+            log.warn("failed to complete clipboard request err={}", .{err});
+        };
+    }
+
+    /// Complete a committed Kitty clipboard protocol write. The
+    /// authoritative contents live in the request itself so the apprt
+    /// contributes nothing, but a completion that requires confirmation
+    /// diverts into the confirmation dialog flow, which keeps the
+    /// request state alive for the asynchronous prompt.
+    fn completeKittyWrite(
+        self: *Surface,
+        state: apprt.ClipboardRequest,
+    ) void {
+        const kitty = state.kitty_write;
+        const surface = self.private().core_surface orelse {
+            kitty.destroy();
+            return;
+        };
+
+        surface.completeClipboardRequest(state, .{}) catch |err| switch (err) {
+            error.UnauthorizedPaste => showClipboardConfirmation(
+                self,
+                state,
+                kitty.contents,
+            ),
+
+            else => log.warn(
+                "failed to complete clipboard request err={}",
+                .{err},
+            ),
+        };
+    }
+
+    /// Collect the MIME types the clipboard advertises into `buf`,
+    /// returning the filled portion. The returned strings are owned by
+    /// the clipboard's current content formats.
+    fn availableMimes(
+        clipboard: *gdk.Clipboard,
+        buf: [][]const u8,
+    ) []const []const u8 {
+        var n: usize = 0;
+        const mimes = clipboard.getFormats().getMimeTypes(&n) orelse
+            return buf[0..0];
+        const len = @min(n, buf.len);
+        for (mimes[0..len], buf[0..len]) |mime, *dst| {
+            dst.* = std.mem.sliceTo(mime.?, 0);
+        }
+        return buf[0..len];
+    }
+
+    /// State for one in-flight Kitty clipboard protocol read against
+    /// the GDK clipboard. The requested representations are read one
+    /// at a time; representations the clipboard can't serve are
+    /// skipped, which is how the protocol reports an unavailable
+    /// representation.
+    const KittyReadOp = struct {
+        /// The allocator this operation was created with, used by
+        /// destroy to free it.
+        alloc: Allocator,
+
+        /// Reffed so the surface can't be disposed mid-operation.
+        self: *Surface,
+
+        /// The clipboard being read. Owned by the GDK display, which
+        /// outlives the operation.
+        clipboard: *gdk.Clipboard,
+
+        /// The request being served. Always `.kitty_read`.
+        state: apprt.ClipboardRequest,
+
+        /// Holds the representation data read so far.
+        arena: std.heap.ArenaAllocator,
+
+        /// The representations read so far. Bounded by the request's
+        /// MIME types, which the sender capped at max_read_mimes.
+        contents: [terminal.kitty.clipboard.max_read_mimes]terminal.clipboard.Content,
+        contents_len: usize,
+
+        /// Index of the requested MIME type currently being read.
+        idx: usize,
+
+        /// Confirmation state forwarded to the completion. Set when the
+        /// read is rerun after the user confirmed the request.
+        confirmed: bool,
+        remember: bool,
+
+        fn destroy(op: *KittyReadOp) void {
+            const alloc = op.alloc;
+            op.self.unref();
+            op.arena.deinit();
+            alloc.destroy(op);
+        }
+    };
+
+    /// Start a Kitty clipboard protocol read. The operation owns a
+    /// surface reference until it completes.
+    fn kittyReadStart(
+        self: *Surface,
+        clipboard: *gdk.Clipboard,
+        state: apprt.ClipboardRequest,
+        confirmed: bool,
+        remember: bool,
+    ) Allocator.Error!apprt.ClipboardReadResult {
+        const alloc = Application.default().allocator();
+        const op = try alloc.create(KittyReadOp);
+        op.* = .{
+            .alloc = alloc,
+            .self = self.ref(),
+            .clipboard = clipboard,
+            .state = state,
+            .arena = .init(alloc),
+            .contents = undefined,
+            .contents_len = 0,
+            .idx = 0,
+            .confirmed = confirmed,
+            .remember = remember,
+        };
+        kittyReadNext(op);
+        return .started;
+    }
+
+    /// Start reading the next requested representation, or complete
+    /// the request once they have all been read.
+    fn kittyReadNext(op: *KittyReadOp) void {
+        const kitty = op.state.kitty_read;
+        if (op.idx >= kitty.mimes.len) {
+            kittyReadFinish(op);
+            return;
+        }
+
+        const mime = kitty.mimes[op.idx];
+
+        // Text-like types are served through GDK's text reading so
+        // they pick up the same conversions ordinary pastes use.
+        if (terminal.clipboard.isTextMime(mime)) {
+            op.clipboard.readTextAsync(null, kittyReadText, op);
+            return;
+        }
+
+        // GDK copies the type list into content formats before
+        // returning, so the stack lifetime is fine.
+        var mime_types = [_:null]?[*:0]const u8{mime.ptr};
+        op.clipboard.readAsync(
+            @ptrCast(&mime_types),
+            glib.PRIORITY_DEFAULT,
+            null,
+            kittyReadStream,
+            op,
+        );
+    }
+
+    /// Record data for the representation currently being read, under
+    /// the MIME type the program requested.
+    fn kittyReadStore(op: *KittyReadOp, data: []const u8) void {
+        const kitty = op.state.kitty_read;
+        const copy = op.arena.allocator().dupe(u8, data) catch |err| {
+            log.warn("failed to store clipboard contents err={}", .{err});
+            return;
+        };
+        op.contents[op.contents_len] = .{
+            .mime = kitty.mimes[op.idx],
+            .data = copy,
+        };
+        op.contents_len += 1;
+    }
+
+    fn kittyReadText(
+        source: ?*gobject.Object,
+        res: *gio.AsyncResult,
+        ud: ?*anyopaque,
+    ) callconv(.c) void {
+        const op: *KittyReadOp = @ptrCast(@alignCast(ud orelse return));
+        read: {
+            const clipboard = gobject.ext.cast(
+                gdk.Clipboard,
+                source orelse break :read,
+            ) orelse break :read;
+
+            var gerr: ?*glib.Error = null;
+            const cstr_ = clipboard.readTextFinish(res, &gerr);
+            if (gerr) |err| {
+                defer err.free();
+                // An unavailable representation is expected: it is
+                // simply never served.
+                log.debug(
+                    "failed to read clipboard text err={s}",
+                    .{err.f_message orelse "(no message)"},
+                );
+                break :read;
+            }
+            const cstr = cstr_ orelse break :read;
+            defer glib.free(cstr);
+            kittyReadStore(op, std.mem.sliceTo(cstr, 0));
+        }
+
+        op.idx += 1;
+        kittyReadNext(op);
+    }
+
+    fn kittyReadStream(
+        source: ?*gobject.Object,
+        res: *gio.AsyncResult,
+        ud: ?*anyopaque,
+    ) callconv(.c) void {
+        const op: *KittyReadOp = @ptrCast(@alignCast(ud orelse return));
+        read: {
+            const clipboard = gobject.ext.cast(
+                gdk.Clipboard,
+                source orelse break :read,
+            ) orelse break :read;
+
+            var gerr: ?*glib.Error = null;
+            const stream_ = clipboard.readFinish(res, null, &gerr);
+            if (gerr) |err| {
+                defer err.free();
+                // An unavailable representation is expected: it is
+                // simply never served.
+                log.debug(
+                    "failed to read clipboard representation err={s}",
+                    .{err.f_message orelse "(no message)"},
+                );
+                break :read;
+            }
+            const stream = stream_ orelse break :read;
+            defer stream.unref();
+
+            // Splice the representation into memory. The splice holds
+            // its own reference on the source stream; ours is released
+            // above. Our reference on the output stream is released by
+            // the splice callback.
+            const output = gio.MemoryOutputStream.newResizable();
+            output.as(gio.OutputStream).spliceAsync(
+                stream,
+                .{ .close_source = true, .close_target = true },
+                glib.PRIORITY_DEFAULT,
+                null,
+                kittyReadSplice,
+                op,
+            );
+            return;
+        }
+
+        op.idx += 1;
+        kittyReadNext(op);
+    }
+
+    fn kittyReadSplice(
+        source: ?*gobject.Object,
+        res: *gio.AsyncResult,
+        ud: ?*anyopaque,
+    ) callconv(.c) void {
+        const op: *KittyReadOp = @ptrCast(@alignCast(ud orelse return));
+        read: {
+            const output = gobject.ext.cast(
+                gio.MemoryOutputStream,
+                source orelse break :read,
+            ) orelse break :read;
+            defer output.unref();
+
+            var gerr: ?*glib.Error = null;
+            _ = output.as(gio.OutputStream).spliceFinish(res, &gerr);
+            if (gerr) |err| {
+                defer err.free();
+                log.debug(
+                    "failed to read clipboard representation err={s}",
+                    .{err.f_message orelse "(no message)"},
+                );
+                break :read;
+            }
+
+            // The splice closed the stream, so the bytes are complete.
+            const bytes = output.stealAsBytes();
+            defer bytes.unref();
+            var size: usize = 0;
+            const data = bytes.getData(&size);
+            kittyReadStore(op, if (data) |v| v[0..size] else "");
+        }
+
+        op.idx += 1;
+        kittyReadNext(op);
+    }
+
+    /// Complete the read request with everything gathered. A completion
+    /// that requires confirmation keeps the request state alive and
+    /// diverts into the confirmation dialog flow; the read is rerun
+    /// with the confirmation attached if the user allows it.
+    fn kittyReadFinish(op: *KittyReadOp) void {
+        defer op.destroy();
+        const self = op.self;
+        const kitty = op.state.kitty_read;
+
+        const surface = self.private().core_surface orelse {
+            kitty.destroy();
+            return;
+        };
+
+        // Gather the available type listing when it was requested. The
+        // listing is available synchronously from the advertised
+        // content formats.
+        var available_buf: [terminal.kitty.clipboard.max_listing_mimes][]const u8 = undefined;
+        const available: []const []const u8 = if (kitty.list)
+            availableMimes(op.clipboard, &available_buf)
+        else
+            &.{};
+
+        surface.completeClipboardRequest(op.state, .{
+            .contents = op.contents[0..op.contents_len],
+            .available = available,
+            .confirmed = op.confirmed,
+            .remember = op.remember,
+        }) catch |err| switch (err) {
+            error.UnauthorizedPaste => {
+                showClipboardConfirmation(
+                    self,
+                    op.state,
+                    op.contents[0..op.contents_len],
+                );
+                return;
+            },
+
+            else => {
+                log.warn(
+                    "failed to complete clipboard request err={}",
+                    .{err},
+                );
+                return;
+            },
+        };
+
+        Surface.signals.@"clipboard-read".impl.emit(
+            self,
+            null,
+            .{},
+            null,
+        );
+    }
+
     /// Paste explicit text directly into the surface, regardless of the
     /// actual clipboard contents.
     pub fn paste(
@@ -4206,7 +4740,7 @@ const Clipboard = struct {
                 showClipboardConfirmation(
                     self,
                     .{ .paste = .standard },
-                    text,
+                    &[_]terminal.clipboard.Content{.{ .mime = "text/plain", .data = text }},
                 );
                 return;
             },
@@ -4232,28 +4766,35 @@ const Clipboard = struct {
         };
     }
 
+    /// Prompt for a clipboard request, previewing every representation
+    /// it carries.
+    ///
+    /// The contents are anytype because the callers hold different
+    /// element types with the same field shape; see
+    /// `ClipboardConfirmationDialog.setParts`.
     fn showClipboardConfirmation(
         self: *Surface,
         req: apprt.ClipboardRequest,
-        str: [:0]const u8,
+        contents: anytype,
     ) void {
-        // Build a text buffer for our contents
-        const contents_buf: *gtk.TextBuffer = .new(null);
-        defer contents_buf.unref();
-        contents_buf.insertAtCursor(str, @intCast(str.len));
-
-        // Confirm
         const dialog = gobject.ext.newInstance(
             ClipboardConfirmationDialog,
             .{
                 .request = &req,
                 .@"can-remember" = switch (req) {
                     .osc_52_read, .osc_52_write => true,
-                    .paste, .list, .kitty_read, .kitty_write => false,
+
+                    // Kitty clipboard protocol requests can only be
+                    // remembered as a session grant, which requires a
+                    // session password.
+                    inline .kitty_read, .kitty_write => |kitty| kitty.pw.len > 0,
+
+                    .paste, .list => false,
                 },
-                .@"clipboard-contents" = contents_buf,
             },
         );
+
+        dialog.setParts(contents);
 
         _ = ClipboardConfirmationDialog.signals.confirm.connect(
             dialog,
@@ -4282,12 +4823,58 @@ const Clipboard = struct {
         const surface = priv.core_surface orelse return;
         const req = dialog.getRequest() orelse return;
 
-        // Handle remember
+        // Handle remember. OSC 52 remembers by changing the configured
+        // policy; Kitty clipboard protocol requests remember via a
+        // session grant recorded by the completion below.
         if (remember) switch (req.*) {
             .osc_52_read => surface.config.clipboard_read = .allow,
             .osc_52_write => surface.config.clipboard_write = .allow,
             .paste, .list, .kitty_read, .kitty_write => {},
         };
+
+        switch (req.*) {
+            // A confirmed Kitty read must serve the actual requested
+            // representations rather than the text preview shown in
+            // the dialog, so the read is rerun with the confirmation
+            // attached.
+            .kitty_read => |kitty| {
+                const clipboard = get(
+                    self.private().render_surface.as(gtk.Widget),
+                    kitty.location,
+                ) orelse {
+                    surface.denyClipboardRequest(req.*);
+                    return;
+                };
+                _ = kittyReadStart(
+                    self,
+                    clipboard,
+                    req.*,
+                    true,
+                    remember,
+                ) catch |err| {
+                    log.warn("failed to restart clipboard read err={}", .{err});
+                    surface.denyClipboardRequest(req.*);
+                };
+                return;
+            },
+
+            // A confirmed Kitty write carries its committed contents
+            // in the request itself.
+            .kitty_write => {
+                surface.completeClipboardRequest(req.*, .{
+                    .confirmed = true,
+                    .remember = remember,
+                }) catch |err| {
+                    log.warn(
+                        "failed to complete clipboard request err={}",
+                        .{err},
+                    );
+                };
+                return;
+            },
+
+            .paste, .osc_52_read, .osc_52_write, .list => {},
+        }
 
         // Get our text
         const text_buf = dialog.getClipboardContents() orelse return;
@@ -4320,11 +4907,24 @@ const Clipboard = struct {
         const surface = priv.core_surface orelse return;
         const req = dialog.getRequest() orelse return;
 
-        // Handle remember
+        // The denial consumes the request, and protocols whose client
+        // waits on a reply are answered: an OSC 52 read replies with
+        // empty contents and the Kitty clipboard protocol reports
+        // EPERM. The other request types simply don't happen.
+        //
+        // This has to happen before the policy is changed below, because
+        // the OSC 52 reply is written by the same path that serves an
+        // allowed read, and that path asserts reads aren't denied.
+        surface.denyClipboardRequest(req.*);
+
+        // Handle remember. Kitty clipboard protocol session grants only
+        // record allowed requests, so a denied request is never
+        // remembered.
         if (remember) switch (req.*) {
             .osc_52_read => surface.config.clipboard_read = .deny,
             .osc_52_write => surface.config.clipboard_write = .deny,
-            .paste, .list, .kitty_read, .kitty_write => @panic("request should not be able to be remembered"),
+            .kitty_read, .kitty_write => {},
+            .paste, .list => @panic("request should not be able to be remembered"),
         };
     }
 
@@ -4353,6 +4953,13 @@ const Clipboard = struct {
                 "failed to read clipboard err={s}",
                 .{err.f_message orelse "(no message)"},
             );
+
+            // The requester may be waiting on a reply, e.g. an OSC 52
+            // read of a clipboard with no text representation. Denying
+            // the request answers the protocols that expect one.
+            if (self.private().core_surface) |surface| {
+                surface.denyClipboardRequest(req.state);
+            }
             return;
         }
         const cstr = cstr_ orelse return;
@@ -4370,7 +4977,7 @@ const Clipboard = struct {
                 showClipboardConfirmation(
                     self,
                     req.state,
-                    str,
+                    &[_]terminal.clipboard.Content{.{ .mime = "text/plain", .data = str }},
                 );
                 return;
             },
