@@ -75,6 +75,44 @@ pub fn randomSecure(io: std.Io, buffer: []u8) std.Io.RandomSecureError!void {
     return io.randomSecure(buffer);
 }
 
+/// A clock that the terminal package can read with `now`.
+pub const Clock = enum {
+    /// The wall clock, in nanoseconds since the Unix epoch.
+    real,
+};
+
+/// Read a clock in nanoseconds. If null, the terminal's `std.Io` is used.
+/// This is an override for embedders whose Io has no clock (e.g.
+/// wasm32-freestanding, where TinyIo degrades to `std.Io.failing`) or
+/// that want to control the time, such as in tests. When set it is used
+/// on every target.
+///
+/// Return null if the clock can't be read. `now` then returns null too
+/// and doesn't fall back to the Io.
+pub var clock: ?ClockFn = null;
+
+pub const ClockFn = *const fn (Clock) ?u64;
+
+/// Read `which` in nanoseconds from `clock` if set, otherwise from `io`.
+/// Every clock read in the terminal package goes through this so the
+/// override applies uniformly.
+///
+/// Returns null if there is no clock. Code that needs the time to check
+/// something must then refuse to go ahead rather than skip the check:
+///
+///     const ns = sys.now(io, .real) orelse return false;
+pub fn now(io: std.Io, which: Clock) ?u64 {
+    if (clock) |func| return func(which);
+    const ts: std.Io.Timestamp = .now(io, switch (which) {
+        .real => .real,
+    });
+
+    // An Io without a clock returns zero. A time before the epoch
+    // can't be represented either.
+    if (ts.nanoseconds <= 0) return null;
+    return std.math.cast(u64, ts.nanoseconds);
+}
+
 test "randomSecure: override is preferred over the Io" {
     const testing = std.testing;
     const S = struct {
@@ -99,4 +137,30 @@ test "randomSecure: override is preferred over the Io" {
     // An override failure surfaces as the Io's error.
     random_secure = &S.fail;
     try testing.expectError(error.EntropyUnavailable, randomSecure(testing.io, &buf));
+}
+
+test "now: override is preferred over the Io" {
+    const testing = std.testing;
+    const S = struct {
+        fn fixed(which: Clock) ?u64 {
+            return switch (which) {
+                .real => 1234,
+            };
+        }
+        fn unavailable(_: Clock) ?u64 {
+            return null;
+        }
+    };
+
+    // Without the override, an Io with no clock has no time.
+    try testing.expectEqual(null, now(std.Io.failing, .real));
+    try testing.expect(now(testing.io, .real) != null);
+
+    clock = &S.fixed;
+    defer clock = null;
+    try testing.expectEqual(1234, now(std.Io.failing, .real));
+
+    // An override without a time doesn't fall back to the Io.
+    clock = &S.unavailable;
+    try testing.expectEqual(null, now(testing.io, .real));
 }

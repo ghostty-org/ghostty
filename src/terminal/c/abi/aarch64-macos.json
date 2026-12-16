@@ -4216,6 +4216,18 @@
         "TAG_MAX_VALUE": 2147483647
       }
     },
+    "GhosttySysClock": {
+      "kind": "enum",
+      "size": 4,
+      "align": 4,
+      "underlying": "i32",
+      "prefix": "GHOSTTY_SYS_CLOCK_",
+      "values": {
+        "INVALID": 0,
+        "REAL": 1,
+        "MAX_VALUE": 2147483647
+      }
+    },
     "GhosttySysLogLevel": {
       "kind": "enum",
       "size": 4,
@@ -4242,6 +4254,7 @@
         "DECODE_PNG": 2,
         "LOG": 3,
         "RANDOM_SECURE": 4,
+        "CLOCK": 5,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4260,6 +4273,10 @@
         "RANDOM_SECURE": {
           "direction": "in",
           "type": "GhosttySysRandomSecureFn"
+        },
+        "CLOCK": {
+          "direction": "in",
+          "type": "GhosttySysClockFn"
         }
       }
     },
@@ -5409,6 +5426,30 @@
         },
         {
           "type": "u64"
+        },
+        {
+          "type": "pointer",
+          "elem": "u64",
+          "const": false
+        }
+      ],
+      "return": {
+        "type": "bool"
+      }
+    },
+    "GhosttySysClockFn": {
+      "kind": "callback",
+      "size": 8,
+      "align": 8,
+      "params": [
+        {
+          "type": "pointer",
+          "elem": "opaque",
+          "const": false,
+          "nullable": true
+        },
+        {
+          "type": "GhosttySysClock"
         },
         {
           "type": "pointer",

@@ -344,9 +344,9 @@ pub const Handler = struct {
         /// drawn last on screen, and it loses a finished frame entirely
         /// when one hold ends and the next begins between two draws.
         ///
-        /// The terminal has no clock so it never ends a hold on its own.
-        /// The caller must use a timeout so that a program that never
-        /// releases its hold can't freeze the screen.
+        /// The terminal never ends a hold on its own. The caller must use
+        /// a timeout so that a program that never releases its hold can't
+        /// freeze the screen.
         render_hold: ?*const fn (*Handler, bool) void,
 
         /// No effects means that the stream effectively becomes readonly
