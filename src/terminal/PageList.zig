@@ -5131,7 +5131,20 @@ fn grownCapacity(
                     // Our final doubling would overflow since maxInt is
                     // 2^N - 1 for an unsignged int of N bits. So, if we overflow
                     // and we haven't used all the bits, use all the bits.
-                    if (old < std.math.maxInt(Int)) break :overflow std.math.maxInt(Int);
+                    //
+                    // Page.layout rounds some dimensions up, such as the
+                    // sets and maps to a power of two, so the largest
+                    // value can round to the same storage as `old`. Then
+                    // using all the bits adds no room, and a caller that
+                    // retries its write after growing fails again. Report
+                    // OutOfSpace instead so the caller moves to a new page.
+                    if (old < std.math.maxInt(Int)) {
+                        var max_cap = cap;
+                        @field(max_cap, field_name) = std.math.maxInt(Int);
+                        if (layoutCapacity(max_cap, tag) > layoutCapacity(cap, tag)) {
+                            break :overflow std.math.maxInt(Int);
+                        }
+                    }
                     return error.OutOfSpace;
                 };
             };
@@ -5245,6 +5258,20 @@ fn grownCapacity(
     }
 
     return cap;
+}
+
+/// Returns how much storage a page with `cap` has for `dim` once
+/// `Page.layout` has rounded the requested value. Only useful to compare
+/// two capacities: the unit depends on the dimension.
+fn layoutCapacity(cap: Capacity, comptime dim: IncreaseCapacity) usize {
+    const layout = Page.layout(cap);
+    return switch (dim) {
+        .styles => layout.styles_layout.cap,
+        .grapheme_bytes => layout.grapheme_alloc_layout.total_size,
+        .string_bytes => layout.string_alloc_layout.total_size,
+        .hyperlink_bytes => layout.hyperlink_set_layout.cap,
+        .hyperlink_cells => layout.hyperlink_map_layout.capacity,
+    };
 }
 
 /// Returns `cap` with more rows, enough to fill the memory a pooled page
@@ -13642,6 +13669,62 @@ test "PageList increaseCapacity returns OutOfSpace at max capacity" {
             try testing.expectEqual(max_styles, s.pages.first.?.capacity().styles);
             break;
         };
+    }
+}
+
+test "PageList increaseCapacity returns OutOfSpace when max capacity adds no room" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s = try init(alloc, .{ .cols = 2, .rows = 2, .max_size = 0 });
+    defer s.deinit();
+    const page = s.pages.first.?.page();
+    const max = std.math.maxInt(size.CellCountInt);
+
+    // Doubling each of these overflows, and the largest value rounds
+    // to the same storage as the current one, so there is no room
+    // to gain.
+    {
+        var cap = page.capacity;
+        cap.styles = 40_000;
+        try testing.expectError(
+            error.OutOfSpace,
+            grownCapacity(page, cap, .styles),
+        );
+    }
+
+    // The hyperlink set's field is in bytes. Find the item count whose
+    // table is half the size of the largest one; one more item than that
+    // already rounds up to the largest table.
+    const link_item = @sizeOf(hyperlink.Set.Item);
+    const link_table_max = std.math.ceilPowerOfTwoAssert(usize, max / link_item);
+    const link_half: u16 = @intCast(link_table_max / 2 * link_item);
+    {
+        var cap = page.capacity;
+        cap.hyperlink_bytes = link_half + link_item;
+        try testing.expectError(
+            error.OutOfSpace,
+            grownCapacity(page, cap, .hyperlink_bytes),
+        );
+    }
+    {
+        var cap = page.capacity;
+        cap.hyperlink_cells = 60_000;
+        try testing.expectError(
+            error.OutOfSpace,
+            grownCapacity(page, cap, .hyperlink_cells),
+        );
+    }
+
+    // When the largest value does add room, the last doubling still
+    // takes it.
+    {
+        var cap = page.capacity;
+        cap.hyperlink_bytes = link_half;
+        const grown = try grownCapacity(page, cap, .hyperlink_bytes);
+        try testing.expectEqual(max, grown.hyperlink_bytes);
+        try testing.expect(layoutCapacity(grown, .hyperlink_bytes) >
+            layoutCapacity(cap, .hyperlink_bytes));
     }
 }
 
