@@ -390,6 +390,7 @@ pub const StreamHandler = struct {
             .kitty_dnd,
             .osc_unknown,
             .program_status,
+            .program_resume,
             => {},
         }
     }

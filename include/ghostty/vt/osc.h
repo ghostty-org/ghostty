@@ -105,6 +105,16 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * instead (see GhosttyTerminalProgramStatus).
    */
   GHOSTTY_OSC_COMMAND_PROGRAM_STATUS = 28,
+
+  /**
+   * A program resume report (OSC 7577), which a program sends to say which
+   * command brings it back after the terminal restarts.
+   *
+   * The OSC parser only identifies this command and gives no access to its
+   * contents. Any displayed text can send one, and only a check against a
+   * secret token tells a real report from a fake.
+   */
+  GHOSTTY_OSC_COMMAND_PROGRAM_RESUME = 29,
   GHOSTTY_OSC_COMMAND_TYPE_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyOscCommandType;
 

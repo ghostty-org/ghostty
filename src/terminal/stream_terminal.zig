@@ -15,6 +15,7 @@ const Screen = @import("Screen.zig");
 const color = @import("color.zig");
 const modes = @import("modes.zig");
 const osc = @import("osc.zig");
+const sys = @import("sys.zig");
 const osc_color = @import("osc/parsers/color.zig");
 const kitty_clipboard = @import("kitty/clipboard.zig");
 const kitty_color = @import("kitty/color.zig");
@@ -161,6 +162,22 @@ pub const Handler = struct {
     /// silently ignored.
     terminfo_name: ?[]const u8 = null,
 
+    /// What program resume reports (OSC 7577) are checked with. Reports
+    /// are ignored while this is null, so the feature costs nothing until
+    /// you turn it on.
+    ///
+    /// Make a new random token for each program you start, and put the
+    /// same text in `OSC7577_TOKEN` in that program's environment:
+    ///
+    /// ```zig
+    /// state.* = try .init(token);
+    /// handler.program_resume = state;
+    /// try env.put("OSC7577_TOKEN", token);
+    /// ```
+    ///
+    /// The memory must remain valid for the lifetime of the handler.
+    program_resume: ?*osc.program_resume.State = null,
+
     /// Maximum byte length accepted for `terminfo_name`.
     pub const max_terminfo_name_bytes = 128;
 
@@ -255,6 +272,25 @@ pub const Handler = struct {
         /// unsupported. Asking is optional, so reports may still arrive.
         /// They are dropped.
         program_status: ?*const fn (*Handler, osc.Command.ProgramStatus.Report) void,
+
+        /// Called for every program resume report (OSC 7577) that the
+        /// terminal accepts, even when the command is the same as before.
+        /// Reports are only checked while `program_resume` is set.
+        ///
+        /// Replace every command you keep for `report.pid` with
+        /// `report.argv`. An empty `argv` means remove them and keep
+        /// nothing. The program sent `clear`, or its report broke a rule.
+        /// The text is still encoded, so decode what you keep with
+        /// `Report.writeText`. It is only valid until this returns.
+        ///
+        /// The report has passed every check in the specification that
+        /// doesn't need to look at running processes: the hash, the time,
+        /// the order of reports from its pid, and the rules for each key.
+        /// Reports that must be ignored never get here.
+        ///
+        /// A full reset doesn't call this. Any displayed text can send
+        /// one, so it must not change what runs after a restart.
+        program_resume: ?*const fn (*Handler, osc.program_resume.Report) void,
 
         /// Called when the shell reports a step of a command through
         /// shell integration: a prompt starts, input starts, output
@@ -364,6 +400,7 @@ pub const Handler = struct {
             .enquiry = null,
             .progress_report = null,
             .program_status = null,
+            .program_resume = null,
             .reset = null,
             .semantic_prompt = null,
             .resize_window = null,
@@ -774,7 +811,8 @@ pub const Handler = struct {
                 self.kitty_clipboard_grants.deinit(self.terminal.gpa());
                 self.kitty_clipboard_grants = .{};
 
-                // Clear the progress bar and program status records
+                // Clear the progress bar and program status records. Not
+                // program resume: any displayed text can send a reset.
                 self.progressReport(.{ .state = .remove });
                 self.programStatusReport(.{ .state = .clear });
 
@@ -823,6 +861,7 @@ pub const Handler = struct {
             .report_pwd => try self.reportPwd(value.url),
             .progress_report => self.progressReport(value),
             .program_status => self.programStatus(value),
+            .program_resume => self.programResume(value),
             .resize_window => self.resizeWindow(value),
             .xtversion => self.reportXtversion(),
             .request_xt_checksum => self.reportXtChecksum(value),
@@ -1035,6 +1074,21 @@ pub const Handler = struct {
         report: osc.Command.ProgramStatus.Report,
     ) void {
         const func = self.effects.program_status orelse return;
+        func(self, report);
+    }
+
+    /// This is noinline to keep the buffer that checks the text out of the
+    /// dispatch function's stack frame.
+    noinline fn programResume(self: *Handler, cmd: osc.Command.ProgramResume) void {
+        // The cheapest checks come first, so reports cost almost nothing
+        // while the feature is off.
+        const func = self.effects.program_resume orelse return;
+        const state = self.program_resume orelse return;
+
+        // Without a clock no report can pass the time check, so every
+        // report is ignored. The check is never skipped.
+        const now = sys.now(self.terminal.io(), .real) orelse return;
+        const report = cmd.verify(state, now / std.time.ns_per_s) orelse return;
         func(self, report);
     }
 
@@ -4288,6 +4342,190 @@ test "program_status effect callback" {
 
     // Nothing from the reports was echoed back.
     try testing.expectEqual(@as(usize, 0), S.written_len);
+}
+
+test "program_resume effect callback" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        const Call = struct { pid: u32, time: u64, argc: usize };
+        var calls: [8]Call = undefined;
+        var count: usize = 0;
+        var command: [16]u8 = undefined;
+
+        fn programResume(_: *Handler, report: osc.program_resume.Report) void {
+            var argc: usize = 0;
+            var it = report.args();
+            while (it.next()) |arg| : (argc += 1) {
+                if (argc > 0) continue;
+                var w: std.Io.Writer = .fixed(&command);
+                osc.program_resume.Report.writeText(arg, &w) catch unreachable;
+            }
+            calls[count] = .{ .pid = report.pid, .time = report.time, .argc = argc };
+            count += 1;
+        }
+
+        const time = 1795543200;
+        var clock_s: ?u64 = time;
+        fn clock(_: sys.Clock) ?u64 {
+            return (clock_s orelse return null) * std.time.ns_per_s;
+        }
+
+        const token = "dummy-token-replace-me";
+        var buf: [256]u8 = undefined;
+        fn sign(body: []const u8) []const u8 {
+            var sha: std.crypto.hash.sha2.Sha256 = .init(.{});
+            sha.update(body);
+            sha.update(":" ++ token);
+            const mac = std.fmt.bytesToHex(sha.finalResult(), .lower);
+            return std.fmt.bufPrint(&buf, "\x1B]7577;{s}:mac={s}\x1B\\", .{ body, &mac }) catch unreachable;
+        }
+    };
+    S.count = 0;
+    S.clock_s = S.time;
+    sys.clock = &S.clock;
+    defer sys.clock = null;
+
+    var handler: Handler = .init(&t);
+    handler.effects.program_resume = &S.programResume;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // A report from the specification's vectors, signed independently.
+    const good = "\x1B]7577;pid=74877:time=1795543200:argv=bnZpbQ==" ++
+        ":mac=c651a1c22fd8e73bc900e543977dd189651f39909532c348d515ed541b8bc9db\x1B\\";
+
+    // Without a token, nothing is checked.
+    s.nextSlice(good);
+    try testing.expectEqual(0, S.count);
+    var state: osc.program_resume.State = try .init(S.token);
+    s.handler.program_resume = &state;
+
+    // Reports that anyone can send: signed with an empty token, the
+    // reserved "?", an empty body, no mac, a mac that isn't last, and an
+    // uppercase mac.
+    s.nextSlice("\x1B]7577;pid=74877:time=1795543200:argv=bnZpbQ==" ++
+        ":mac=6e5c020f2d049b1744a2e9633aa40ef2218a041de97f80dcf5827328f2a25599\x1B\\");
+    s.nextSlice("\x1B]7577;?\x1B\\\x1B]7577;\x1B\\\x1B]7577\x1B\\");
+    s.nextSlice("\x1B]7577;pid=74877:time=1795543200:argv=bnZpbQ==\x1B\\");
+    s.nextSlice(good[0 .. good.len - 2] ++ ":\x1B\\");
+    s.nextSlice("\x1B]7577;pid=74877:time=1795543200:argv=bnZpbQ==" ++
+        ":mac=C651A1C22FD8E73BC900E543977DD189651F39909532C348D515ED541B8BC9DB\x1B\\");
+    try testing.expectEqual(0, S.count);
+
+    // A report split across writes.
+    s.nextSlice(good[0..40]);
+    try testing.expectEqual(0, S.count);
+    s.nextSlice(good[40..]);
+    try testing.expectEqual(1, S.count);
+    try testing.expectEqual(S.Call{ .pid = 74877, .time = S.time, .argc = 1 }, S.calls[0]);
+    try testing.expectEqualStrings("nvim", S.command[0..4]);
+
+    // Two processes. A clear from one reaches only that pid.
+    s.nextSlice(S.sign("pid=100:time=1795543200:argv=bnZpbQ=="));
+    s.nextSlice(S.sign("pid=200:time=1795543200:argv=bnZpbQ=="));
+    s.nextSlice(S.sign("pid=200:time=1795543201:clear=1"));
+    try testing.expectEqual(4, S.count);
+    try testing.expectEqual(S.Call{ .pid = 100, .time = S.time, .argc = 1 }, S.calls[1]);
+    try testing.expectEqual(S.Call{ .pid = 200, .time = S.time, .argc = 1 }, S.calls[2]);
+    try testing.expectEqual(S.Call{ .pid = 200, .time = S.time + 1, .argc = 0 }, S.calls[3]);
+
+    // A rejected report removes the command, and a replay of the earlier
+    // good one can't bring it back. The first argument is the relative
+    // path "bin/x".
+    s.nextSlice(S.sign("pid=74877:time=1795543201:argv=YmluL3g="));
+    try testing.expectEqual(5, S.count);
+    try testing.expectEqual(S.Call{ .pid = 74877, .time = S.time + 1, .argc = 0 }, S.calls[4]);
+    s.nextSlice(good);
+    try testing.expectEqual(5, S.count);
+
+    // The same with a clear, and the same report again is accepted again.
+    s.nextSlice(S.sign("pid=100:time=1795543205:clear=1"));
+    s.nextSlice(S.sign("pid=100:time=1795543200:argv=bnZpbQ=="));
+    s.nextSlice(S.sign("pid=100:time=1795543205:clear=1"));
+    try testing.expectEqual(7, S.count);
+    try testing.expectEqual(S.Call{ .pid = 100, .time = S.time + 5, .argc = 0 }, S.calls[6]);
+
+    // Resets and prompts do nothing. Any displayed text can send them.
+    s.nextSlice("\x1Bc\x1B[!p\x1B]133;A\x1B\\");
+    try testing.expectEqual(7, S.count);
+
+    // A correct mac with an old time and a broken body: no effect, not
+    // even a removal.
+    s.nextSlice(S.sign("pid=300:time=1795539600:argv=YmluL3g="));
+    try testing.expectEqual(7, S.count);
+
+    // Outside the window, and without a clock.
+    const later = S.sign("pid=300:time=1795543300:argv=bnZpbQ==");
+    s.nextSlice(later);
+    S.clock_s = null;
+    s.nextSlice(later);
+    try testing.expectEqual(7, S.count);
+    S.clock_s = 1795543300;
+    s.nextSlice(later);
+    try testing.expectEqual(8, S.count);
+}
+
+test "program_resume effect size limit" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        var pids: [4]u32 = undefined;
+        var count: usize = 0;
+
+        fn programResume(_: *Handler, report: osc.program_resume.Report) void {
+            pids[count] = report.pid;
+            count += 1;
+        }
+
+        fn clock(_: sys.Clock) ?u64 {
+            return 1795543200 * std.time.ns_per_s;
+        }
+    };
+    S.count = 0;
+    sys.clock = &S.clock;
+    defer sys.clock = null;
+
+    var handler: Handler = .init(&t);
+    handler.effects.program_resume = &S.programResume;
+    var state: osc.program_resume.State = try .init("dummy-token-replace-me");
+    handler.program_resume = &state;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // The parser holds 2,048 bytes after "7577;". A report that fills it
+    // exactly is accepted with either terminator, and one byte more is
+    // ignored. The unknown key `pad` makes up the length.
+    const max = osc.Parser.MAX_BUF;
+    const mac_len = ":mac=".len + 64;
+    for ([_][]const u8{ "\x1B\\", "\x07" }, 0..) |st, i| {
+        for ([_]usize{ max, max + 1 }, 0..) |len, j| {
+            var body: [max + 1]u8 = undefined;
+            const prefix = std.fmt.bufPrint(
+                &body,
+                "pid={d}:time=1795543200:argv=bnZpbQ==:pad=",
+                .{100 + i * 2 + j},
+            ) catch unreachable;
+            const body_len = len - mac_len;
+            @memset(body[prefix.len..body_len], 'a');
+
+            var sha: std.crypto.hash.sha2.Sha256 = .init(.{});
+            sha.update(body[0..body_len]);
+            sha.update(":dummy-token-replace-me");
+            const mac = std.fmt.bytesToHex(sha.finalResult(), .lower);
+
+            s.nextSlice("\x1B]7577;");
+            s.nextSlice(body[0..body_len]);
+            s.nextSlice(":mac=");
+            s.nextSlice(&mac);
+            s.nextSlice(st);
+        }
+    }
+    try testing.expectEqual(2, S.count);
+    try testing.expectEqual(100, S.pids[0]);
+    try testing.expectEqual(102, S.pids[1]);
 }
 
 test "semantic_prompt effect callback" {

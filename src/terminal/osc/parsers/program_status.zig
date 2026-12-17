@@ -237,7 +237,7 @@ pub const Report = struct {
 
         // The parser already checked that this decodes, so it can't fail.
         var buf: [max_msg_bytes]u8 = undefined;
-        try writer.writeAll(decodeText(encoded, &buf) catch unreachable);
+        try writer.writeAll(encoding.decodeBase64SafeUtf8(encoded, &buf) catch unreachable);
     }
 };
 
@@ -347,10 +347,10 @@ fn validate(data: []const u8) error{
     TooLong,
 }!State {
     // A key that is too long breaks a limit, even a key we don't know.
-    var pairs = std.mem.splitScalar(u8, data, ':');
+    var pairs: encoding.KV = .init(data, ':');
     while (pairs.next()) |pair| {
-        const eq = std.mem.indexOfScalar(u8, pair, '=') orelse continue;
-        const key = std.mem.trim(u8, pair[0..eq], &std.ascii.whitespace);
+        if (pair[1] == null) continue;
+        const key = std.mem.trim(u8, pair[0], &std.ascii.whitespace);
         if (key.len > max_key_bytes) return error.TooLong;
     }
 
@@ -372,9 +372,9 @@ fn validate(data: []const u8) error{
 
     var buf: [max_msg_bytes]u8 = undefined;
     if (lastValue("title", data)) |v| {
-        if ((try decodeText(v, &buf)).len > max_title_bytes) return error.TooLong;
+        if ((try encoding.decodeBase64SafeUtf8(v, &buf)).len > max_title_bytes) return error.TooLong;
     }
-    if (lastValue("msg", data)) |v| _ = try decodeText(v, &buf);
+    if (lastValue("msg", data)) |v| _ = try encoding.decodeBase64SafeUtf8(v, &buf);
 
     // An unknown state discards the report rather than guessing, so a
     // state added in a later revision never turns into something else.
@@ -426,28 +426,6 @@ fn parseProgress(value: []const u8) ?u8 {
         if (n > 100) return null;
     }
     return @intCast(n);
-}
-
-/// Decode a base64 title or msg into `buf` and check that the text is
-/// safe to show. Padding is optional. The caller must have checked the
-/// encoded length against `max_msg_encoded_bytes`.
-fn decodeText(
-    encoded: []const u8,
-    buf: *[max_msg_bytes]u8,
-) error{ InvalidText, TooLong }![]const u8 {
-    const decoder = if (std.mem.endsWith(u8, encoded, "="))
-        std.base64.standard.Decoder
-    else
-        std.base64.standard_no_pad.Decoder;
-
-    const len = decoder.calcSizeForSlice(encoded) catch
-        return error.InvalidText;
-    if (len > buf.len) return error.TooLong;
-
-    const decoded = buf[0..len];
-    decoder.decode(decoded, encoded) catch return error.InvalidText;
-    if (!encoding.isSafeUtf8(decoded)) return error.InvalidText;
-    return decoded;
 }
 
 test "OSC 7501: query" {

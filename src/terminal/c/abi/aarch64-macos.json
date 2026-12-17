@@ -3140,6 +3140,7 @@
         "KITTY_DESKTOP_NOTIFICATION": 26,
         "UNKNOWN": 27,
         "PROGRAM_STATUS": 28,
+        "PROGRAM_RESUME": 29,
         "TYPE_MAX_VALUE": 2147483647
       }
     },

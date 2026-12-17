@@ -886,6 +886,7 @@ fn wrap(
         .clipboard_write = null,
         .clipboard_read = null,
         .program_status = null,
+        .program_resume = null,
     };
 
     // The C API leaves Glyph Protocol off until the embedder opts in. The
