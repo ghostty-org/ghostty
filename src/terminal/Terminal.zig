@@ -20589,3 +20589,65 @@ test "Terminal: row shift into a page with a full hyperlink set" {
         try testing.expectEqual(link_cells_before, link_cells);
     }
 }
+
+test "Terminal: reflow after a hyperlink capacity step that adds no room" {
+    const alloc = testing.allocator;
+    var t: Terminal = try .init(testing.io, alloc, .{
+        .cols = 80,
+        .rows = 24,
+        .max_scrollback_bytes = null,
+        .max_scrollback_lines = 100_000,
+    });
+    defer t.deinit(alloc);
+
+    var stream = t.vtStream();
+    defer stream.deinit();
+    const pages = &t.screens.active.pages;
+
+    // One cell per link. After 51 links, move down 80 rows: the next
+    // capacity step is sized from links per row, and with 81 rows in
+    // the page it lands on a value that isn't a power of two.
+    var buf: [64]u8 = undefined;
+    for (0..1663) |i| {
+        stream.nextSlice(try std.fmt.bufPrint(&buf, "\x1b]8;;https://e/{d}\x07a\x1b]8;;\x07", .{i}));
+        if (i == 50) for (0..80) |_| stream.nextSlice("\r\n");
+    }
+
+    // The set is full, and its capacity is below the largest value but
+    // rounds to the same set, so growing to the largest value adds no
+    // room.
+    {
+        const page = pages.pages.first.?.page();
+        const set = page.usage().hyperlink_set;
+        try testing.expectEqual(set.capacity - 1, set.used);
+        const max = std.math.maxInt(size.HyperlinkCountInt);
+        try testing.expect(page.capacity.hyperlink_bytes < max);
+        var max_cap = page.capacity;
+        max_cap.hyperlink_bytes = max;
+        try testing.expectEqual(
+            set.capacity,
+            Page.layout(max_cap).hyperlink_set_layout.cap,
+        );
+    }
+
+    // More links on a second page.
+    while (pages.pages.first == pages.pages.last) stream.nextSlice("\r\n");
+    for (1663..1763) |i| {
+        stream.nextSlice(try std.fmt.bufPrint(&buf, "\x1b]8;;https://e/{d}\x07a\x1b]8;;\x07", .{i}));
+    }
+
+    // At one column both pages reflow into one page, which starts with
+    // the first page's capacity. Its set fills, and growing it can't
+    // add room, so the reflow must move on to a new page.
+    try t.resize(alloc, .{ .cols = 1, .rows = 24 });
+
+    // Every link survived the reflow.
+    var link_cells: usize = 0;
+    var node_ = pages.pages.first;
+    while (node_) |node| : (node_ = node.next) {
+        const page = node.page();
+        try page.verifyIntegrity(alloc);
+        link_cells += page.hyperlinkCount();
+    }
+    try testing.expectEqual(1763, link_cells);
+}
