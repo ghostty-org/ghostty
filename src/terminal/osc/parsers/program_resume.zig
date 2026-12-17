@@ -732,13 +732,13 @@ test "OSC 7577: vectors" {
         // X4: no trailing mac
         .{ .data = "7577;" ++ "pid=74877:time=1795543200:argv=bnZpbQ==:mac=c651a1c22fd8e73bc900e543977dd189651f39909532c348d515ed541b8bc9db:" },
         // X5: no trailing mac
-        .{ .data = "7577;" ++ "pid=74877:time=1795543200:argv=bnZpbQ==:mac=C651A1C22FD8E73BC900E543977DD189651F39909532C348D515ED541B8BC9DB" },
+        .{ .data = "7577;" ++ "pid=74877:time=1795543200:argv=bnZpbQ==:mac=C651A1C22FD8E73BC900E543977DD189651F39909532C348D515ED541B8BC9DB", .path_type = .native },
         // X6: no trailing mac
         .{ .data = "7577;" ++ "pid=74877:time=1795543200:argv=bnZpbQ==:mac=c651a1c22fd8e73bc900e543977dd189651f39909532c348d515ed541b8bc9d" },
         // X7: mac mismatch
-        .{ .data = "7577;" ++ "pid=74877:time=1795543200:argv=bnZpbQ==:mac=6e5c020f2d049b1744a2e9633aa40ef2218a041de97f80dcf5827328f2a25599" },
+        .{ .data = "7577;" ++ "pid=74877:time=1795543200:argv=bnZpbQ==:mac=6e5c020f2d049b1744a2e9633aa40ef2218a041de97f80dcf5827328f2a25599", .path_type = .native },
         // X8: mac mismatch
-        .{ .data = "7577;" ++ "pid=74877:time=1795543200:argv=bnZpbQ==:mac=ebf05a35171efe961a793cfcc9f8b7456a99b68882b985d07cc7970d7b3c1028" },
+        .{ .data = "7577;" ++ "pid=74877:time=1795543200:argv=bnZpbQ==:mac=ebf05a35171efe961a793cfcc9f8b7456a99b68882b985d07cc7970d7b3c1028", .path_type = .native },
     };
 
     var p: Parser = .init(null);
@@ -755,8 +755,8 @@ test "OSC 7577: vectors" {
             const cmd = (p.end('\x1b') orelse break :report null).program_resume;
             if (v.path_type == PathType.native) break :report cmd.verify(&state, now);
 
-            // The other system's path rules skip the mac check, but every
-            // vector that uses them has a correct mac.
+            // The other system's path rules skip the mac check, so vectors
+            // with a wrong mac always use the native rules.
             const report = cmd.read(now, v.path_type) orelse break :report null;
             if (!state.history.advance(report.pid, report.time)) break :report null;
             break :report report;

@@ -6136,9 +6136,10 @@ test "set program_resume callback" {
     const now: u64 = @intCast(std.Io.Timestamp.now(testing.io, .real).toSeconds());
     var buf: [osc.Parser.MAX_BUF + 1]u8 = undefined;
 
-    // The text is decoded, and an empty argument stays.
+    // The text is decoded, and an empty argument stays. The directory is an
+    // absolute path on both POSIX and Windows.
     const cases = [_]struct { []const u8, []const u8, []const u8 }{
-        .{ "argv=bnZpbQ==,,LVM=:cwd=L3RtcA==", "nvim||-S|", "/tmp" },
+        .{ "argv=bnZpbQ==,,LVM=:cwd=Ly9zcnYvc2hhcmUveA==", "nvim||-S|", "//srv/share/x" },
         .{ "argv=bnZpbQ==", "nvim|", "" },
         // The same command again still calls back.
         .{ "argv=bnZpbQ==", "nvim|", "" },
