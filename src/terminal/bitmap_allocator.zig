@@ -342,33 +342,78 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
     }
 
     assert(n <= @bitSizeOf(u64));
-    for (bitmaps, 0..) |*bitmap, idx| {
-        // Shift the bitmap to find `n` sequential free chunks.
-        // EXAMPLE:
-        // n = 4
-        // shifted = 001111001011110010
-        //         & 000111100101111001
-        //         & 000011110010111100
-        //         & 000001111001011110
-        //         = 000001000000010000
-        //                ^       ^
-        // In this example there are 2 places with at least 4 sequential 1s.
-        // Work on the inverted word so that free chunks are 1 bits.
-        const free = ~bitmap.*;
-        var shifted: u64 = free;
-        for (1..n) |i| shifted &= free >> @intCast(i);
+    // Special case n == 1 and n == 64 as separate from 1 < n < 64
+    // since the conditions simplify greatly.
+    // Takes first free bit.
+    if (n == 1) {
+        for (bitmaps, 0..) |*bitmap, idx| {
+            const free = ~bitmap.*;
+            if (free == 0) continue;
+            const bit = @ctz(free);
+            bitmap.* |= bitmap.* + 1;
+            return (idx * 64) + bit;
+        }
+        return null;
+    }
 
-        // If we have zero then we have no matches
-        if (shifted == 0) continue;
+    // Takes entire bitmap.
+    if (n == 64) {
+        for (bitmaps, 0..) |*bitmap, idx| {
+            if (bitmap.* == 0) {
+                bitmap.* = std.math.maxInt(u64);
+                return idx * 64;
+            }
+        }
+        return null;
+    }
+
+    // 1 < n < 64.
+    search: for (bitmaps, 0..) |*bitmap, idx| {
+        // Instead of linearly searching a given bitmap with an 'n'-wide mask,
+        // we can search with repeated doubling to find 'n' sequential free chunks.
+        // EXAMPLE:
+        // n = 5 ( = 1 + 4 )
+        // cur_1  = 011111001011111010 ( = free )
+        // cur_2  = 001111000001111000 (cur_1 &= cur_1 >> 1)
+        // cur_4  = 000011000000011000 (cur_2 &= cur_2 >> 2)
+        // result = 000001000000001000 (cur_1 & (cur_4 >> 1))
+        //               ^        ^
+        // In this example there are 2 places with at least 5 sequential 1s.
+        // Work on the inverted word so that free chunks are 1 bits.
+        //
+        // n = 13 ( = 1 + 4 + 8 )
+        // result = (cur_1 & (cur_4 >> 1) & (cur_8 >> 5))
+        const free = ~bitmap.*;
+        if (@popCount(free) < n) continue;
+
+        var result: u64 = ~@as(u64, 0);
+        var cur: u64 = free;
+        var rem: usize = n;
+        var stride: u6 = 1;
+        var offset: u6 = 0;
+        // Check all valid strides.
+        while (rem != 0) {
+            if ((rem & 1) != 0) {
+                result &= cur >> offset;
+                // If we have zero then we have no matches
+                if (result == 0) continue :search;
+                offset += stride;
+            }
+            rem >>= 1;
+            if (rem != 0) {
+                cur &= cur >> stride;
+                if (cur == 0) continue :search;
+                stride <<= 1;
+            }
+        }
 
         // Trailing zeroes gets us the index of the first bit index with at
-        // least `n` sequential 1s. In the example above, that would be `4`.
-        const bit = @ctz(shifted);
+        // least `n` sequential 1s. In the example above, that would be `3`.
+        const bit = @ctz(result);
 
-        // Calculate the mask so we can mark it as used
+        // Calculate the mask so we can mark it as used.
         const mask = (@as(u64, std.math.maxInt(u64)) >> @intCast(64 - n)) << @intCast(bit);
         bitmap.* |= mask;
-
         return (idx * 64) + bit;
     }
 
