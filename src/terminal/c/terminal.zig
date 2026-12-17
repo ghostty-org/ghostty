@@ -85,6 +85,11 @@ const TerminalWrapper = struct {
     /// The terminfo name reported for XTGETTCAP "TN". The stream handler holds
     /// a slice into this.
     terminfo_name_buf: [Handler.max_terminfo_name_bytes]u8,
+    /// What OSC 7577 reports are checked with. It is allocated when the
+    /// embedder first sets a token and kept until `free`, so the report
+    /// history survives a new token or NULL. The stream handler points at
+    /// it while a token is set.
+    program_resume: ?*osc.program_resume.State = null,
     stream: Stream,
     effects: Effects = .{},
     tracked_grid_refs: std.AutoArrayHashMapUnmanaged(*grid_ref_tracked_c.TrackedGridRef, void) = .{},
@@ -224,6 +229,19 @@ pub const ProgramStatus = extern struct {
     message: lib.String,
 };
 
+/// A program resume report (OSC 7577) with its text decoded. An empty
+/// `argv` means the process has no resume command anymore. See the header
+/// for the meaning of each field.
+///
+/// C: GhosttyTerminalProgramResume
+pub const ProgramResume = extern struct {
+    pid: u32,
+    time: u64,
+    argv: ?[*]const lib.String,
+    argv_len: usize,
+    cwd: lib.String,
+};
+
 /// C: GhosttySemanticPromptKind
 pub const SemanticPromptKind = Handler.SemanticPrompt.Kind;
 
@@ -337,6 +355,8 @@ pub const ModeConfig = extern struct {
 /// - `clipboard_read`: clipboard reads are denied.
 /// - `program_status`: the OSC 7501 support query gets no reply, so
 ///   programs know not to send reports.
+/// - `program_resume`: OSC 7577 reports are ignored without being checked,
+///   so they cost almost nothing.
 pub const Effects = struct {
     userdata: ?*anyopaque = null,
     write_pty: ?WritePtyFn = null,
@@ -350,6 +370,7 @@ pub const Effects = struct {
     pwd_changed: ?PwdChangedFn = null,
     progress_report: ?ProgressReportFn = null,
     program_status: ?ProgramStatusFn = null,
+    program_resume: ?ProgramResumeFn = null,
     semantic_prompt: ?SemanticPromptFn = null,
     reset: ?ResetFn = null,
     size_cb: ?SizeFn = null,
@@ -420,6 +441,10 @@ pub const Effects = struct {
     /// C function pointer type for the program_status callback. The report
     /// and its strings are borrowed for the callback duration.
     pub const ProgramStatusFn = *const fn (Terminal, ?*anyopaque, *const ProgramStatus) callconv(lib.calling_conv) void;
+
+    /// C function pointer type for the program_resume callback. The report
+    /// and its strings are borrowed for the callback duration.
+    pub const ProgramResumeFn = *const fn (Terminal, ?*anyopaque, *const ProgramResume) callconv(lib.calling_conv) void;
 
     /// C function pointer type for the semantic_prompt callback. The event
     /// and its strings are borrowed for the callback duration.
@@ -765,6 +790,45 @@ pub const Effects = struct {
             .app = .init(report.readOption(.app) orelse ""),
             .title = .init(title.buffered()),
             .message = .init(message.buffered()),
+        };
+        func(@ptrCast(wrapper), wrapper.effects.userdata, &c_report);
+    }
+
+    fn programResumeTrampoline(
+        handler: *Handler,
+        report: osc.program_resume.Report,
+    ) void {
+        const wrapper = TerminalWrapper.fromHandler(handler);
+        const func = wrapper.effects.program_resume orelse return;
+
+        // The report fit in the parser's buffer, and decoding only shrinks
+        // text, so all of it fits in a buffer of the same size. Writing to
+        // it can't fail.
+        var buf: [osc.Parser.MAX_BUF]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+
+        // `verify` accepts no more arguments than this.
+        var argv: [osc.program_resume.max_argv]lib.String = undefined;
+        var argv_len: usize = 0;
+        var it = report.args();
+        while (it.next()) |arg| : (argv_len += 1) {
+            const start = writer.end;
+            osc.program_resume.Report.writeText(arg, &writer) catch unreachable;
+            argv[argv_len] = .init(writer.buffered()[start..]);
+        }
+
+        const cwd_start = writer.end;
+        if (report.cwd) |cwd| osc.program_resume.Report.writeText(
+            cwd,
+            &writer,
+        ) catch unreachable;
+
+        const c_report: ProgramResume = .{
+            .pid = report.pid,
+            .time = report.time,
+            .argv = if (argv_len > 0) &argv else null,
+            .argv_len = argv_len,
+            .cwd = .init(writer.buffered()[cwd_start..]),
         };
         func(@ptrCast(wrapper), wrapper.effects.userdata, &c_report);
     }
@@ -1505,6 +1569,8 @@ pub const Option = enum(c_int) {
     xt_checksum_extension = 46,
     program_status = 47,
     resize_window = 48,
+    program_resume = 49,
+    program_resume_token = 50,
 
     _,
 
@@ -1523,6 +1589,7 @@ pub const Option = enum(c_int) {
             .pwd_changed => ?Effects.PwdChangedFn,
             .progress_report => ?Effects.ProgressReportFn,
             .program_status => ?Effects.ProgramStatusFn,
+            .program_resume => ?Effects.ProgramResumeFn,
             .size_cb => ?Effects.SizeFn,
             .clipboard_write => ?Effects.ClipboardWriteFn,
             .clipboard_read => ?Effects.ClipboardReadFn,
@@ -1531,7 +1598,7 @@ pub const Option = enum(c_int) {
             .semantic_prompt => ?Effects.SemanticPromptFn,
             .reset => ?Effects.ResetFn,
             .resize_window => ?Effects.ResizeWindowFn,
-            .title, .pwd, .terminfo_name => ?*const lib.String,
+            .title, .pwd, .terminfo_name, .program_resume_token => ?*const lib.String,
             .color_foreground, .color_background, .color_cursor => ?*const color.RGB.C,
             .color_palette => ?*const color.PaletteC,
             .kitty_image_storage_limit => ?*const u64,
@@ -1625,6 +1692,40 @@ fn setTyped(
                 &Effects.programStatusTrampoline
             else
                 null;
+        },
+        .program_resume => {
+            // Installed dynamically so that reports are ignored without
+            // being checked when nothing would receive them.
+            wrapper.effects.program_resume = value;
+            wrapper.stream.handler.effects.program_resume = if (value != null)
+                &Effects.programResumeTrampoline
+            else
+                null;
+        },
+        .program_resume_token => {
+            const v = value orelse {
+                // Keep the state, and with it the history, so that setting
+                // the same token again can't let an old report through.
+                // Only the token is wiped.
+                wrapper.stream.handler.program_resume = null;
+                if (wrapper.program_resume) |state|
+                    std.crypto.secureZero(u8, &state.token.buf);
+                return .success;
+            };
+
+            const token = osc.program_resume.State.Token.init(
+                v.ptr[0..v.len],
+            ) catch return .invalid_value;
+            const state = wrapper.program_resume orelse state: {
+                const state = wrapper.terminal.gpa().create(
+                    osc.program_resume.State,
+                ) catch return .out_of_memory;
+                state.* = .{ .token = token };
+                wrapper.program_resume = state;
+                break :state state;
+            };
+            state.token = token;
+            wrapper.stream.handler.program_resume = state;
         },
         .unknown_sequence => {
             wrapper.effects.unknown_sequence = value;
@@ -2274,6 +2375,10 @@ pub fn free(terminal_: Terminal) callconv(lib.calling_conv) void {
     wrapper.stream.deinit();
     t.deinit(alloc);
     if (wrapper.tmp_dir_path) |path| alloc.free(path);
+    if (wrapper.program_resume) |state| {
+        std.crypto.secureZero(u8, &state.token.buf);
+        alloc.destroy(state);
+    }
     alloc.destroy(t);
     alloc.destroy(wrapper);
 }
@@ -5964,6 +6069,279 @@ test "set progress_report callback" {
     const ignored = "\x1B]9;4;1;90\x1B\\";
     vt_write(t, ignored, ignored.len);
     try testing.expectEqual(@as(usize, cases.len), S.count);
+}
+
+test "set program_resume callback" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer free(t);
+
+    const S = struct {
+        var count: usize = 0;
+        var pid: u32 = 0;
+        var time: u64 = 0;
+        var argv_null = false;
+        var argv_len: usize = 0;
+        // Every argument, each followed by "|".
+        var argv: [osc.Parser.MAX_BUF + osc.program_resume.max_argv]u8 = undefined;
+        var argv_bytes: usize = 0;
+        var cwd: [64]u8 = undefined;
+        var cwd_len: usize = 0;
+
+        fn programResume(
+            _: Terminal,
+            _: ?*anyopaque,
+            report: *const ProgramResume,
+        ) callconv(lib.calling_conv) void {
+            count += 1;
+            pid = report.pid;
+            time = report.time;
+            argv_null = report.argv == null;
+            argv_len = report.argv_len;
+            argv_bytes = 0;
+            if (report.argv) |list| for (list[0..report.argv_len]) |arg| {
+                @memcpy(argv[argv_bytes..][0..arg.len], arg.ptr[0..arg.len]);
+                argv[argv_bytes + arg.len] = '|';
+                argv_bytes += arg.len + 1;
+            };
+            @memcpy(cwd[0..report.cwd.len], report.cwd.ptr[0..report.cwd.len]);
+            cwd_len = report.cwd.len;
+        }
+
+        /// Sign `body` with the token and write it as a report.
+        fn send(term: Terminal, body: []const u8) void {
+            var sha: std.crypto.hash.sha2.Sha256 = .init(.{});
+            sha.update(body);
+            sha.update(":dummy-token-replace-me");
+            const mac = std.fmt.bytesToHex(sha.finalResult(), .lower);
+            vt_write(term, "\x1B]7577;", 7);
+            vt_write(term, body.ptr, body.len);
+            vt_write(term, ":mac=", 5);
+            vt_write(term, &mac, mac.len);
+            vt_write(term, "\x1B\\", 2);
+        }
+    };
+    S.count = 0;
+    try testing.expectEqual(Result.success, set(t, .program_resume, @ptrCast(&S.programResume)));
+    const token = lib.String.init(@as([]const u8, "dummy-token-replace-me"));
+    try testing.expectEqual(Result.success, set(t, .program_resume_token, @ptrCast(&token)));
+
+    // This runs on the real clock of the C library, not a fake one, so a
+    // build that ignores every report fails here.
+    const now: u64 = @intCast(std.Io.Timestamp.now(testing.io, .real).toSeconds());
+    var buf: [osc.Parser.MAX_BUF + 1]u8 = undefined;
+
+    // The text is decoded, and an empty argument stays.
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "argv=bnZpbQ==,,LVM=:cwd=L3RtcA==", "nvim||-S|", "/tmp" },
+        .{ "argv=bnZpbQ==", "nvim|", "" },
+        // The same command again still calls back.
+        .{ "argv=bnZpbQ==", "nvim|", "" },
+        .{ "clear=1", "", "" },
+        // A relative path is rejected, which looks the same as clear.
+        .{ "argv=YmluL3g=", "", "" },
+    };
+    for (cases, 1..) |case, count| {
+        S.send(t, try std.fmt.bufPrint(&buf, "pid=74877:time={d}:{s}", .{ now, case[0] }));
+        try testing.expectEqual(count, S.count);
+        try testing.expectEqual(74877, S.pid);
+        try testing.expectEqual(now, S.time);
+        try testing.expectEqualStrings(case[1], S.argv[0..S.argv_bytes]);
+        try testing.expectEqual(case[1].len == 0, S.argv_null);
+        try testing.expectEqualStrings(case[2], S.cwd[0..S.cwd_len]);
+    }
+
+    // Two pids, and only one clears. The other keeps its own history.
+    S.count = 0;
+    S.send(t, try std.fmt.bufPrint(&buf, "pid=100:time={d}:argv=bnZpbQ==", .{now - 5}));
+    S.send(t, try std.fmt.bufPrint(&buf, "pid=200:time={d}:argv=bnZpbQ==", .{now - 5}));
+    S.send(t, try std.fmt.bufPrint(&buf, "pid=100:time={d}:clear=1", .{now}));
+    try testing.expectEqual(3, S.count);
+    try testing.expectEqual(100, S.pid);
+    try testing.expectEqual(0, S.argv_len);
+    S.send(t, try std.fmt.bufPrint(&buf, "pid=100:time={d}:argv=bnZpbQ==", .{now - 5}));
+    try testing.expectEqual(3, S.count);
+    S.send(t, try std.fmt.bufPrint(&buf, "pid=200:time={d}:argv=bnZpbQ==", .{now - 5}));
+    try testing.expectEqual(4, S.count);
+    try testing.expectEqual(200, S.pid);
+    try testing.expectEqualStrings("nvim|", S.argv[0..S.argv_bytes]);
+
+    // 64 arguments fit, and 65 are rejected.
+    for ([_]usize{ 64, 65 }) |n| {
+        S.count = 0;
+        var w: std.Io.Writer = .fixed(&buf);
+        try w.print("pid=300:time={d}:argv=bnZpbQ==", .{now});
+        for (1..n) |_| try w.writeAll(",YQ==");
+        S.send(t, w.buffered());
+        try testing.expectEqual(1, S.count);
+        if (n == 64) {
+            try testing.expectEqual(64, S.argv_len);
+            try testing.expectEqual(5 + 63 * 2, S.argv_bytes);
+            try testing.expectEqualStrings("nvim|", S.argv[0..5]);
+            for (0..63) |i| try testing.expectEqualStrings("a|", S.argv[5 + i * 2 ..][0..2]);
+        } else {
+            try testing.expectEqual(0, S.argv_len);
+            try testing.expect(S.argv_null);
+        }
+    }
+
+    // A report that fills the parser's buffer is accepted, with nearly all
+    // of its text in one long argument. One byte more is ignored. The
+    // unknown key `x` makes up the length that base64 can't.
+    const body_max = osc.Parser.MAX_BUF - ":mac=".len - 64;
+    for ([_]usize{ body_max, body_max + 1 }) |len| {
+        S.count = 0;
+        var w: std.Io.Writer = .fixed(&buf);
+        try w.print("pid=400:time={d}:argv=bnZpbQ==,", .{now});
+        const left = len - w.end - ":x=a".len;
+        const arg_len = left / 4 * 3;
+        var arg: [osc.Parser.MAX_BUF]u8 = undefined;
+        @memset(arg[0..arg_len], 'a');
+        const encoded = std.base64.standard.Encoder.encode(w.unusedCapacitySlice(), arg[0..arg_len]);
+        w.end += encoded.len;
+        try w.writeAll(":x=");
+        try w.splatByteAll('a', len - w.end);
+        try testing.expectEqual(len, w.end);
+        S.send(t, w.buffered());
+
+        if (len == body_max) {
+            try testing.expectEqual(1, S.count);
+            try testing.expectEqual(2, S.argv_len);
+            try testing.expectEqual(5 + arg_len + 1, S.argv_bytes);
+            try testing.expectEqualStrings("nvim|", S.argv[0..5]);
+            try testing.expect(std.mem.allEqual(u8, S.argv[5..][0..arg_len], 'a'));
+        } else {
+            try testing.expectEqual(0, S.count);
+        }
+    }
+}
+
+test "set program_resume_token" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer free(t);
+
+    const S = struct {
+        var count: usize = 0;
+
+        fn programResume(
+            _: Terminal,
+            _: ?*anyopaque,
+            _: *const ProgramResume,
+        ) callconv(lib.calling_conv) void {
+            count += 1;
+        }
+
+        /// Write a report for pid 1 at `time`, signed with `token`.
+        fn send(term: Terminal, token: []const u8, time: u64) void {
+            var buf: [64]u8 = undefined;
+            const body = std.fmt.bufPrint(
+                &buf,
+                "pid=1:time={d}:argv=bnZpbQ==",
+                .{time},
+            ) catch unreachable;
+            var sha: std.crypto.hash.sha2.Sha256 = .init(.{});
+            sha.update(body);
+            sha.update(":");
+            sha.update(token);
+            const mac = std.fmt.bytesToHex(sha.finalResult(), .lower);
+            vt_write(term, "\x1B]7577;", 7);
+            vt_write(term, body.ptr, body.len);
+            vt_write(term, ":mac=", 5);
+            vt_write(term, &mac, mac.len);
+            vt_write(term, "\x1B\\", 2);
+        }
+    };
+    S.count = 0;
+    const now: u64 = @intCast(std.Io.Timestamp.now(testing.io, .real).toSeconds());
+    const a: []const u8 = "token-a-token-a-token-a";
+    const b: []const u8 = "token-b-token-b-token-b";
+    const str_a = lib.String.init(a);
+    const str_b = lib.String.init(b);
+
+    // Nothing is allocated until a token is set.
+    try testing.expect(t.?.program_resume == null);
+    try testing.expectEqual(Result.success, set(t, .program_resume, @ptrCast(&S.programResume)));
+    S.send(t, a, now - 20);
+    try testing.expectEqual(0, S.count);
+    try testing.expectEqual(Result.success, set(t, .program_resume_token, @ptrCast(&str_a)));
+    try testing.expect(t.?.program_resume != null);
+    S.send(t, a, now - 20);
+    try testing.expectEqual(1, S.count);
+
+    // A refused token leaves the current one working.
+    const refused = [_][]const u8{
+        "",
+        "too-short",
+        &@as([21]u8, @splat('a')),
+        &@as([65]u8, @splat('a')),
+        "token-a-token-a-token-!",
+        "token-a-token-a-token-a\x00",
+    };
+    for (refused) |str| {
+        const v = lib.String.init(str);
+        try testing.expectEqual(Result.invalid_value, set(t, .program_resume_token, @ptrCast(&v)));
+        S.send(t, str, now - 15);
+    }
+    try testing.expectEqual(1, S.count);
+    S.send(t, a, now - 15);
+    try testing.expectEqual(2, S.count);
+
+    // The longest token works too.
+    const z64: [64]u8 = @splat('z');
+    const longest = lib.String.init(@as([]const u8, &z64));
+    try testing.expectEqual(Result.success, set(t, .program_resume_token, @ptrCast(&longest)));
+    S.send(t, &z64, now - 15);
+    try testing.expectEqual(3, S.count);
+
+    // Setting a token again keeps the history, so an older report is still
+    // refused, while the same one is accepted again.
+    try testing.expectEqual(Result.success, set(t, .program_resume_token, @ptrCast(&str_a)));
+    try testing.expectEqual(Result.success, set(t, .program_resume_token, @ptrCast(&str_a)));
+    S.send(t, a, now - 20);
+    try testing.expectEqual(3, S.count);
+    S.send(t, a, now - 15);
+    try testing.expectEqual(4, S.count);
+
+    // NULL removes the token. Setting the same one again still keeps the
+    // history.
+    try testing.expectEqual(Result.success, set(t, .program_resume_token, null));
+    try testing.expect(t.?.stream.handler.program_resume == null);
+    S.send(t, a, now - 10);
+    try testing.expectEqual(4, S.count);
+    try testing.expectEqual(Result.success, set(t, .program_resume_token, @ptrCast(&str_a)));
+    S.send(t, a, now - 20);
+    try testing.expectEqual(4, S.count);
+    S.send(t, a, now - 10);
+    try testing.expectEqual(5, S.count);
+
+    // A new token replaces the old one, and the history stays too.
+    try testing.expectEqual(Result.success, set(t, .program_resume_token, @ptrCast(&str_b)));
+    S.send(t, a, now - 5);
+    S.send(t, b, now - 15);
+    try testing.expectEqual(5, S.count);
+    S.send(t, b, now - 5);
+    try testing.expectEqual(6, S.count);
+
+    // NULL for the callback ignores reports without checking them, and
+    // setting it again turns them back on.
+    try testing.expectEqual(Result.success, set(t, .program_resume, null));
+    try testing.expect(t.?.stream.handler.effects.program_resume == null);
+    S.send(t, b, now);
+    try testing.expectEqual(6, S.count);
+    try testing.expectEqual(Result.success, set(t, .program_resume, @ptrCast(&S.programResume)));
+    S.send(t, b, now);
+    try testing.expectEqual(7, S.count);
 }
 
 test "set program_status callback" {

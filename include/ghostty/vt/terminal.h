@@ -1473,6 +1473,111 @@ typedef void (*GhosttyTerminalProgramStatusFn)(
 
 /** @} */
 
+/** @name Program Resume
+ * @{
+ */
+
+/**
+ * A program's resume command, reported via OSC 7577.
+ *
+ * A program can tell the terminal which command would bring it back after
+ * the terminal restarts. For example, an editor can ask to be started again
+ * with its saved session. The terminal checks each report and passes it to
+ * GhosttyTerminalProgramResumeFn. Whether and when to run the command is up
+ * to you.
+ *
+ * The full specification is at
+ * https://www.superlogical.com/rex/docs/build/program-resume
+ *
+ * The strings are UTF-8 with no control characters. They are not
+ * null-terminated, and they are only valid during the callback.
+ *
+ * This struct has a frozen layout and will never gain fields. It is 48
+ * bytes on 64-bit targets and 32 bytes on wasm32. If a later version of
+ * libghostty-vt has more to report, it will add a new option with a new
+ * struct, and this callback will keep receiving this struct unchanged.
+ *
+ * @ingroup effects
+ */
+typedef struct {
+  /** The process the command belongs to, from 1 through 2147483647. The
+   * program sent this value, so it may not be a process you started. */
+  uint32_t pid;
+
+  /** When the program sent the report, in seconds since the Unix epoch.
+   * The terminal has checked that it is within a minute of the current
+   * time. */
+  uint64_t time;
+
+  /** The program to run, as an absolute path or a name to look up on PATH,
+   * followed by its arguments. NULL when argv_len is 0. */
+  const GhosttyString* argv;
+
+  /** The number of strings in argv. 0 means the process has no resume
+   * command anymore. */
+  size_t argv_len;
+
+  /** The absolute path of the directory to run in. Empty if the program
+   * didn't send one. */
+  GhosttyString cwd;
+} GhosttyTerminalProgramResume;
+
+/**
+ * Callback function type for program resume (OSC 7577).
+ *
+ * Called for every report the terminal accepts, even when the command is
+ * the same as before. The terminal doesn't keep commands, so you do. Each
+ * time, remove what you keep for `pid`, and then keep the new command if
+ * `argv_len` isn't 0.
+ *
+ * `argv_len` is 0 when the program asked not to be resumed, and also when
+ * its report broke a rule. Its earlier command is out of date either way,
+ * so both cases look the same.
+ *
+ * The terminal has already checked the token, the time, and that the
+ * report isn't older than the last one from the same pid. The rest of the
+ * specification is yours to follow. These parts matter most:
+ *
+ * - Pass each string to the program as its own argument. Never join them
+ *   into a shell command.
+ * - Check that `pid` runs in this terminal, if you can. If it doesn't,
+ *   remove its command and don't keep the new one.
+ * - Remove a command when its process exits, and not because of anything
+ *   the terminal displays. A full reset (RIS) doesn't call this.
+ * - Arguments can contain secrets. Store them where other users can't read
+ *   them, and escape them before you show them.
+ *
+ * Example, where `MyCommands` and its functions stand in for your own
+ * storage:
+ *
+ * @code
+ * void on_program_resume(GhosttyTerminal terminal,
+ *                        void* userdata,
+ *                        const GhosttyTerminalProgramResume* resume) {
+ *   (void)terminal;
+ *   MyCommands* commands = userdata;
+ *
+ *   // Replace whatever this process had before.
+ *   my_commands_remove(commands, resume->pid);
+ *
+ *   // Copy the strings. They are only valid until this returns.
+ *   if (resume->argv_len > 0) my_commands_add(commands, resume);
+ * }
+ * @endcode
+ *
+ * @param terminal The terminal handle
+ * @param userdata The userdata pointer set via GHOSTTY_TERMINAL_OPT_USERDATA
+ * @param resume The report. Only valid for the duration of the call.
+ *
+ * @ingroup effects
+ */
+typedef void (*GhosttyTerminalProgramResumeFn)(
+    GhosttyTerminal terminal,
+    void* userdata,
+    const GhosttyTerminalProgramResume* resume);
+
+/** @} */
+
 /** @name Semantic Prompts
  * @{
  */
@@ -1645,6 +1750,10 @@ typedef void (*GhosttyTerminalSemanticPromptFn)(
  * GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT or
  * GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, those callbacks are called before
  * this one.
+ *
+ * Don't remove program resume commands here. Any displayed text can send
+ * a reset, so it must not change what runs after a restart. See
+ * GhosttyTerminalProgramResumeFn.
  *
  * A soft reset (DECSTR, `CSI ! p`) keeps the screen, title and working
  * directory, and doesn't call this.
@@ -2651,6 +2760,60 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Input type: GhosttyTerminalResizeWindowFn
    */
   GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW = 48,
+
+  /**
+   * Callback invoked for each program resume report (OSC 7577) the terminal
+   * accepts. Set to NULL to ignore these reports.
+   *
+   * Reports are only checked while GHOSTTY_TERMINAL_OPT_PROGRAM_RESUME_TOKEN
+   * is set, so set both. Reports are also checked against the current
+   * time. On a target without a clock, such as wasm32, every report is
+   * ignored until you set GHOSTTY_SYS_OPT_CLOCK.
+   *
+   * Example, where `token` is a new random token for the program you are
+   * about to start:
+   *
+   * @code
+   * ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_PROGRAM_RESUME,
+   *                      (const void*)on_program_resume);
+   *
+   * GhosttyString str = {(const uint8_t*)token, strlen(token)};
+   * ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_PROGRAM_RESUME_TOKEN,
+   *                      &str);
+   *
+   * // Then start the program with OSC7577_TOKEN set to `token` in its
+   * // environment.
+   * @endcode
+   *
+   * Input type: GhosttyTerminalProgramResumeFn
+   */
+  GHOSTTY_TERMINAL_OPT_PROGRAM_RESUME = 49,
+
+  /**
+   * Set the secret token that program resume reports (OSC 7577) are
+   * checked with.
+   *
+   * Make a new token for each program you start, and put it in that
+   * program's environment as `OSC7577_TOKEN`. Anyone who knows the token
+   * can choose a command you run later, so never log, save or show it. If
+   * your own process was started with `OSC7577_TOKEN`, don't pass that one
+   * on to programs you start.
+   *
+   * The token must be 22 to 64 characters of `A-Z`, `a-z`, `0-9`, `_` and
+   * `-`. Anything else returns GHOSTTY_INVALID_VALUE and keeps the current
+   * token. A simple way to make one is to read 16 bytes from a secure random
+   * source, such as getrandom() or arc4random_buf(), and encode them as
+   * base64url without padding. That gives 22 characters.
+   *
+   * The string is copied and can't be read back. NULL, the default, removes
+   * the token, and every report is then ignored. Setting a token again on
+   * the same terminal, even a different one, keeps its record of earlier
+   * reports, so an old report can't be replayed. Snapshots don't include
+   * the token, so set it again after you restore one.
+   *
+   * Input type: GhosttyString*
+   */
+  GHOSTTY_TERMINAL_OPT_PROGRAM_RESUME_TOKEN = 50,
   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalOption;
 

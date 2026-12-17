@@ -112,7 +112,9 @@ typedef enum GHOSTTY_ENUM_TYPED {
    *
    * The OSC parser only identifies this command and gives no access to its
    * contents. Any displayed text can send one, and only a check against a
-   * secret token tells a real report from a fake.
+   * secret token tells a real report from a fake. To receive checked
+   * reports, use a terminal with GHOSTTY_TERMINAL_OPT_PROGRAM_RESUME
+   * instead (see GhosttyTerminalProgramResume).
    */
   GHOSTTY_OSC_COMMAND_PROGRAM_RESUME = 29,
   GHOSTTY_OSC_COMMAND_TYPE_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,

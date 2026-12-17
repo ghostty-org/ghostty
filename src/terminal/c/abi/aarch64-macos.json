@@ -1523,6 +1523,41 @@
         }
       }
     },
+    "GhosttyTerminalProgramResume": {
+      "kind": "struct",
+      "size": 48,
+      "align": 8,
+      "fields": {
+        "pid": {
+          "offset": 0,
+          "size": 4,
+          "type": "u32"
+        },
+        "time": {
+          "offset": 8,
+          "size": 8,
+          "type": "u64"
+        },
+        "argv": {
+          "offset": 16,
+          "size": 8,
+          "type": "pointer",
+          "elem": "GhosttyString",
+          "const": true,
+          "nullable": true
+        },
+        "argv_len": {
+          "offset": 24,
+          "size": 8,
+          "type": "u64"
+        },
+        "cwd": {
+          "offset": 32,
+          "size": 16,
+          "type": "GhosttyString"
+        }
+      }
+    },
     "GhosttyTerminalProgramStatus": {
       "kind": "struct",
       "size": 80,
@@ -4616,6 +4651,8 @@
         "XT_CHECKSUM_EXTENSION": 46,
         "PROGRAM_STATUS": 47,
         "RESIZE_WINDOW": 48,
+        "PROGRAM_RESUME": 49,
+        "PROGRAM_RESUME_TOKEN": 50,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4812,6 +4849,14 @@
         "RESIZE_WINDOW": {
           "direction": "in",
           "type": "GhosttyTerminalResizeWindowFn"
+        },
+        "PROGRAM_RESUME": {
+          "direction": "in",
+          "type": "GhosttyTerminalProgramResumeFn"
+        },
+        "PROGRAM_RESUME_TOKEN": {
+          "direction": "in",
+          "type": "GhosttyString"
         }
       }
     },
@@ -5711,6 +5756,30 @@
       ],
       "return": {
         "type": "GhosttyString"
+      }
+    },
+    "GhosttyTerminalProgramResumeFn": {
+      "kind": "callback",
+      "size": 8,
+      "align": 8,
+      "params": [
+        {
+          "type": "GhosttyTerminal"
+        },
+        {
+          "type": "pointer",
+          "elem": "opaque",
+          "const": false,
+          "nullable": true
+        },
+        {
+          "type": "pointer",
+          "elem": "GhosttyTerminalProgramResume",
+          "const": true
+        }
+      ],
+      "return": {
+        "type": "void"
       }
     },
     "GhosttyTerminalProgramStatusFn": {
