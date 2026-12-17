@@ -133,14 +133,26 @@ pub fn parse(
             break :value null;
         };
 
-        parseIntoField(T, arena_alloc, dst, key, value) catch |err| err: {
+        parseIntoField(T, arena_alloc, dst, key, value) catch |parse_err| err: {
+            // Include compatibility errors and keep the diagnostic switch open
+            // even when the destination only returns a subset of these errors.
+            const ErrSet = @TypeOf(parse_err) || CompatibilityError || Error || error{Unknown};
+            var err: ErrSet = parse_err;
+
+            // An allocation failure is not a reason to try a compatibility handler.
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+
             // If we get an error parsing a field, then we try to fall
             // back to compatibility handlers if able.
             if (@hasDecl(T, "compatibility")) {
                 // If we have a compatibility handler for this key, then
                 // we call it and see if it handles the error.
-                if (T.compatibility.get(key)) |handler| {
-                    if (handler(dst, arena_alloc, key, value)) {
+                if (T.compatibility.get(key)) |handler| compat: {
+                    const handled = handler(dst, arena_alloc, key, value) catch |compat_error| {
+                        err = compat_error;
+                        break :compat;
+                    };
+                    if (handled) {
                         log.info(
                             "compatibility handler for {s} handled error, you may be using a deprecated field: {}",
                             .{ key, err },
@@ -152,10 +164,7 @@ pub fn parse(
 
             if (comptime !canTrackDiags(T)) return err;
 
-            // The error set is dependent on comptime T, so we always add
-            // an extra error so we can have the "else" below.
-            const ErrSet = @TypeOf(err) || error{ Unknown, OutOfMemory } || Error;
-            const message: [:0]const u8 = switch (@as(ErrSet, @errorCast(err))) {
+            const message: [:0]const u8 = switch (err) {
                 // OOM is not recoverable since we need to allocate to
                 // track more error messages.
                 error.OutOfMemory => return err,
@@ -179,6 +188,12 @@ pub fn parse(
     }
 }
 
+pub const CompatibilityError = error{
+    OutOfMemory,
+    ValueRequired,
+    InvalidValue,
+};
+
 /// The function type for a compatibility handler. The compatibility
 /// handler is documented in the `parse` function documentation.
 ///
@@ -187,17 +202,15 @@ pub fn parse(
 /// naturally occurring error will continue to be processed as if
 /// this compatibility handler was not present.
 ///
-/// Compatibility handlers aren't allowed to return errors because
-/// they're generally only called in error cases, so we already have
-/// an error message to show users. If there is an error in handling
-/// the compatibility, then the handler should return false.
+/// If a handler recognizes the deprecated setting but cannot parse its
+/// value, its error is used instead of the original parsing error.
 pub fn CompatibilityHandler(comptime T: type) type {
     return *const fn (
         dst: *T,
         alloc: Allocator,
         key: []const u8,
         value: ?[]const u8,
-    ) bool;
+    ) CompatibilityError!bool;
 }
 
 /// Convenience function to create a compatibility handler that
@@ -214,16 +227,14 @@ pub fn compatibilityRenamed(
             alloc: Allocator,
             key: []const u8,
             value: ?[]const u8,
-        ) bool {
+        ) CompatibilityError!bool {
             _ = key;
-
             parseIntoField(T, alloc, dst, to, value) catch |err| {
-                log.warn("error parsing renamed field {s}: {}", .{
-                    to,
-                    err,
-                });
-
-                return false;
+                return switch (@as(@TypeOf(err) || CompatibilityError, err)) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    error.ValueRequired => error.ValueRequired,
+                    else => error.InvalidValue,
+                };
             };
 
             return true;
@@ -833,7 +844,7 @@ test "parse: compatibility handler" {
             alloc: Allocator,
             key: []const u8,
             value: ?[]const u8,
-        ) bool {
+        ) CompatibilityError!bool {
             _ = alloc;
             if (std.mem.eql(u8, key, "a")) {
                 if (value) |v| {
@@ -884,6 +895,30 @@ test "parse: compatibility renamed" {
     try testing.expect(data._arena != null);
     try testing.expect(data.a);
     try testing.expect(data.b);
+}
+
+test "parse: compatibility renamed propagates allocation failure" {
+    const testing = std.testing;
+    var data: struct {
+        a: ?[]const u8 = null,
+        _arena: ?ArenaAllocator = null,
+
+        pub const compatibility: std.StaticStringMap(
+            CompatibilityHandler(@This()),
+        ) = .initComptime(&.{
+            .{ "old", compatibilityRenamed(@This(), "a") },
+        });
+    } = .{};
+
+    var iter = try std.process.Args.IteratorGeneral(.{}).init(
+        testing.allocator,
+        "--old=value",
+    );
+    defer iter.deinit();
+
+    var failing = std.testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, parse(@TypeOf(data), failing.allocator(), &data, &iter));
+    try testing.expect(data._arena == null);
 }
 
 test "parseIntoField: ignore underscore-prefixed fields" {
