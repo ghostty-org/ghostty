@@ -10,7 +10,7 @@ msgstr ""
 "Project-Id-Version: com.mitchellh.ghostty\n"
 "Report-Msgid-Bugs-To: m@mitchellh.com\n"
 "POT-Creation-Date: 2026-11-21 21:09-0600\n"
-"PO-Revision-Date: 2026-12-17 14:00+0100\n"
+"PO-Revision-Date: 2026-12-18 16:00+0100\n"
 "Last-Translator: Jan Hejzl <8298610+janhejzl@users.noreply.github.com>\n"
 "Language-Team: Czech\n"
 "Language: cs\n"
@@ -84,7 +84,7 @@ msgstr "Resetovat"
 
 #: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:252
 msgid "Split"
-msgstr "Rozdělit"
+msgstr "Rozdělení"
 
 #: src/apprt/gtk/ui/1.0/surface.blp:343 src/apprt/gtk/ui/1.4/window.blp:255
 msgid "Change Title…"
@@ -300,8 +300,7 @@ msgid ""
 "An application is attempting to write to the clipboard. The current "
 "clipboard contents are shown below."
 msgstr ""
-"Aplikace se pokouší zapsat do schránky. Aktuální obsah schránky je zobrazen "
-"níže."
+"Aplikace se pokouší zapsat do schránky. Zapisovaný obsah je zobrazen níže."
 
 #: src/apprt/gtk/class/clipboard_confirmation_dialog.zig:393
 msgid ""
@@ -361,7 +360,7 @@ msgstr "Bez názvu"
 
 #: src/apprt/gtk/class/command_palette.zig:697
 msgid "Focus"
-msgstr "Přejít"
+msgstr "Přejít na"
 
 #: src/apprt/gtk/class/surface.zig:1206
 msgid "Command Finished"
