@@ -320,7 +320,7 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
         // Instead of linearly shifting a given bitmap for an 'n'-wide mask,
         // we can search with repeated doubling to find a '2^b'-wide mask and then
         // shift once by 'n - 2^b' to find 'n'-wide sequential free chunks. 'b' is
-        // the index of the highest set bit.
+        // the index of the highest set bit of 'n-1'.
         // EXAMPLE:
         // n = 5 ( n = 0b101, b = 2 )
         // cur_1  = 011111001011111010 ( = free )

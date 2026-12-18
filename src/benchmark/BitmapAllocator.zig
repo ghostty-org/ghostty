@@ -16,7 +16,7 @@ const Benchmark = @import("Benchmark.zig");
 
 const log = std.log.scoped(.@"bitmap-allocator-bench");
 
-/// The chunk_size's in use in terminal/page.zig are
+/// The chunk_sizes in use in terminal/page.zig are
 /// 16 for GraphemeAlloc and 32 for StringAlloc.
 /// The chunk_size can be fixed to 1 for benchmarking since
 /// findFreeChunk uses the ratio n = byte_count / chunk_size.
