@@ -1669,7 +1669,7 @@ typedef void (*GhosttyTerminalResetFn)(GhosttyTerminal terminal,
 typedef enum GHOSTTY_ENUM_TYPED {
   /**
    * Resize the window's text area to a size in rows and columns
-   * (CSI 8 ; rows ; columns t). The value is in `value.grid`.
+   * (CSI 8 ; rows ; columns t or DECCOLM). The value is in `value.grid`.
    */
   GHOSTTY_TERMINAL_RESIZE_WINDOW_GRID = 0,
   GHOSTTY_TERMINAL_RESIZE_WINDOW_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
