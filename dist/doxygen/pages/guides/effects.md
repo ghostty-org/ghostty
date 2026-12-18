@@ -81,7 +81,7 @@ There are 19 effects:
 | #GHOSTTY_TERMINAL_OPT_RENDER_HOLD          | GhosttyTerminalRenderHoldFn          | Synchronized output (mode 2026) begins or ends                          |
 | #GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT      | GhosttyTerminalSemanticPromptFn      | Shell reports a prompt or command step via OSC 133                      |
 | #GHOSTTY_TERMINAL_OPT_RESET                | GhosttyTerminalResetFn               | Full reset (RIS, `ESC c`)                                               |
-| #GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW        | GhosttyTerminalResizeWindowFn        | Window resize request (`CSI 8 t`)                                       |
+| #GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW        | GhosttyTerminalResizeWindowFn        | Window resize request (`CSI 8 t` or DECCOLM)                            |
 
 ## Common callbacks {#guide-effects-common}
 
