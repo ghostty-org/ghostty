@@ -66,7 +66,7 @@ pub fn create(alloc: Allocator, opts: Options) !*BitmapAllocator {
     }
     if (opts.mode == .fragmented) {
         if (opts.chunks < 2) {
-            log.err("fragment mode requires chunks greater than 1");
+            log.err("fragment mode requires chunks greater than 1", .{});
             return error.InvalidChunks;
         }
     }
@@ -76,12 +76,12 @@ pub fn create(alloc: Allocator, opts: Options) !*BitmapAllocator {
     if (opts.mode == .fragmented or opts.mode == .mixed) {
         const tail_words = @divCeil(opts.chunks, 64);
         if (opts.words <= tail_words) {
-            log.err("insufficient words to fragment expected_at_least={} actual={}", .{ tail_words, opts.words });
+            log.err("insufficient words to fragment expected_at_least={} actual={}", .{ tail_words + 1, opts.words });
             return error.InvalidWords;
         }
     }
 
-    const ptr = alloc.create(BitmapAllocator);
+    const ptr = try alloc.create(BitmapAllocator);
     errdefer alloc.destroy(ptr);
 
     const layout = BitmapAlloc.layout(opts.words * 64);
@@ -162,11 +162,11 @@ fn stepFragmented(ptr: *anyopaque) Benchmark.Error!void {
 fn stepMixed(ptr: *anyopaque) Benchmark.Error!void {
     const self: *BitmapAllocator = @ptrCast(@alignCast(ptr));
     for (0..self.opts.loops) |_| {
-        for (0..self.opts.chunks - 1) |n| {
+        for (1..self.opts.chunks + 1) |n| {
             const s = self.bitmap_alloc.alloc(u8, self.buf, n) catch
                 return error.BenchmarkFailed;
             std.mem.doNotOptimizeAway(s);
-            self.bitmap_alloc(self.buf, s);
+            self.bitmap_alloc.free(self.buf, s);
         }
     }
 }
@@ -175,7 +175,12 @@ test BitmapAllocator {
     const alloc = std.testing.allocator;
 
     inline for (.{ Mode.fragmented, Mode.sequential, Mode.mixed }) |mode| {
-        const impl = try BitmapAllocator.create(alloc, .{ .mode = mode });
+        const impl = try BitmapAllocator.create(alloc, .{
+            .mode = mode,
+            .chunks = 7,
+            .words = 8,
+            .loops = 4,
+        });
         defer impl.destroy(alloc);
 
         const bench = impl.benchmark();

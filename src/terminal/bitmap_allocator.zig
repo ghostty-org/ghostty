@@ -319,7 +319,7 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
     for (bitmaps, 0..) |*bitmap, idx| {
         // Instead of linearly shifting a given bitmap for an 'n'-wide mask,
         // we can search with repeated doubling to find a '2^b'-wide mask and then
-        // shift once by '2^b - n' to find 'n'-wide sequential free chunks. 'b' is
+        // shift once by 'n - 2^b' to find 'n'-wide sequential free chunks. 'b' is
         // the index of the highest set bit.
         // EXAMPLE:
         // n = 5 ( n = 0b101, b = 2 )
@@ -345,6 +345,7 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
             shift <<= 1;
         }
         cur &= cur >> @intCast(rem);
+        if (cur == 0) continue;
 
         // Trailing zeroes gets us the index of the first bit index with at
         // least `n` sequential 1s. In the example above, that would be `3`.
