@@ -2020,6 +2020,27 @@ pub const Page = struct {
         hyperlink_set_start: usize,
         hyperlink_set_layout: hyperlink.Set.Layout,
         capacity: Capacity,
+
+        /// Returns how much storage this layout has for the capacity
+        /// field `field`, once `layout` has rounded the requested value.
+        /// For example, the sets and maps round up to a power of two, so
+        /// two different requested values can give the same storage.
+        /// Only useful to compare two layouts: the unit depends on the
+        /// field.
+        pub fn fieldCapacity(
+            self: Layout,
+            comptime field: std.meta.FieldEnum(Capacity),
+        ) usize {
+            return switch (field) {
+                .cols => self.capacity.cols,
+                .rows => self.capacity.rows,
+                .styles => self.styles_layout.cap,
+                .grapheme_bytes => self.grapheme_alloc_layout.total_size,
+                .string_bytes => self.string_alloc_layout.total_size,
+                .hyperlink_bytes => self.hyperlink_set_layout.cap,
+                .hyperlink_cells => self.hyperlink_map_layout.capacity,
+            };
+        }
     };
 
     /// The memory layout for a page given a desired minimum cols
