@@ -282,72 +282,20 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
     // I'm not a bit twiddling expert. Perhaps even SIMD could be used here
     // but unsure. Contributor friendly: let's benchmark and improve this!
 
-    // Large chunks require special handling.
+    // Large chunks require special handling and are unlikely in a normal
+    // workload. Making a noinline fn helps with the hot path.
     if (n > @bitSizeOf(u64)) {
-        var i: usize = 0;
-        search: while (i < bitmaps.len) {
-            // Number of chunks available at the end of this bitmap.
-            const prefix = @clz(bitmaps[i]);
-
-            // If there are no chunks available at the end of this bitmap
-            // then we can't start in it, so we'll try the next one.
-            if (prefix == 0) {
-                i += 1;
-                continue;
-            }
-
-            // Starting position if we manage to find the span we need here.
-            const start_bitmap = i;
-            const start_bit = 64 - prefix;
-
-            // The remaining number of sequential free chunks we need to find.
-            var rem: usize = n - prefix;
-
-            i += 1;
-            while (rem > 64) : (i += 1) {
-                // We ran out of bitmaps, there's no sufficiently large gap.
-                if (i >= bitmaps.len) return null;
-
-                // There's more than 64 remaining chunks and this bitmap has
-                // content in it, so we try starting again with this bitmap.
-                if (bitmaps[i] != 0) continue :search;
-
-                // This bitmap is completely free, we can subtract 64 from
-                // our remaining number.
-                rem -= 64;
-            }
-
-            // The span needs chunks from a bitmap past the last one. A span
-            // that starts later would end even further out, so nothing fits.
-            if (i >= bitmaps.len) return null;
-
-            // If the number of available chunks at the start of this bitmap
-            // is less than the remaining required, we have to try again.
-            if (@ctz(bitmaps[i]) < rem) continue;
-
-            const suffix = (n - prefix) % 64;
-
-            // Found! Mark everything between our start and end as used.
-            bitmaps[start_bitmap] |= ~@as(u64, 0) >> @intCast(start_bit) << @intCast(start_bit);
-            const full_bitmaps = @divFloor(n - prefix - suffix, 64);
-            for (bitmaps[start_bitmap + 1 ..][0..full_bitmaps]) |*bitmap| {
-                bitmap.* = std.math.maxInt(u64);
-            }
-            if (suffix > 0) bitmaps[i] |= ~@as(u64, 0) >> @intCast(64 - suffix);
-
-            return start_bitmap * 64 + start_bit;
-        }
-
-        return null;
+        @branchHint(.unlikely);
+        return findFreeLargeChunks(bitmaps, n);
     }
 
     assert(n <= @bitSizeOf(u64));
-    // Special case n == 1 and n == 64 as separate from 1 < n < 64
+    // Special cases n == 1 and n == 64 are separate from 1 < n < 64
     // since the conditions simplify greatly.
-    // Takes first free bit.
     if (n == 1) {
         for (bitmaps, 0..) |*bitmap, idx| {
             const free = ~bitmap.*;
+            // Takes first free bit.
             if (free == 0) continue;
             const bit = @ctz(free);
             bitmap.* |= bitmap.* + 1;
@@ -356,9 +304,9 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
         return null;
     }
 
-    // Takes entire bitmap.
     if (n == 64) {
         for (bitmaps, 0..) |*bitmap, idx| {
+            // Takes entire bitmap.
             if (bitmap.* == 0) {
                 bitmap.* = std.math.maxInt(u64);
                 return idx * 64;
@@ -368,53 +316,106 @@ fn findFreeChunks(bitmaps: []u64, n: usize) ?usize {
     }
 
     // 1 < n < 64.
-    search: for (bitmaps, 0..) |*bitmap, idx| {
-        // Instead of linearly searching a given bitmap with an 'n'-wide mask,
-        // we can search with repeated doubling to find 'n' sequential free chunks.
+    for (bitmaps, 0..) |*bitmap, idx| {
+        // Instead of linearly shifting a given bitmap for an 'n'-wide mask,
+        // we can search with repeated doubling to find a '2^b'-wide mask and then
+        // shift once by '2^b - n' to find 'n'-wide sequential free chunks. 'b' is
+        // the index of the highest set bit.
         // EXAMPLE:
-        // n = 5 ( = 1 + 4 )
+        // n = 5 ( n = 0b101, b = 2 )
         // cur_1  = 011111001011111010 ( = free )
         // cur_2  = 001111000001111000 (cur_1 &= cur_1 >> 1)
         // cur_4  = 000011000000011000 (cur_2 &= cur_2 >> 2)
-        // result = 000001000000001000 (cur_1 & (cur_4 >> 1))
+        // result = 000001000000001000 (cur_4 & (cur_4 >> 1))
         //               ^        ^
         // In this example there are 2 places with at least 5 sequential 1s.
         // Work on the inverted word so that free chunks are 1 bits.
         //
-        // n = 13 ( = 1 + 4 + 8 )
-        // result = (cur_1 & (cur_4 >> 1) & (cur_8 >> 5))
+        // n = 13 ( n = 0b1101, b = 3 )
+        // result = (cur_8 &= cur_8 >> 5)
         const free = ~bitmap.*;
         if (@popCount(free) < n) continue;
 
-        var result: u64 = ~@as(u64, 0);
         var cur: u64 = free;
-        var rem: usize = n;
-        var stride: u6 = 1;
-        var offset: u6 = 0;
-        // Check all valid strides.
-        while (rem != 0) {
-            if ((rem & 1) != 0) {
-                result &= cur >> offset;
-                // If we have zero then we have no matches
-                if (result == 0) continue :search;
-                offset += stride;
-            }
-            rem >>= 1;
-            if (rem != 0) {
-                cur &= cur >> stride;
-                if (cur == 0) continue :search;
-                stride <<= 1;
-            }
+        var rem: usize = n - 1;
+        var shift: u6 = 1;
+        while (rem > shift) {
+            cur &= cur >> shift;
+            rem -= shift;
+            shift <<= 1;
         }
+        cur &= cur >> @intCast(rem);
 
         // Trailing zeroes gets us the index of the first bit index with at
         // least `n` sequential 1s. In the example above, that would be `3`.
-        const bit = @ctz(result);
+        const bit = @ctz(cur);
 
         // Calculate the mask so we can mark it as used.
         const mask = (@as(u64, std.math.maxInt(u64)) >> @intCast(64 - n)) << @intCast(bit);
         bitmap.* |= mask;
         return (idx * 64) + bit;
+    }
+
+    return null;
+}
+
+/// Find `n` sequential free large chunks in the given bitmaps and return the index
+/// of the first chunk. If no chunks are found, return `null`. This also updates
+/// the bitmap to mark the chunks as used. Since n > 64 is not likely, we split
+/// the large case to help the hot path.
+noinline fn findFreeLargeChunks(bitmaps: []u64, n: usize) ?usize {
+    var i: usize = 0;
+    search: while (i < bitmaps.len) {
+        // Number of chunks available at the end of this bitmap.
+        const prefix = @clz(bitmaps[i]);
+
+        // If there are no chunks available at the end of this bitmap
+        // then we can't start in it, so we'll try the next one.
+        if (prefix == 0) {
+            i += 1;
+            continue;
+        }
+
+        // Starting position if we manage to find the span we need here.
+        const start_bitmap = i;
+        const start_bit = 64 - prefix;
+
+        // The remaining number of sequential free chunks we need to find.
+        var rem: usize = n - prefix;
+
+        i += 1;
+        while (rem > 64) : (i += 1) {
+            // We ran out of bitmaps, there's no sufficiently large gap.
+            if (i >= bitmaps.len) return null;
+
+            // There's more than 64 remaining chunks and this bitmap has
+            // content in it, so we try starting again with this bitmap.
+            if (bitmaps[i] != 0) continue :search;
+
+            // This bitmap is completely free, we can subtract 64 from
+            // our remaining number.
+            rem -= 64;
+        }
+
+        // The span needs chunks from a bitmap past the last one. A span
+        // that starts later would end even further out, so nothing fits.
+        if (i >= bitmaps.len) return null;
+
+        // If the number of available chunks at the start of this bitmap
+        // is less than the remaining required, we have to try again.
+        if (@ctz(bitmaps[i]) < rem) continue;
+
+        const suffix = (n - prefix) % 64;
+
+        // Found! Mark everything between our start and end as used.
+        bitmaps[start_bitmap] |= ~@as(u64, 0) >> @intCast(start_bit) << @intCast(start_bit);
+        const full_bitmaps = @divFloor(n - prefix - suffix, 64);
+        for (bitmaps[start_bitmap + 1 ..][0..full_bitmaps]) |*bitmap| {
+            bitmap.* = std.math.maxInt(u64);
+        }
+        if (suffix > 0) bitmaps[i] |= ~@as(u64, 0) >> @intCast(64 - suffix);
+
+        return start_bitmap * 64 + start_bit;
     }
 
     return null;
