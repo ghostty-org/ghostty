@@ -3,6 +3,7 @@ const build_options = @import("build_options");
 const Allocator = std.mem.Allocator;
 
 const gdk = @import("gdk");
+const gtk = @import("gtk");
 
 const Config = @import("../../config.zig").Config;
 const input = @import("../../input.zig");
@@ -99,6 +100,16 @@ pub const App = union(Protocol) {
             inline else => |*v| v.clearGlobalShortcuts(),
         }
     }
+
+    /// `Window.forceActivate` for a GTK window that has no winproto window
+    /// of its own. The window must be realized. Returns false if the
+    /// window protocol can't, and the caller should fall back to
+    /// `gtk_window_present`.
+    pub fn forceActivate(self: *App, window: *gtk.Window) bool {
+        return switch (self.*) {
+            inline else => |*v| v.forceActivate(window),
+        };
+    }
 };
 
 /// Per-Window state for the underlying windowing protocol.
@@ -172,5 +183,16 @@ pub const Window = union(Protocol) {
         switch (self.*) {
             inline else => |*v| try v.setUrgent(urgent),
         }
+    }
+
+    /// Raise and focus the window on behalf of a user interaction in
+    /// another process, bypassing focus stealing prevention. GTK has no
+    /// way to do that on Wayland. Returns false if the window protocol
+    /// can't, and the caller should fall back to
+    /// `gtk_window_present_with_time`.
+    pub fn forceActivate(self: *Window) bool {
+        return switch (self.*) {
+            inline else => |*v| v.forceActivate(),
+        };
     }
 };

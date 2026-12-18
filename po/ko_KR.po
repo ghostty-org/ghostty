@@ -9,7 +9,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: com.mitchellh.ghostty\n"
 "Report-Msgid-Bugs-To: m@mitchellh.com\n"
-"POT-Creation-Date: 2026-11-21 21:09-0600\n"
+"POT-Creation-Date: 2026-12-11 09:12-0600\n"
 "PO-Revision-Date: 2026-08-14 23:43+0900\n"
 "Last-Translator: dobbylee <leekw1245@gmail.com>\n"
 "Language-Team: Korean <translation-team-ko@googlegroups.com>\n"
@@ -49,7 +49,7 @@ msgstr "이런!"
 msgid "Unable to acquire an OpenGL context for rendering."
 msgstr "렌더링을 위한 OpenGL 컨텍스트를 가져올 수 없습니다."
 
-#: src/apprt/gtk/ui/1.0/surface.blp:96
+#: src/apprt/gtk/ui/1.0/surface.blp:91
 msgid ""
 "This terminal is in read-only mode. You can still view, select, and scroll "
 "through the content, but no input events will be sent to the running "
@@ -58,113 +58,113 @@ msgstr ""
 "이 터미널은 읽기 전용 모드입니다. 콘텐츠를 보고 선택하고 스크롤할 수는 있지"
 "만 실행 중인 애플리케이션으로 입력 이벤트가 전송되지 않습니다."
 
-#: src/apprt/gtk/ui/1.0/surface.blp:107
+#: src/apprt/gtk/ui/1.0/surface.blp:102
 msgid "Read-only"
 msgstr "읽기 전용"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:311 src/apprt/gtk/ui/1.4/window.blp:205
+#: src/apprt/gtk/ui/1.0/surface.blp:335 src/apprt/gtk/ui/1.4/window.blp:205
 msgid "Copy"
 msgstr "복사"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:316 src/apprt/gtk/ui/1.4/window.blp:210
+#: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:210
 msgid "Paste"
 msgstr "붙여넣기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:321
+#: src/apprt/gtk/ui/1.0/surface.blp:345
 msgid "Notify on Next Command Finish"
 msgstr "다음 명령 완료 시 알림"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:328 src/apprt/gtk/ui/1.4/window.blp:283
+#: src/apprt/gtk/ui/1.0/surface.blp:352 src/apprt/gtk/ui/1.4/window.blp:283
 msgid "Clear"
 msgstr "지우기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:333 src/apprt/gtk/ui/1.4/window.blp:288
+#: src/apprt/gtk/ui/1.0/surface.blp:357 src/apprt/gtk/ui/1.4/window.blp:288
 msgid "Reset"
 msgstr "초기화"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:252
+#: src/apprt/gtk/ui/1.0/surface.blp:364 src/apprt/gtk/ui/1.4/window.blp:252
 msgid "Split"
 msgstr "나누기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:343 src/apprt/gtk/ui/1.4/window.blp:255
+#: src/apprt/gtk/ui/1.0/surface.blp:367 src/apprt/gtk/ui/1.4/window.blp:255
 msgid "Change Title…"
 msgstr "제목 변경…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:348 src/apprt/gtk/ui/1.4/window.blp:182
+#: src/apprt/gtk/ui/1.0/surface.blp:372 src/apprt/gtk/ui/1.4/window.blp:182
 #: src/apprt/gtk/ui/1.4/window.blp:260 src/input/command.zig:487
 msgid "Split Up"
 msgstr "위로 창 나누기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:354 src/apprt/gtk/ui/1.4/window.blp:187
+#: src/apprt/gtk/ui/1.0/surface.blp:378 src/apprt/gtk/ui/1.4/window.blp:187
 #: src/apprt/gtk/ui/1.4/window.blp:265 src/input/command.zig:492
 msgid "Split Down"
 msgstr "아래로 창 나누기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:360 src/apprt/gtk/ui/1.4/window.blp:192
+#: src/apprt/gtk/ui/1.0/surface.blp:384 src/apprt/gtk/ui/1.4/window.blp:192
 #: src/apprt/gtk/ui/1.4/window.blp:270 src/input/command.zig:477
 msgid "Split Left"
 msgstr "왼쪽으로 창 나누기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:366 src/apprt/gtk/ui/1.4/window.blp:197
+#: src/apprt/gtk/ui/1.0/surface.blp:390 src/apprt/gtk/ui/1.4/window.blp:197
 #: src/apprt/gtk/ui/1.4/window.blp:275 src/input/command.zig:482
 msgid "Split Right"
 msgstr "오른쪽으로 창 나누기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:372
+#: src/apprt/gtk/ui/1.0/surface.blp:396
 msgid "Close Split"
 msgstr "분할 닫기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:378
+#: src/apprt/gtk/ui/1.0/surface.blp:402
 msgid "Tab"
 msgstr "탭"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:381 src/apprt/gtk/ui/1.4/window.blp:234
-#: src/apprt/gtk/ui/1.4/window.blp:341 src/input/command.zig:464
+#: src/apprt/gtk/ui/1.0/surface.blp:405 src/apprt/gtk/ui/1.4/window.blp:234
+#: src/apprt/gtk/ui/1.4/window.blp:346 src/input/command.zig:464
 msgid "Change Tab Title…"
 msgstr "탭 제목 변경…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:386 src/apprt/gtk/ui/1.4/window.blp:61
+#: src/apprt/gtk/ui/1.0/surface.blp:410 src/apprt/gtk/ui/1.4/window.blp:61
 #: src/apprt/gtk/ui/1.4/window.blp:112 src/apprt/gtk/ui/1.4/window.blp:239
 #: src/input/command.zig:427
 msgid "New Tab"
 msgstr "새 탭"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:391 src/apprt/gtk/ui/1.4/window.blp:244
-#: src/input/command.zig:636
+#: src/apprt/gtk/ui/1.0/surface.blp:415 src/apprt/gtk/ui/1.4/window.blp:244
+#: src/input/command.zig:642
 msgid "Close Tab"
 msgstr "탭 닫기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:398
+#: src/apprt/gtk/ui/1.0/surface.blp:422
 msgid "Window"
 msgstr "창"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:401 src/apprt/gtk/ui/1.4/window.blp:217
+#: src/apprt/gtk/ui/1.0/surface.blp:425 src/apprt/gtk/ui/1.4/window.blp:217
 msgid "Change Window Title…"
 msgstr "창 제목 변경…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:406 src/apprt/gtk/ui/1.4/window.blp:222
+#: src/apprt/gtk/ui/1.0/surface.blp:430 src/apprt/gtk/ui/1.4/window.blp:222
 #: src/input/command.zig:421
 msgid "New Window"
 msgstr "새 창"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:411 src/apprt/gtk/ui/1.4/window.blp:227
-#: src/input/command.zig:653
+#: src/apprt/gtk/ui/1.0/surface.blp:435 src/apprt/gtk/ui/1.4/window.blp:227
+#: src/input/command.zig:659
 msgid "Close Window"
 msgstr "창 닫기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:419 src/apprt/gtk/ui/1.4/window.blp:305
+#: src/apprt/gtk/ui/1.0/surface.blp:443 src/apprt/gtk/ui/1.4/window.blp:310
 msgid "Config"
 msgstr "설정"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:422 src/apprt/gtk/ui/1.4/window.blp:308
+#: src/apprt/gtk/ui/1.0/surface.blp:446 src/apprt/gtk/ui/1.4/window.blp:313
 msgid "Open Configuration in OS Editor"
 msgstr "시스템 기본 편집기에서 설정 열기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:428 src/apprt/gtk/ui/1.4/window.blp:314
+#: src/apprt/gtk/ui/1.0/surface.blp:452 src/apprt/gtk/ui/1.4/window.blp:319
 msgid "Open Configuration in New Window"
 msgstr "새 창에서 설정 열기"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:434 src/apprt/gtk/ui/1.4/window.blp:320
+#: src/apprt/gtk/ui/1.0/surface.blp:458 src/apprt/gtk/ui/1.4/window.blp:325
 #: src/apprt/gtk/ui/1.5/config-errors-dialog.blp:12
 msgid "Reload Configuration"
 msgstr "설정 값 다시 불러오기"
@@ -177,6 +177,23 @@ msgstr "⚠️ Ghostty 디버그 빌드로 실행 중입니다! 성능이 저하
 #: src/apprt/gtk/ui/1.4/inspector-window.blp:5
 msgid "Ghostty: Terminal Inspector"
 msgstr "Ghostty: 터미널 인스펙터"
+
+#: src/apprt/gtk/ui/1.4/program-status-window.blp:5
+msgid "Ghostty: Program Status"
+msgstr ""
+
+#: src/apprt/gtk/ui/1.4/program-status-window.blp:14
+#: src/apprt/gtk/ui/1.4/window.blp:305 src/apprt/gtk/class/surface.zig:1185
+msgid "Program Status"
+msgstr ""
+
+#: src/apprt/gtk/ui/1.4/program-status-window.blp:24
+msgid "Nothing to Report"
+msgstr ""
+
+#: src/apprt/gtk/ui/1.4/program-status-window.blp:25
+msgid "Programs that report what they are doing show up here."
+msgstr ""
 
 #: src/apprt/gtk/ui/1.4/window.blp:62 src/apprt/gtk/ui/1.4/window.blp:113
 msgid "New Split"
@@ -198,15 +215,15 @@ msgstr "명령 팔레트"
 msgid "Terminal Inspector"
 msgstr "터미널 인스펙터"
 
-#: src/apprt/gtk/ui/1.4/window.blp:328
+#: src/apprt/gtk/ui/1.4/window.blp:333
 msgid "About Ghostty"
 msgstr "Ghostty 정보"
 
-#: src/apprt/gtk/ui/1.4/window.blp:333 src/input/command.zig:725
+#: src/apprt/gtk/ui/1.4/window.blp:338 src/input/command.zig:731
 msgid "Quit"
 msgstr "종료"
 
-#: src/apprt/gtk/ui/1.4/window.blp:346
+#: src/apprt/gtk/ui/1.4/window.blp:351
 msgid "Change Tab Color…"
 msgstr ""
 
@@ -235,11 +252,11 @@ msgstr "이 창을 다시 보려면 설정을 다시 불러오세요"
 #: src/apprt/gtk/ui/1.5/close-confirmation-dialog.blp:6
 #: src/apprt/gtk/ui/1.5/title-dialog.blp:8
 #: src/apprt/gtk/ui/1.5/tab-color-dialog.blp:9
-#: src/apprt/gtk/class/application.zig:2182
+#: src/apprt/gtk/class/application.zig:2215
 msgid "Cancel"
 msgstr "취소"
 
-#: src/apprt/gtk/ui/1.5/command-palette.blp:17
+#: src/apprt/gtk/ui/1.5/command-palette.blp:18
 msgid "Execute a command…"
 msgstr "명령을 실행하세요…"
 
@@ -271,27 +288,27 @@ msgstr "확인"
 msgid "Tab Color"
 msgstr ""
 
-#: src/apprt/gtk/class/application.zig:1766
+#: src/apprt/gtk/class/application.zig:1795
 msgid "The keybind was revoked by the system."
 msgstr "시스템에서 단축키 등록을 취소했습니다."
 
-#: src/apprt/gtk/class/application.zig:1768
+#: src/apprt/gtk/class/application.zig:1797
 msgid "The keybind was denied by the system."
 msgstr "시스템에서 단축키 등록을 거부했습니다."
 
-#: src/apprt/gtk/class/application.zig:1780
+#: src/apprt/gtk/class/application.zig:1809
 msgid "Global keybind unavailable"
 msgstr "전역 단축키를 사용할 수 없음"
 
-#: src/apprt/gtk/class/application.zig:2178
+#: src/apprt/gtk/class/application.zig:2211
 msgid "Export Terminal IO Events"
 msgstr "터미널 입출력 이벤트 내보내기"
 
-#: src/apprt/gtk/class/application.zig:2181
+#: src/apprt/gtk/class/application.zig:2214
 msgid "Export"
 msgstr "내보내기"
 
-#: src/apprt/gtk/class/application.zig:2682
+#: src/apprt/gtk/class/application.zig:2715
 msgid "Editing configuration file"
 msgstr "설정 파일 편집 중"
 
@@ -355,66 +372,74 @@ msgstr "이 창의 모든 터미널 세션이 종료됩니다."
 msgid "The currently running process in this split will be terminated."
 msgstr "이 분할에서 현재 실행 중인 프로세스가 종료됩니다."
 
-#: src/apprt/gtk/class/command_palette.zig:693
+#: src/apprt/gtk/class/command_palette.zig:689
 msgid "Untitled"
 msgstr ""
 
-#: src/apprt/gtk/class/command_palette.zig:697
+#: src/apprt/gtk/class/command_palette.zig:693
 msgid "Focus"
 msgstr ""
 
-#: src/apprt/gtk/class/surface.zig:1206
+#: src/apprt/gtk/class/program_status_window.zig:375
+msgid "Dismiss"
+msgstr ""
+
+#: src/apprt/gtk/class/program_status_window.zig:663
+msgid "Terminal"
+msgstr ""
+
+#: src/apprt/gtk/class/surface.zig:1321
 msgid "Command Finished"
 msgstr "명령 완료"
 
-#: src/apprt/gtk/class/surface.zig:1207
+#: src/apprt/gtk/class/surface.zig:1322
 #: src/apprt/gtk/class/surface_child_exited.zig:102
 msgid "Command Succeeded"
 msgstr "명령 성공"
 
-#: src/apprt/gtk/class/surface.zig:1208
+#: src/apprt/gtk/class/surface.zig:1323
 #: src/apprt/gtk/class/surface_child_exited.zig:106
 msgid "Command Failed"
 msgstr "명령 실패"
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:54
-msgid "None"
-msgstr ""
-
-#: src/apprt/gtk/class/tab_color_dialog.zig:55
+#: src/apprt/gtk/class/tab_color_dialog.zig:64
 msgid "Blue"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:56
+#: src/apprt/gtk/class/tab_color_dialog.zig:65
 msgid "Teal"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:57
+#: src/apprt/gtk/class/tab_color_dialog.zig:66
 msgid "Green"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:58
+#: src/apprt/gtk/class/tab_color_dialog.zig:67
 msgid "Yellow"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:59
+#: src/apprt/gtk/class/tab_color_dialog.zig:68
 msgid "Orange"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:60
+#: src/apprt/gtk/class/tab_color_dialog.zig:69
 msgid "Red"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:61
+#: src/apprt/gtk/class/tab_color_dialog.zig:70
 msgid "Pink"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:62
+#: src/apprt/gtk/class/tab_color_dialog.zig:71
 msgid "Purple"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:63
+#: src/apprt/gtk/class/tab_color_dialog.zig:72
 msgid "Slate"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:75
+msgid "None"
 msgstr ""
 
 #: src/apprt/gtk/class/title_dialog.zig:226
@@ -429,21 +454,53 @@ msgstr "탭 제목 변경"
 msgid "Change Window Title"
 msgstr "창 제목 변경"
 
-#: src/apprt/gtk/class/window.zig:1186
+#: src/apprt/gtk/class/window.zig:1203
 msgid "Reloaded the configuration"
 msgstr "설정값을 다시 불러왔습니다"
 
-#: src/apprt/gtk/class/window.zig:1891
+#: src/apprt/gtk/class/window.zig:1942
 msgid "Copied to clipboard"
 msgstr "클립보드에 복사됨"
 
-#: src/apprt/gtk/class/window.zig:1893
+#: src/apprt/gtk/class/window.zig:1944
 msgid "Cleared clipboard"
 msgstr "클립보드 지워짐"
 
-#: src/apprt/gtk/class/window.zig:2032
+#: src/apprt/gtk/class/window.zig:2083
 msgid "Ghostty Developers"
 msgstr "Ghostty 개발자들"
+
+#: src/apprt/gtk/program_status.zig:58
+msgid "Idle"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:59
+msgid "Working"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:60
+msgid "Done"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:62
+msgid "Waiting for permission"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:63
+msgid "Waiting for an answer"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:64
+msgid "Waiting for credentials"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:65
+msgid "Waiting for you"
+msgstr ""
+
+#: src/apprt/gtk/program_status.zig:66
+msgid "Failed"
+msgstr ""
 
 #: src/input/command.zig:149
 msgid "Reset Terminal"
@@ -1019,187 +1076,195 @@ msgstr "화상 키보드 표시"
 msgid "Show the on-screen keyboard if present."
 msgstr "화상 키보드를 사용할 수 있으면 표시합니다."
 
+#: src/input/command.zig:587
+msgid "Toggle Program Status"
+msgstr ""
+
 #: src/input/command.zig:588
+msgid "Show or hide the status that programs have reported."
+msgstr ""
+
+#: src/input/command.zig:594
 msgid "Open Config Using OS editor"
 msgstr "시스템 기본 편집기에서 설정 열기"
 
-#: src/input/command.zig:589
+#: src/input/command.zig:595
 msgid "Open the config file with the OS's default editor."
 msgstr "시스템 기본 편집기로 설정 파일을 엽니다."
 
-#: src/input/command.zig:593
+#: src/input/command.zig:599
 msgid "Open Config in New Terminal Window"
 msgstr "새 터미널 창에서 설정 열기"
 
-#: src/input/command.zig:594
+#: src/input/command.zig:600
 msgid "Open the config file in a new window using $EDITOR or $VISUAL."
 msgstr "$EDITOR 또는 $VISUAL을 사용하여 새 창에서 설정 파일을 엽니다."
 
-#: src/input/command.zig:600
+#: src/input/command.zig:606
 msgid "Reload Config"
 msgstr "설정 값 다시 불러오기"
 
-#: src/input/command.zig:601
+#: src/input/command.zig:607
 msgid "Reload the config file."
 msgstr "설정 파일을 다시 불러옵니다."
 
-#: src/input/command.zig:607
+#: src/input/command.zig:613
 msgid "Switch to Configured Appearance"
 msgstr ""
 
-#: src/input/command.zig:608
+#: src/input/command.zig:614
 msgid "Use the application appearance from the configuration."
 msgstr ""
 
-#: src/input/command.zig:612
+#: src/input/command.zig:618
 msgid "Switch to System Appearance"
 msgstr ""
 
-#: src/input/command.zig:613
+#: src/input/command.zig:619
 msgid "Use the system application appearance for this session."
 msgstr ""
 
-#: src/input/command.zig:617
+#: src/input/command.zig:623
 msgid "Switch to Light Appearance"
 msgstr ""
 
-#: src/input/command.zig:618
+#: src/input/command.zig:624
 msgid "Use a light application appearance for this session."
 msgstr ""
 
-#: src/input/command.zig:622
+#: src/input/command.zig:628
 msgid "Switch to Dark Appearance"
 msgstr ""
 
-#: src/input/command.zig:623
+#: src/input/command.zig:629
 msgid "Use a dark application appearance for this session."
 msgstr ""
 
-#: src/input/command.zig:629
+#: src/input/command.zig:635
 msgid "Close Terminal"
 msgstr "터미널 닫기"
 
-#: src/input/command.zig:630
+#: src/input/command.zig:636
 msgid "Close the current terminal."
 msgstr "현재 터미널을 닫습니다."
 
-#: src/input/command.zig:637
+#: src/input/command.zig:643
 msgid "Close the current tab."
 msgstr "현재 탭을 닫습니다."
 
-#: src/input/command.zig:641
+#: src/input/command.zig:647
 msgid "Close Other Tabs"
 msgstr "다른 탭 닫기"
 
-#: src/input/command.zig:642
+#: src/input/command.zig:648
 msgid "Close all tabs in this window except the current one."
 msgstr "이 창에서 현재 탭을 제외한 모든 탭을 닫습니다."
 
-#: src/input/command.zig:646
+#: src/input/command.zig:652
 msgid "Close Tabs to the Right"
 msgstr "오른쪽 탭 닫기"
 
-#: src/input/command.zig:647
+#: src/input/command.zig:653
 msgid "Close all tabs to the right of the current one."
 msgstr "현재 탭 오른쪽의 모든 탭을 닫습니다."
 
-#: src/input/command.zig:654
+#: src/input/command.zig:660
 msgid "Close the current window."
 msgstr "현재 창을 닫습니다."
 
-#: src/input/command.zig:659
+#: src/input/command.zig:665
 msgid "Close All Windows"
 msgstr "모든 창 닫기"
 
-#: src/input/command.zig:660
+#: src/input/command.zig:666
 msgid "Close all windows."
 msgstr "모든 창을 닫습니다."
 
-#: src/input/command.zig:665
+#: src/input/command.zig:671
 msgid "Toggle Maximize"
 msgstr "창 최대화 전환"
 
-#: src/input/command.zig:666
+#: src/input/command.zig:672
 msgid "Toggle the maximized state of the current window."
 msgstr "현재 창을 최대화하거나 원래 크기로 복원합니다."
 
-#: src/input/command.zig:671
+#: src/input/command.zig:677
 msgid "Toggle Fullscreen"
 msgstr "전체 화면 전환"
 
-#: src/input/command.zig:672
+#: src/input/command.zig:678
 msgid "Toggle the fullscreen state of the current window."
 msgstr "현재 창의 전체 화면 모드를 켜거나 끕니다."
 
-#: src/input/command.zig:677
+#: src/input/command.zig:683
 msgid "Toggle Window Decorations"
 msgstr "창 장식 표시 전환"
 
-#: src/input/command.zig:678
+#: src/input/command.zig:684
 msgid "Toggle the window decorations."
 msgstr "창 장식을 표시하거나 숨깁니다."
 
-#: src/input/command.zig:683
+#: src/input/command.zig:689
 msgid "Toggle Float on Top"
 msgstr "항상 위에 표시 전환"
 
-#: src/input/command.zig:684
+#: src/input/command.zig:690
 msgid "Toggle the float on top state of the current window."
 msgstr "현재 창의 항상 위에 표시 기능을 켜거나 끕니다."
 
-#: src/input/command.zig:689
+#: src/input/command.zig:695
 msgid "Toggle Secure Input"
 msgstr "보안 입력 전환"
 
-#: src/input/command.zig:690
+#: src/input/command.zig:696
 msgid "Toggle secure input mode."
 msgstr "보안 입력 모드를 켜거나 끕니다."
 
-#: src/input/command.zig:695
+#: src/input/command.zig:701
 msgid "Toggle Mouse Reporting"
 msgstr "마우스 이벤트 전달 전환"
 
-#: src/input/command.zig:696
+#: src/input/command.zig:702
 msgid "Toggle whether mouse events are reported to terminal applications."
 msgstr "터미널 애플리케이션에 마우스 이벤트를 전달하는 기능을 켜거나 끕니다."
 
-#: src/input/command.zig:701
+#: src/input/command.zig:707
 msgid "Toggle Background Opacity"
 msgstr "배경 불투명도 전환"
 
-#: src/input/command.zig:702
+#: src/input/command.zig:708
 msgid "Toggle the background opacity of a window that started transparent."
 msgstr ""
 "투명하게 시작된 창의 배경을 불투명하게 표시하거나 원래 투명도로 되돌립니다."
 
-#: src/input/command.zig:707
+#: src/input/command.zig:713
 msgid "Check for Updates"
 msgstr "업데이트 확인"
 
-#: src/input/command.zig:708
+#: src/input/command.zig:714
 msgid "Check for updates to the application."
 msgstr "애플리케이션의 업데이트를 확인합니다."
 
-#: src/input/command.zig:713
+#: src/input/command.zig:719
 msgid "Undo"
 msgstr "실행 취소"
 
-#: src/input/command.zig:714
+#: src/input/command.zig:720
 msgid "Undo the last action."
 msgstr "마지막 작업을 실행 취소합니다."
 
-#: src/input/command.zig:719
+#: src/input/command.zig:725
 msgid "Redo"
 msgstr "다시 실행"
 
-#: src/input/command.zig:720
+#: src/input/command.zig:726
 msgid "Redo the last undone action."
 msgstr "마지막으로 실행 취소한 작업을 다시 실행합니다."
 
-#: src/input/command.zig:726
+#: src/input/command.zig:732
 msgid "Quit the application."
 msgstr "애플리케이션을 종료합니다."
 
-#: src/input/command.zig:732
+#: src/input/command.zig:738
 msgid "Put a little Ghostty in your terminal."
 msgstr "터미널에 작은 유령 하나를 입력합니다."

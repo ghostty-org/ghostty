@@ -890,6 +890,18 @@ pub const Action = union(enum) {
     /// Only implemented on macOS.
     toggle_visibility,
 
+    /// Toggle the program status window.
+    ///
+    /// Programs running in a terminal can report what they are doing with
+    /// the Program Status Protocol (OSC 7501): working, done, blocked on
+    /// you, or failed. The program status window lists what every
+    /// terminal has reported, as a tree, so you can see at a glance
+    /// what is waiting on you. Activating a row brings its terminal to
+    /// the front.
+    ///
+    /// Only implemented on Linux (GTK).
+    toggle_program_status,
+
     /// Toggle the window background opacity between transparent and opaque.
     ///
     /// This does nothing when `background-opacity` is set to 1 or above.
@@ -1390,6 +1402,7 @@ pub const Action = union(enum) {
             .quit,
             .toggle_quick_terminal,
             .toggle_visibility,
+            .toggle_program_status,
             .check_for_updates,
             .show_gtk_inspector,
             => .app,

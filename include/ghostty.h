@@ -938,6 +938,61 @@ typedef struct {
   int8_t progress;
 } ghostty_action_progress_report_s;
 
+// apprt.embedded.ProgramStatusState
+typedef enum {
+  GHOSTTY_PROGRAM_STATUS_IDLE,
+  GHOSTTY_PROGRAM_STATUS_WORKING,
+  GHOSTTY_PROGRAM_STATUS_DONE,
+  GHOSTTY_PROGRAM_STATUS_BLOCKED,
+  GHOSTTY_PROGRAM_STATUS_ERROR,
+} ghostty_program_status_state_e;
+
+// apprt.embedded.ProgramStatusKind
+typedef enum {
+  GHOSTTY_PROGRAM_STATUS_KIND_NONE,
+  GHOSTTY_PROGRAM_STATUS_KIND_PERMISSION,
+  GHOSTTY_PROGRAM_STATUS_KIND_QUESTION,
+  GHOSTTY_PROGRAM_STATUS_KIND_AUTH,
+} ghostty_program_status_kind_e;
+
+// apprt.embedded.ProgramStatusEntry
+//
+// One node of a surface's program status tree (OSC 7501), as visited by
+// ghostty_surface_program_status_foreach. Strings are not NUL terminated
+// and are only valid during the callback. title and msg are untrusted
+// text from the program: valid UTF-8 without control characters, never
+// to be treated as markup.
+typedef struct {
+  // The record's id; empty for the root record.
+  const char* id;
+  uintptr_t id_len;
+  // The last part of the id.
+  const char* name;
+  uintptr_t name_len;
+  // The number of parts of the id. The root record is depth 0.
+  uint8_t depth;
+  // True when no record has this id but records beneath it exist. Only
+  // id, name, depth and app are meaningful for a placeholder.
+  bool placeholder;
+  // True for the one record that wants the user's attention most.
+  bool chosen;
+  ghostty_program_status_state_e state;
+  ghostty_program_status_kind_e kind;
+  // -1 if indeterminate or absent, otherwise 0-100.
+  int8_t progress;
+  // The record's app, inherited from its nearest ancestor if it has
+  // none. NULL if no ancestor has one either.
+  const char* GHOSTTY_NULLABLE app;
+  uintptr_t app_len;
+  const char* GHOSTTY_NULLABLE title;
+  uintptr_t title_len;
+  const char* GHOSTTY_NULLABLE msg;
+  uintptr_t msg_len;
+} ghostty_program_status_entry_s;
+
+typedef void (*ghostty_program_status_cb)(void*,
+                                          const ghostty_program_status_entry_s*);
+
 // apprt.action.CommandFinished.C
 typedef struct {
   // -1 if no exit code was reported, otherwise 0-255
@@ -1041,6 +1096,8 @@ typedef enum {
   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
   GHOSTTY_ACTION_RESIZE_WINDOW,
   GHOSTTY_ACTION_SET_WINDOW_THEME,
+  GHOSTTY_ACTION_PROGRAM_STATUS_CHANGED,
+  GHOSTTY_ACTION_TOGGLE_PROGRAM_STATUS,
 } ghostty_action_tag_e;
 
 typedef union {
@@ -1266,6 +1323,13 @@ GHOSTTY_API bool ghostty_surface_read_text(ghostty_surface_t,
                                               ghostty_selection_s,
                                               ghostty_text_s*);
 GHOSTTY_API void ghostty_surface_free_text(ghostty_surface_t, ghostty_text_s*);
+GHOSTTY_API void ghostty_surface_program_status_foreach(
+    ghostty_surface_t,
+    ghostty_program_status_cb,
+    void*);
+GHOSTTY_API void ghostty_surface_program_status_dismiss(ghostty_surface_t,
+                                                        const char*,
+                                                        uintptr_t);
 
 #ifdef __APPLE__
 GHOSTTY_API void ghostty_surface_set_display_id(ghostty_surface_t, uint32_t);

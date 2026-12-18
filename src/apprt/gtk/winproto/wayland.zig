@@ -16,6 +16,7 @@ const org = wayland.client.org;
 const xdg = wayland.client.xdg;
 
 const Config = @import("../../../config.zig").Config;
+const global = @import("../../../global.zig");
 const Globals = @import("wayland/Globals.zig");
 const Hotkeys = @import("wayland/Hotkeys.zig");
 const input = @import("../../../input.zig");
@@ -79,6 +80,21 @@ pub const App = struct {
 
     pub fn clearGlobalShortcuts(self: *App) void {
         self.hotkeys.clear();
+    }
+
+    /// `Window.forceActivate` for a GTK window that has no winproto
+    /// window of its own, such as the program status window. The window
+    /// must be realized. Returns false if the compositor isn't Mutter.
+    pub fn forceActivate(self: *App, window: *gtk.Window) bool {
+        const gdk_surface = window.as(gtk.Native).getSurface() orelse return false;
+        const gdk_wl_surface = gobject.ext.cast(
+            gdk_wayland.WaylandSurface,
+            gdk_surface,
+        ) orelse return false;
+        const wl_surface: *wl.Surface = @ptrCast(@alignCast(
+            gdk_wl_surface.getWlSurface() orelse return false,
+        ));
+        return forceActivateSurface(self.globals, wl_surface);
     }
 
     pub fn eventMods(
@@ -256,6 +272,13 @@ pub const Window = struct {
     pub fn addSubprocessEnv(self: *Window, env: *std.process.Environ.Map) !void {
         _ = self;
         _ = env;
+    }
+
+    /// Raise and focus this window, bypassing focus stealing prevention.
+    /// Only call this for a request a trusted party has vouched for.
+    /// Returns false if the compositor isn't Mutter.
+    pub fn forceActivate(self: *Window) bool {
+        return forceActivateSurface(self.globals, self.surface);
     }
 
     pub fn setUrgent(self: *Window, urgent: bool) !void {
@@ -512,4 +535,39 @@ fn resolveQuickTerminalMonitor(
         first.unref();
         return null;
     };
+}
+
+/// Raise and focus a surface, bypassing focus stealing prevention. See
+/// `Window.forceActivate`.
+fn forceActivateSurface(globals: *Globals, surface: *wl.Surface) bool {
+    // gtk_window_present proves the request was wanted with the serial
+    // of our last input event, and names the surface that has the
+    // keyboard focus. When the interaction happened in another process,
+    // such as GNOME Shell's search, that serial is stale. When it
+    // happened in one of our menus, GTK pops the menu down before it runs
+    // the action, so the surface it names is a popup that is already
+    // gone. Either way Mutter only shows a "Ghostty is ready"
+    // notification.
+    //
+    // Mutter also grants an activation that names a startup sequence it
+    // knows about. gtk_shell1.notify_launch registers one stamped with
+    // the current time, which is always newer than the last user
+    // interaction, so the activation is always granted. gtk_shell1 is
+    // private to Mutter, so this only works on GNOME.
+    const shell = globals.get(.gtk_shell) orelse return false;
+    const activation = globals.get(.xdg_activation) orelse return false;
+
+    // Mutter only ever compares the ID as a string, so it just has to
+    // be one nobody else is using.
+    var bytes: [16]u8 = undefined;
+    const rng_impl: std.Random.IoSource = .{ .io = global.io() };
+    rng_impl.interface().bytes(&bytes);
+    var buf: [bytes.len * 2 + 1]u8 = undefined;
+    const id = std.fmt.bufPrintSentinel(&buf, "{x}", .{bytes[0..]}, 0) catch unreachable;
+
+    // Both requests go out on the same connection, so the compositor
+    // sees the sequence before the activation that names it.
+    shell.notifyLaunch(id.ptr);
+    activation.activate(id.ptr, surface);
+    return true;
 }

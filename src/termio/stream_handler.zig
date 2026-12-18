@@ -59,6 +59,10 @@ pub const StreamHandler = struct {
     /// and XTCHECKSUM may change how it's calculated.
     xt_checksum_report: bool,
 
+    /// The program status records (OSC 7501). Owned by Termio and, like
+    /// the terminal, guarded by the renderer state mutex.
+    program_status: *termio.program_status.Store,
+
     //---------------------------------------------------------------
     // Internal state
 
@@ -92,6 +96,16 @@ pub const StreamHandler = struct {
     /// This is set to true when we've seen a title escape sequence. We use
     /// this to determine if we need to default the window title.
     seen_title: bool = false,
+
+    /// Limits how often the surface is told the program status records
+    /// changed. Guarded by the renderer state mutex.
+    program_status_throttle: termio.program_status.Throttle = .{},
+
+    /// When the termio thread's program status timer is set to fire, in
+    /// milliseconds, or null if it isn't set. The timer sends throttled
+    /// notifications and expires mapped OSC 9;4 progress reports.
+    /// Guarded by the renderer state mutex.
+    program_status_timer: ?i64 = null,
 
     pub const Stream = terminal.Stream(StreamHandler);
 
@@ -383,13 +397,13 @@ pub const StreamHandler = struct {
             .apc_put => self.apc.feed(self.alloc, value),
             .apc_put_slice => self.apc.feedSlice(self.alloc, value.bytes),
             .kitty_clipboard => try self.kittyClipboard(value),
+            .program_status => try self.programStatus(value),
 
             // Unimplemented
             .title_push,
             .title_pop,
             .kitty_dnd,
             .osc_unknown,
-            .program_status,
             => {},
         }
     }
@@ -977,8 +991,11 @@ pub const StreamHandler = struct {
         // Reset resets our palette so we report it for mode 2031.
         self.messageWriter(.{ .color_scheme_report = .{ .force = false } });
 
-        // Clear the progress bar
+        // Clear the progress bar and the program status records. The
+        // progress report goes first because the store ignores it after
+        // a program status report, until the reset.
         self.progressReport(.{ .state = .remove });
+        if (self.program_status.reset(self.alloc)) self.programStatusChanged();
     }
 
     /// Record a Kitty clipboard protocol session grant so future
@@ -1532,6 +1549,14 @@ pub const StreamHandler = struct {
                 self.surfaceMessageWriter(.start_command);
             },
 
+            // A new prompt means the program that was running has ended,
+            // so the records that only last while it runs go.
+            .fresh_line_new_prompt,
+            .new_command,
+            => if (self.program_status.programEnded(self.alloc)) {
+                self.programStatusChanged();
+            },
+
             .end_command => {
                 // The specification seems to not specify the type but
                 // other terminals accept 32-bits, but exit codes are really
@@ -1548,8 +1573,6 @@ pub const StreamHandler = struct {
             .end_prompt_start_input,
             .end_prompt_start_input_terminate_eol,
             .fresh_line,
-            .fresh_line_new_prompt,
-            .new_command,
             .prompt_start,
             => {},
         }
@@ -1997,6 +2020,96 @@ pub const StreamHandler = struct {
     /// Display a GUI progress report.
     fn progressReport(self: *StreamHandler, report: terminal.osc.Command.ProgressReport) void {
         self.surfaceMessageWriter(.{ .progress_report = report });
+
+        // Progress reports are also mapped onto the root program status
+        // record, so that one model describes what the program is doing.
+        const changed = self.program_status.applyProgressReport(
+            self.alloc,
+            report,
+            termio.program_status.currentTime(),
+        ) catch |err| {
+            log.warn("error mapping progress report to program status err={}", .{err});
+            return;
+        };
+        if (changed) self.programStatusChanged();
+    }
+
+    /// Handle an OSC 7501 program status report or support query.
+    fn programStatus(
+        self: *StreamHandler,
+        cmd: terminal.osc.Command.ProgramStatus,
+    ) !void {
+        switch (cmd) {
+            // The reply is always the same fixed bytes: `?` and the lists
+            // of states and kinds we accept. The specification never
+            // allows sending report contents back to the program.
+            .query => |terminator| switch (terminator) {
+                inline else => |t| self.messageWriter(.{
+                    .write_stable = "\x1b]7501;" ++
+                        terminal.osc.program_status.query_reply ++
+                        comptime t.string(),
+                }),
+            },
+
+            .report => |report| if (try self.program_status.apply(self.alloc, report)) {
+                self.programStatusChanged();
+            },
+        }
+    }
+
+    /// The program status records changed. Tell the surface, unless the
+    /// throttle says to wait, and make sure the termio thread's timer
+    /// will fire for anything that is waiting.
+    pub fn programStatusChanged(self: *StreamHandler) void {
+        const now = termio.program_status.currentTime();
+        const state = if (self.program_status.chosen()) |r| r.state else null;
+        switch (self.program_status_throttle.changed(now, state)) {
+            .send => self.surfaceMessageWriter(.program_status_changed),
+            .schedule, .wait => {},
+        }
+
+        self.programStatusSchedule();
+    }
+
+    /// The earliest time something about the program status records is
+    /// waiting for, or null.
+    fn programStatusDeadline(self: *const StreamHandler) ?i64 {
+        const a = self.program_status_throttle.deadline();
+        const b = self.program_status.nextDeadline();
+        if (a) |x| if (b) |y| return @min(x, y);
+        return a orelse b;
+    }
+
+    /// Ask the termio thread to set its timer if it isn't already set to
+    /// fire early enough. A timer that fires too early does no harm: it
+    /// finds nothing to do and is set again.
+    fn programStatusSchedule(self: *StreamHandler) void {
+        const deadline = self.programStatusDeadline() orelse return;
+        if (self.program_status_timer) |t| if (t <= deadline) return;
+        self.program_status_timer = deadline;
+        self.messageWriter(.program_status_timer);
+    }
+
+    /// Called by the termio thread when its program status timer fires,
+    /// with the renderer state mutex held. Returns when the timer should
+    /// fire next, or null if nothing is waiting.
+    pub fn programStatusTimer(self: *StreamHandler) ?i64 {
+        const now = termio.program_status.currentTime();
+        self.program_status_timer = null;
+
+        var send = false;
+        if (self.program_status.expire(self.alloc, now)) {
+            const state = if (self.program_status.chosen()) |r| r.state else null;
+            send = self.program_status_throttle.changed(now, state) == .send;
+        }
+        if (!send) {
+            const state = if (self.program_status.chosen()) |r| r.state else null;
+            send = self.program_status_throttle.fire(now, state);
+        }
+        if (send) self.surfaceMessageWriter(.program_status_changed);
+
+        self.program_status_timer = self.programStatusDeadline();
+        return self.program_status_timer;
     }
 };
 
@@ -2194,5 +2307,65 @@ test "tmux active_window notification is handled" {
     } };
     try handler.dcsCommand(&pane);
     try testing.expect(!handler.termio_messaged);
+    try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
+}
+
+test "program status: query reply, and reports reach the store and the timer" {
+    const testing = std.testing;
+
+    var mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+    defer mailbox.deinit(testing.allocator);
+
+    var mutex: std.Io.Mutex = .init;
+    mutex.lockUncancelable(global.io());
+    defer mutex.unlock(global.io());
+
+    var renderer_state: renderer.State = .{
+        .mutex = &mutex,
+        .terminal = undefined,
+    };
+    var store: termio.program_status.Store = .{};
+    defer store.deinit(testing.allocator);
+
+    var handler: StreamHandler = undefined;
+    handler.alloc = testing.allocator;
+    handler.termio_mailbox = &mailbox;
+    handler.renderer_state = &renderer_state;
+    handler.termio_messaged = false;
+    handler.program_status = &store;
+    handler.program_status_timer = null;
+
+    // Pretend a notification was just sent, far enough in the future that
+    // the report can't be let through at once. Sending would need a
+    // surface.
+    handler.program_status_throttle = .{
+        .last_sent = termio.program_status.currentTime() + std.time.ms_per_hour,
+        .last_state = .working,
+    };
+
+    // The query is answered with the same terminator it used.
+    try handler.programStatus(.{ .query = .bel });
+    const reply = mailbox.spsc.queue.pop(global.io()).?;
+    defer reply.deinit();
+    try testing.expectEqualStrings(
+        "\x1B]7501;" ++ terminal.osc.program_status.query_reply ++ "\x07",
+        reply.write_stable,
+    );
+
+    var p: terminal.osc.Parser = .init(testing.allocator);
+    defer p.deinit();
+    p.nextSlice("7501;state=working:id=a:progress=5");
+    const cmd = p.end('\x1b').?;
+    try handler.programStatus(cmd.program_status);
+    try testing.expectEqual(@as(?u8, 5), store.get("a").?.progress);
+
+    // The change is held back, and the termio thread is asked to set its
+    // timer for when it can go.
+    try testing.expectEqual(
+        handler.program_status_throttle.deadline(),
+        handler.program_status_timer,
+    );
+    const timer = mailbox.spsc.queue.pop(global.io()).?;
+    try testing.expect(timer == .program_status_timer);
     try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
 }

@@ -19,6 +19,7 @@ const terminal = @import("../terminal/main.zig");
 const CoreApp = @import("../App.zig");
 const CoreInspector = @import("../inspector/main.zig").Inspector;
 const CoreSurface = @import("../Surface.zig");
+const termio = @import("../termio.zig");
 const configpkg = @import("../config.zig");
 const Config = configpkg.Config;
 const String = @import("../main_c.zig").String;
@@ -1731,6 +1732,85 @@ pub const CAPI = struct {
         can_remember: bool,
     };
 
+    // ghostty_program_status_state_e
+    const ProgramStatusState = enum(c_int) {
+        idle,
+        working,
+        done,
+        blocked,
+        @"error",
+
+        fn init(state: termio.program_status.State) ProgramStatusState {
+            return switch (state) {
+                inline else => |tag| @field(ProgramStatusState, @tagName(tag)),
+            };
+        }
+    };
+
+    // ghostty_program_status_kind_e
+    const ProgramStatusKind = enum(c_int) {
+        none,
+        permission,
+        question,
+        auth,
+
+        fn init(kind: ?termio.program_status.Kind) ProgramStatusKind {
+            return switch (kind orelse return .none) {
+                inline else => |tag| @field(ProgramStatusKind, @tagName(tag)),
+            };
+        }
+    };
+
+    // ghostty_program_status_entry_s
+    const ProgramStatusEntry = extern struct {
+        id: [*]const u8,
+        id_len: usize,
+        name: [*]const u8,
+        name_len: usize,
+        depth: u8,
+        placeholder: bool,
+        chosen: bool,
+        state: ProgramStatusState,
+        kind: ProgramStatusKind,
+        progress: i8,
+        app: ?[*]const u8,
+        app_len: usize,
+        title: ?[*]const u8,
+        title_len: usize,
+        msg: ?[*]const u8,
+        msg_len: usize,
+
+        fn init(entry: CoreSurface.ProgramStatusEntry) ProgramStatusEntry {
+            const r = entry.record;
+            const app = entry.app orelse "";
+            const title = if (r) |v| v.title orelse "" else "";
+            const msg = if (r) |v| v.msg orelse "" else "";
+            return .{
+                .id = entry.id.ptr,
+                .id_len = entry.id.len,
+                .name = entry.name.ptr,
+                .name_len = entry.name.len,
+                .depth = entry.depth,
+                .placeholder = r == null,
+                .chosen = entry.chosen,
+                .state = if (r) |v| .init(v.state) else .idle,
+                .kind = .init(if (r) |v| v.kind else null),
+                .progress = if (r) |v| if (v.progress) |p| @intCast(p) else -1 else -1,
+                .app = if (entry.app != null) app.ptr else null,
+                .app_len = app.len,
+                .title = if (title.len > 0) title.ptr else null,
+                .title_len = title.len,
+                .msg = if (msg.len > 0) msg.ptr else null,
+                .msg_len = msg.len,
+            };
+        }
+    };
+
+    const ProgramStatusCallback = *const fn (
+        ?*anyopaque,
+        *const ProgramStatusEntry,
+    ) callconv(.c) void;
+
     // ghostty_text_s
     const Text = extern struct {
         tl_px_x: f64,
@@ -2056,6 +2136,43 @@ pub const CAPI = struct {
 
         // Read the text from the selection.
         return readTextLocked(surface, core_sel, result);
+    }
+
+    /// Visit the surface's program status records (OSC 7501) in tree
+    /// order. See `Surface.programStatus`: the terminal is locked for the
+    /// whole walk, so the callback must be quick and must not call back
+    /// into the surface, and the entry is only valid during the call.
+    export fn ghostty_surface_program_status_foreach(
+        surface: *Surface,
+        cb: ProgramStatusCallback,
+        userdata: ?*anyopaque,
+    ) void {
+        const Ctx = struct {
+            cb: ProgramStatusCallback,
+            userdata: ?*anyopaque,
+
+            fn visit(ctx: @This(), entry: CoreSurface.ProgramStatusEntry) void {
+                const c: ProgramStatusEntry = .init(entry);
+                ctx.cb(ctx.userdata, &c);
+            }
+        };
+
+        surface.core_surface.programStatus(
+            Ctx{ .cb = cb, .userdata = userdata },
+            Ctx.visit,
+        );
+    }
+
+    /// Dismiss a program status record and every record beneath it. A
+    /// null id dismisses every record.
+    export fn ghostty_surface_program_status_dismiss(
+        surface: *Surface,
+        id: ?[*]const u8,
+        id_len: usize,
+    ) void {
+        surface.core_surface.programStatusDismiss(
+            if (id) |ptr| ptr[0..id_len] else null,
+        );
     }
 
     /// Read some arbitrary text from the surface.

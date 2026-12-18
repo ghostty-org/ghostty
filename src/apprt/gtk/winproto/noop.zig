@@ -2,6 +2,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const gdk = @import("gdk");
+const gtk = @import("gtk");
 
 const Config = @import("../../../config.zig").Config;
 const input = @import("../../../input.zig");
@@ -46,6 +47,10 @@ pub const App = struct {
     }
 
     pub fn clearGlobalShortcuts(_: *App) void {}
+
+    pub fn forceActivate(_: *App, _: *gtk.Window) bool {
+        return false;
+    }
 };
 
 pub const Window = struct {
@@ -81,4 +86,8 @@ pub const Window = struct {
     pub fn addSubprocessEnv(_: *Window, _: *std.process.Environ.Map) !void {}
 
     pub fn setUrgent(_: *Window, _: bool) !void {}
+
+    pub fn forceActivate(_: *Window) bool {
+        return false;
+    }
 };

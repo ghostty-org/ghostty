@@ -1186,6 +1186,8 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
             };
         },
 
+        .program_status_changed => self.programStatusChanged(),
+
         .selection_scroll_tick => |active| {
             self.selection_scroll_active = active;
             try self.selectionScrollTick();
@@ -1297,6 +1299,14 @@ fn selectionScrollTick(self: *Surface) !void {
 fn childExited(self: *Surface, info: apprt.surface.Message.ChildExited) void {
     // Mark our flag that we exited immediately
     self.child_exited = true;
+
+    // The program ended, so the program status records that only last
+    // while it runs go.
+    if (ended: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        break :ended self.io.program_status.programEnded(self.alloc);
+    }) self.programStatusChanged();
 
     // If our runtime was below some threshold then we assume that this
     // was an abnormal exit and we show an error message.
@@ -2827,6 +2837,58 @@ pub fn keyEventIsBinding(
 
 /// Called for any key events. This handles keybindings, encoding and
 /// sending to the terminal, etc.
+/// One node of this surface's program status tree. See `programStatus`.
+pub const ProgramStatusEntry = termio.program_status.Entry;
+
+/// Visit this surface's program status records (OSC 7501) in tree order:
+/// depth first, parents before children, with placeholders for ids that
+/// have records beneath them but none of their own. `visit` is called
+/// once per node as `visit(context, entry)`.
+///
+/// The renderer state mutex is held for the whole walk, which blocks the
+/// terminal from parsing and rendering. `visit` must be quick and must
+/// not call back into the surface: copy what it needs and do any slow
+/// work afterwards. The strings in an entry are only valid during the
+/// call. The text in `title` and `msg` is untrusted: it is valid UTF-8
+/// without control characters, but must never be treated as markup.
+pub fn programStatus(
+    self: *Surface,
+    context: anytype,
+    comptime visit: fn (@TypeOf(context), ProgramStatusEntry) void,
+) void {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+
+    var it = self.io.program_status.iterator();
+    while (it.next()) |entry| visit(context, entry);
+}
+
+/// The user dismissed a program status record. Removes it and every
+/// record beneath it, exactly as a `clear` report for the same id would.
+/// A null id dismisses every record.
+pub fn programStatusDismiss(self: *Surface, id: ?[]const u8) void {
+    const changed = changed: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        break :changed self.io.program_status.dismiss(self.alloc, id);
+    };
+
+    if (changed) self.programStatusChanged();
+}
+
+/// Tell the apprt that the program status records changed. Must not be
+/// called with the renderer state mutex held, because the apprt reads
+/// the records in response.
+fn programStatusChanged(self: *Surface) void {
+    _ = self.rt_app.performAction(
+        .{ .surface = self },
+        .program_status_changed,
+        {},
+    ) catch |err| {
+        log.warn("apprt failed to handle program status change err={}", .{err});
+    };
+}
+
 pub fn keyCallback(
     self: *Surface,
     event_orig: input.KeyEvent,
@@ -2876,6 +2938,14 @@ pub fn keyCallback(
         event,
         if (insp_ev) |*ev| ev else null,
     )) |v| return v;
+
+    // A key press means the user has seen this terminal, so finished and
+    // failed programs no longer need their attention.
+    if (event.action == .press and !event.key.modifier() and ack: {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        break :ack self.io.program_status.acknowledge(self.alloc);
+    }) self.programStatusChanged();
     // If we allow KAM and KAM is enabled then we do nothing.
     if (self.config.vt_kam_allowed) {
         self.renderer_state.mutex.lockUncancelable(global.io());
