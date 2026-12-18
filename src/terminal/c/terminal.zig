@@ -5890,10 +5890,15 @@ test "set resize_window callback" {
     try testing.expectEqual(@as(u16, 30), S.last.rows);
     try testing.expectEqual(@as(u16, 100), S.last.columns);
 
+    const deccolm = "\x1B[?40h\x1B[?3h";
+    vt_write(t, deccolm, deccolm.len);
+    try testing.expectEqual(@as(usize, 2), S.count);
+    try testing.expectEqual(ResizeWindowGrid{ .rows = 0, .columns = 132 }, S.last);
+
     // Removing the callback takes effect immediately.
     try testing.expectEqual(Result.success, set(t, .resize_window, null));
     vt_write(t, seq, seq.len);
-    try testing.expectEqual(@as(usize, 1), S.count);
+    try testing.expectEqual(@as(usize, 2), S.count);
 }
 
 test "set progress_report callback" {

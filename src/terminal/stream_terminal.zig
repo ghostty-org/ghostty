@@ -405,8 +405,8 @@ pub const Handler = struct {
     /// More kinds of requests may be added later.
     pub const ResizeWindow = union(enum) {
         /// Resize the window's text area to a size in rows and columns
-        /// (CSI 8 ; rows ; columns t). A zero means the program asked to
-        /// keep that dimension.
+        /// (CSI 8 ; rows ; columns t or DECCOLM). A zero means the
+        /// program asked to keep that dimension.
         grid: Grid,
 
         pub const Grid = Action.ResizeWindow;
@@ -2142,10 +2142,9 @@ pub const Handler = struct {
 
             .enable_mode_3 => {},
 
-            .@"132_column" => try self.terminal.deccolm(
-                self.terminal.screens.active.alloc,
+            .@"132_column" => if (self.terminal.deccolm(
                 if (enabled) .@"132_cols" else .@"80_cols",
-            ),
+            )) |req| self.resizeWindow(req),
 
             // Handled above
             .synchronized_output => unreachable,
@@ -4131,6 +4130,19 @@ test "resize_window without effect" {
     s.nextSlice("\x1b[8;30;100t");
     try testing.expectEqual(80, t.cols);
     try testing.expectEqual(24, t.rows);
+}
+
+test "DECCOLM without resize_window effect" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 5, .rows = 3 });
+    defer t.deinit(testing.allocator);
+
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = .init(&t) });
+    defer s.deinit();
+
+    s.nextSlice("old\r\ntext\x1b[?40h\x1b[?3h123456");
+    const str = try t.plainString(testing.allocator);
+    defer testing.allocator.free(str);
+    try testing.expectEqualStrings("12345\n6", str);
 }
 
 test "progress_report effect callback" {
