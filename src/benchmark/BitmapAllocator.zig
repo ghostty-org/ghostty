@@ -1,5 +1,12 @@
-//! Doc comment
+//! Benchmark BitmapAllocator allocation and probing.
 //!
+//! The `sequential` mode models repeatedly allocating same sized chunks
+//! without calling free.
+//! The `fragmented` mode models probing for space when there is exactly one
+//! free chunk at the very end. This is useful for measuring probing speed.
+//! The `mixed` mode models a initial random state of the bitmap with at least
+//! room for one chunk. Then allocates and frees up to a fixed sized chunk.
+//! This is more realistic for a long lived bitmap.
 const BitmapAllocator = @This();
 
 const std = @import("std");
@@ -36,8 +43,15 @@ pub const Options = struct {
 };
 
 pub const Mode = enum {
+    /// Allocate sequentially fixed chunks until OOM.
     sequential,
+
+    /// Fill the bitmap with blockers and leave exactly one allocation spot
+    /// at the end.
     fragmented,
+
+    /// Randomly fill the bitmap and leave at least one allocation spot
+    /// at the end.
     mixed,
 };
 
