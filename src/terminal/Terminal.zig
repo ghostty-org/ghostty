@@ -5897,11 +5897,13 @@ pub fn switchScreenMode(
         // we disable it.
         .@"1049" => if (enabled) {
             assert(self.screens.active_key == .alternate);
-            self.eraseDisplay(.complete, false);
 
             // When we enter alt screen with 1049, we always copy the
             // cursor from the primary screen (if we weren't already
-            // on it).
+            // on it). This must happen before the erase below: the
+            // erase fills cells with the cursor's bg, and the alt
+            // screen's own cursor may still hold the pen left by the
+            // previous alt screen app.
             if (old_) |old| {
                 self.screens.active.cursorCopy(old.cursor, .{
                     .hyperlink = false,
@@ -5912,6 +5914,8 @@ pub fn switchScreenMode(
                     );
                 };
             }
+
+            self.eraseDisplay(.complete, false);
         } else {
             assert(self.screens.active_key == .primary);
             self.restoreCursor();
@@ -19692,6 +19696,75 @@ test "Terminal: mode 1049 alt screen plain" {
         defer testing.allocator.free(str);
         try testing.expectEqualStrings("", str);
     }
+}
+
+test "Terminal: mode 1049 erases alt screen without stale alt pen" {
+    // An app (btop does this) sets a bg on the alt screen and then
+    // leaves with 1049. The next 1049 entry must not erase the alt
+    // screen with that leftover pen.
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.switchScreenMode(.@"1049", true);
+    try t.setAttribute(.{ .direct_color_bg = .{ .r = 0, .g = 0, .b = 0 } });
+    try t.switchScreenMode(.@"1049", false);
+    try testing.expectEqual(.primary, t.screens.active_key);
+
+    try t.switchScreenMode(.@"1049", true);
+    for (0..t.rows) |y| for (0..t.cols) |x| {
+        const list_cell = t.screens.active.pages.getCell(.{ .active = .{
+            .x = @intCast(x),
+            .y = @intCast(y),
+        } }).?;
+        try testing.expect(list_cell.cell.isZero());
+    };
+    try testing.expectEqual(style.default_id, t.screens.active.cursor.style_id);
+}
+
+test "Terminal: mode 1049 erases alt screen with primary bg" {
+    // The erase on 1049 entry uses the primary cursor's pen (xterm
+    // shares SGR state between buffers), never the alt screen's own.
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.switchScreenMode(.@"1049", true);
+    try t.setAttribute(.{ .direct_color_bg = .{ .r = 0xFF, .g = 0, .b = 0 } });
+    try t.switchScreenMode(.@"1049", false);
+
+    try t.setAttribute(.{ .direct_color_bg = .{ .r = 0, .g = 0, .b = 0xFF } });
+    try t.switchScreenMode(.@"1049", true);
+    for (0..t.rows) |y| for (0..t.cols) |x| {
+        const list_cell = t.screens.active.pages.getCell(.{ .active = .{
+            .x = @intCast(x),
+            .y = @intCast(y),
+        } }).?;
+        try testing.expect(list_cell.cell.content_tag == .bg_color_rgb);
+        try testing.expectEqual(Cell.RGB{
+            .r = 0,
+            .g = 0,
+            .b = 0xFF,
+        }, list_cell.cell.content.color_rgb);
+    };
+}
+
+test "Terminal: mode 1049 enter resets pending wrap" {
+    // xterm's 1049 entry ends in ClearScreen, which resets the wrap
+    // flag. Leaving restores it from the saved cursor.
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.printString("ABCDE");
+    try testing.expect(t.screens.active.cursor.pending_wrap);
+    try t.switchScreenMode(.@"1049", true);
+    try testing.expect(!t.screens.active.cursor.pending_wrap);
+    try t.switchScreenMode(.@"1049", false);
+    try testing.expect(t.screens.active.cursor.pending_wrap);
 }
 
 // Reproduces a crash found by AFL++ fuzzer (afl-out/stream/default/crashes/
