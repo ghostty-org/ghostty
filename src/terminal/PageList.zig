@@ -5139,9 +5139,12 @@ fn grownCapacity(
                     // retries its write after growing fails again. Report
                     // OutOfSpace instead so the caller moves to a new page.
                     if (old < std.math.maxInt(Int)) {
+                        const field = @field(std.meta.FieldEnum(Capacity), field_name);
                         var max_cap = cap;
                         @field(max_cap, field_name) = std.math.maxInt(Int);
-                        if (layoutCapacity(max_cap, tag) > layoutCapacity(cap, tag)) {
+                        if (Page.layout(max_cap).fieldCapacity(field) >
+                            Page.layout(cap).fieldCapacity(field))
+                        {
                             break :overflow std.math.maxInt(Int);
                         }
                     }
@@ -5258,20 +5261,6 @@ fn grownCapacity(
     }
 
     return cap;
-}
-
-/// Returns how much storage a page with `cap` has for `dim` once
-/// `Page.layout` has rounded the requested value. Only useful to compare
-/// two capacities: the unit depends on the dimension.
-fn layoutCapacity(cap: Capacity, comptime dim: IncreaseCapacity) usize {
-    const layout = Page.layout(cap);
-    return switch (dim) {
-        .styles => layout.styles_layout.cap,
-        .grapheme_bytes => layout.grapheme_alloc_layout.total_size,
-        .string_bytes => layout.string_alloc_layout.total_size,
-        .hyperlink_bytes => layout.hyperlink_set_layout.cap,
-        .hyperlink_cells => layout.hyperlink_map_layout.capacity,
-    };
 }
 
 /// Returns `cap` with more rows, enough to fill the memory a pooled page
@@ -13723,8 +13712,8 @@ test "PageList increaseCapacity returns OutOfSpace when max capacity adds no roo
         cap.hyperlink_bytes = link_half;
         const grown = try grownCapacity(page, cap, .hyperlink_bytes);
         try testing.expectEqual(max, grown.hyperlink_bytes);
-        try testing.expect(layoutCapacity(grown, .hyperlink_bytes) >
-            layoutCapacity(cap, .hyperlink_bytes));
+        try testing.expect(Page.layout(grown).fieldCapacity(.hyperlink_bytes) >
+            Page.layout(cap).fieldCapacity(.hyperlink_bytes));
     }
 }
 
