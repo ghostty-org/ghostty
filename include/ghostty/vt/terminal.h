@@ -863,6 +863,12 @@ typedef void (*GhosttyClipboardWriteReplyFn)(
  * `reply` more than once is safely ignored. Returning without replying 
  * denies the write.
  *
+ * To answer after the callback returns instead, call
+ * ghostty_clipboard_write_defer() with this request during the callback,
+ * then ghostty_terminal_clipboard_write_reply() once the write is done or
+ * refused. Copy any contents you keep: they are still only valid until
+ * the callback returns.
+ *
  * This struct has a frozen layout and will never gain fields. It is 64 bytes
  * on 64-bit targets and 32 bytes on wasm32. If a later version of
  * libghostty-vt has more to report, it will add a new option with a new
@@ -909,13 +915,11 @@ struct GhosttyClipboardWrite {
 /**
  * Callback function type for clipboard_write.
  *
- * You may ask for permission to write or perform the write 
- * async, but the callback itself is synchronous and the reply function
- * must be called during the lifetime of this function. While this callback
- * is active the VT stream is paused.
- *
- * Answer by calling `write->reply(write, &reply)` before returning. See
- * GhosttyClipboardWrite for the full contract. 
+ * The callback is synchronous: while it runs the VT stream is paused.
+ * Answer by calling `write->reply(write, &reply)` before returning, or
+ * defer the answer with ghostty_clipboard_write_defer() to ask for
+ * permission or perform the write without blocking the stream. See
+ * GhosttyClipboardWrite for the full contract.
  *
  * The request may carry an optional program name requesting the write
  * and the state of prior permission granted. If `can_remember` is set
@@ -1038,6 +1042,10 @@ typedef void (*GhosttyClipboardReadReplyFn)(
  * ignored. Returning without replying answers the program with an empty
  * clipboard (OSC 52) or EPERM (OSC 5522).
  *
+ * To answer after the callback returns instead, call
+ * ghostty_clipboard_read_defer() with this request during the callback,
+ * then ghostty_terminal_clipboard_read_reply() once you have an answer.
+ *
  * This struct has a frozen layout and will never gain fields. It is 72 bytes
  * on 64-bit targets and 36 bytes on wasm32. If a later version of
  * libghostty-vt has more to report, it will add a new option with a new
@@ -1103,13 +1111,12 @@ struct GhosttyClipboardRead {
  * Called synchronously when the running program requests clipboard contents
  * via OSC 52 with a "?" payload or a Kitty clipboard (OSC 5522) read.
  * Answering lets the program read the clipboard of the person using your terminal, so you are
- * expected to mediate consent. Because the read is synchronous, an embedder
- * that needs to ask them must block (for example by running a modal
- * prompt) until it has an answer; the VT stream waits until the callback
- * returns.
+ * expected to mediate consent. The callback is synchronous: the VT stream
+ * waits until it returns.
  *
- * Answer by calling `read->reply(read, &reply)` before returning. See
- * GhosttyClipboardRead for the full contract.
+ * Answer by calling `read->reply(read, &reply)` before returning, or defer
+ * the answer with ghostty_clipboard_read_defer() to ask the person without
+ * blocking the stream. See GhosttyClipboardRead for the full contract.
  *
  * OSC 5522 requests carry the program's MIME list, name, and password grant
  * state; a reply that sets `remember` records a session grant so later
@@ -3708,6 +3715,164 @@ GHOSTTY_API GhosttyResult ghostty_terminal_point_from_grid_ref(
     const GhosttyGridRef *ref,
     GhosttyPointTag tag,
     GhosttyPointCoordinate *out);
+
+/** @} */
+
+/** @name Deferred Clipboard Replies
+ *
+ * Answer a clipboard read or write after its callback has returned, so
+ * asking the person using your terminal doesn't block the VT stream.
+ *
+ * A program waits for a clipboard reply and may give up. An OSC 52 read
+ * reply carries nothing that ties it to its request, so one sent long
+ * after the request, or after the program has exited, can arrive as input
+ * to something else. Free a deferred reply that is no longer wanted
+ * rather than sending it late.
+ *
+ * @{
+ */
+
+/**
+ * Take the answer to a clipboard read out of the clipboard_read callback.
+ *
+ * Call this during the callback, with the request it was given. Nothing is
+ * sent for the request when the callback returns. Answer it later with
+ * ghostty_terminal_clipboard_read_reply(), or drop it with
+ * ghostty_clipboard_read_deferred_free().
+ *
+ * Deferring counts as the one answer the request allows: `read->reply`
+ * is ignored afterwards.
+ *
+ * @param read The request passed to the clipboard_read callback
+ * @param[out] out_deferred On success, receives the deferred read. Set to
+ *             NULL on failure.
+ * @return GHOSTTY_SUCCESS on success, GHOSTTY_INVALID_VALUE if read or
+ *         out_deferred is NULL, GHOSTTY_NO_VALUE if the read was already
+ *         answered or deferred, or GHOSTTY_OUT_OF_MEMORY if allocation
+ *         fails, in which case the request can still be answered with
+ *         `read->reply`.
+ *
+ * @ingroup effects
+ */
+GHOSTTY_API GhosttyResult ghostty_clipboard_read_defer(
+    const GhosttyClipboardRead* read,
+    GhosttyClipboardReadDeferred* out_deferred);
+
+/**
+ * Answer a deferred clipboard read and free it.
+ *
+ * The reply is written to the program through the write_pty callback, as
+ * a reply given during the callback would be. A successful reply that
+ * sets `remember` records a session grant when the request allowed it
+ * (GhosttyClipboardRead::can_remember).
+ *
+ * Call this as you call ghostty_terminal_vt_write(): on the terminal the
+ * request came from, which must still exist, and from the thread that
+ * owns it or under the lock that guards it.
+ *
+ * @param terminal The terminal the request came from
+ * @param deferred The deferred read. Freed on success; left untouched,
+ *                 still owned by you, on failure.
+ * @param reply The reply, borrowed only for the duration of this call
+ * @return GHOSTTY_SUCCESS on success, GHOSTTY_INVALID_VALUE if an argument
+ *         is NULL, the reply's size is too small, or deferred came from a
+ *         different terminal, or GHOSTTY_OUT_OF_MEMORY if the reply could
+ *         not be converted
+ *
+ * @ingroup effects
+ */
+GHOSTTY_API GhosttyResult ghostty_terminal_clipboard_read_reply(
+    GhosttyTerminal terminal,
+    GhosttyClipboardReadDeferred deferred,
+    const GhosttyClipboardReadReply* reply);
+
+/**
+ * Free a deferred clipboard read without answering it.
+ *
+ * The program is waiting for an answer, so prefer answering with a
+ * failure such as GHOSTTY_CLIPBOARD_READ_RESULT_DENIED unless the answer
+ * is no longer wanted. Safe to call after the terminal is freed.
+ *
+ * @param deferred The deferred read (NULL is ignored)
+ *
+ * @ingroup effects
+ */
+GHOSTTY_API void ghostty_clipboard_read_deferred_free(
+    GhosttyClipboardReadDeferred deferred);
+
+/**
+ * Take the answer to a clipboard write out of the clipboard_write callback.
+ *
+ * Call this during the callback, with the request it was given. Nothing is
+ * sent for the request when the callback returns. Answer it later with
+ * ghostty_terminal_clipboard_write_reply(), or drop it with
+ * ghostty_clipboard_write_deferred_free().
+ *
+ * Only a Kitty clipboard protocol (OSC 5522) write has a reply to send.
+ * A write on a protocol without an acknowledgement (OSC 52) can still be
+ * deferred, and answering it sends nothing, so every write can be handled
+ * alike.
+ *
+ * The request's contents are still only valid until the callback returns,
+ * so copy what you keep. Deferring counts as the one answer the request
+ * allows: `write->reply` is ignored afterwards.
+ *
+ * @param write The request passed to the clipboard_write callback
+ * @param[out] out_deferred On success, receives the deferred write. Set to
+ *             NULL on failure.
+ * @return GHOSTTY_SUCCESS on success, GHOSTTY_INVALID_VALUE if write or
+ *         out_deferred is NULL, GHOSTTY_NO_VALUE if the write was already
+ *         answered or deferred, or GHOSTTY_OUT_OF_MEMORY if allocation
+ *         fails, in which case the request can still be answered with
+ *         `write->reply`.
+ *
+ * @ingroup effects
+ */
+GHOSTTY_API GhosttyResult ghostty_clipboard_write_defer(
+    const GhosttyClipboardWrite* write,
+    GhosttyClipboardWriteDeferred* out_deferred);
+
+/**
+ * Answer a deferred clipboard write and free it.
+ *
+ * For an OSC 5522 write the commit status is written to the program
+ * through the write_pty callback, and a successful reply that sets
+ * `remember` records a session grant when the request allowed it
+ * (GhosttyClipboardWrite::can_remember). For other writes nothing is sent.
+ *
+ * Call this as you call ghostty_terminal_vt_write(): on the terminal the
+ * request came from, which must still exist, and from the thread that
+ * owns it or under the lock that guards it.
+ *
+ * @param terminal The terminal the request came from
+ * @param deferred The deferred write. Freed on success; left untouched,
+ *                 still owned by you, on failure.
+ * @param reply The reply, borrowed only for the duration of this call
+ * @return GHOSTTY_SUCCESS on success, or GHOSTTY_INVALID_VALUE if an
+ *         argument is NULL, the reply's size is too small, or deferred
+ *         came from a different terminal
+ *
+ * @ingroup effects
+ */
+GHOSTTY_API GhosttyResult ghostty_terminal_clipboard_write_reply(
+    GhosttyTerminal terminal,
+    GhosttyClipboardWriteDeferred deferred,
+    const GhosttyClipboardWriteReply* reply);
+
+/**
+ * Free a deferred clipboard write without answering it.
+ *
+ * An OSC 5522 program is waiting for the commit status, so prefer
+ * answering with a failure such as GHOSTTY_CLIPBOARD_WRITE_RESULT_DENIED
+ * unless the answer is no longer wanted. Safe to call after the terminal
+ * is freed.
+ *
+ * @param deferred The deferred write (NULL is ignored)
+ *
+ * @ingroup effects
+ */
+GHOSTTY_API void ghostty_clipboard_write_deferred_free(
+    GhosttyClipboardWriteDeferred deferred);
 
 /** @} */
 
