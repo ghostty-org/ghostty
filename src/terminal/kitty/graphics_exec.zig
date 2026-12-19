@@ -179,7 +179,7 @@ fn query(
     // changing image storage.
     // https://sw.kovidgoyal.net/kitty/graphics-protocol/#querying-support-and-available-transmission-mediums
     const storage = &terminal.screens.active.kitty_images;
-    var loading = LoadingImage.init(io, alloc, cmd, storage.image_limits) catch |err| {
+    var loading = LoadingImage.init(io, alloc, cmd, storage.image_limits, storage.total_limit) catch |err| {
         encodeError(&result, err);
         return result;
     };
@@ -534,6 +534,7 @@ fn transmitAnimationFrame(
         alloc,
         cmd,
         storage.image_limits,
+        storage.total_limit,
     ) catch |err| {
         encodeError(&result, err);
         return result;
@@ -548,11 +549,6 @@ fn transmitAnimationFrame(
     // frame parameters above are saved with it; continuation chunks
     // contribute only payload bytes.
     if (t.more_chunks) {
-        if (loading.data.items.len > storage.total_limit) {
-            loading.deinit(alloc);
-            encodeError(&result, error.OutOfMemory);
-            return result;
-        }
         const loading_ptr = alloc.create(LoadingImage) catch |err| {
             loading.deinit(alloc);
             encodeError(&result, err);
@@ -1070,10 +1066,7 @@ fn abandonLoad(
 }
 
 /// Abandon the load in progress if adding `data` would take it past the
-/// storage limit. The limit is otherwise only checked when the image is
-/// complete, so a chunked transmission that never sends its final chunk
-/// could hold up to max_size bytes regardless of the limit. The first
-/// chunk is checked where the load starts.
+/// storage limit. LoadingImage.init checks the first chunk.
 fn checkLoadLimit(
     io: std.Io,
     alloc: Allocator,
@@ -1156,7 +1149,7 @@ fn loadAndAddImage(
             deleteReplacedImage(io, alloc, terminal, t.image_id);
         };
 
-        break :loading try .init(io, alloc, cmd, storage.image_limits);
+        break :loading try .init(io, alloc, cmd, storage.image_limits, storage.total_limit);
     };
 
     // We only want to deinit on error. If we're chunking, then we don't
@@ -1183,8 +1176,6 @@ fn loadAndAddImage(
     // If this is chunked, this is the beginning of a new chunked transmission.
     // (We checked for an in-progress chunk above.)
     if (t.more_chunks) {
-        if (loading.data.items.len > storage.total_limit) return error.OutOfMemory;
-
         // We allocate the pointer on the heap because its rare and we
         // don't want to always pay the memory cost to keep it around.
         const loading_ptr = try alloc.create(LoadingImage);
@@ -1787,6 +1778,50 @@ test "kittygfx replacing chunked load past the storage limit is abandoned" {
     }
     try testing.expect(storage.loading == null);
     try testing.expect(storage.imageById(1) == null);
+}
+
+test "kittygfx storage limit raised during a chunked load" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    const first = try command.Parser.parseString(alloc, "a=t,f=24,s=1,v=2,i=1,m=1;AAAA");
+    defer first.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 3);
+    try testing.expect(execute(io, alloc, &t, &first) == null);
+
+    const last = try command.Parser.parseString(alloc, "m=0;AAAA");
+    defer last.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 6);
+    try testing.expect(execute(io, alloc, &t, &last).?.ok());
+}
+
+test "kittygfx storage limit applies to encoded data on transmit and query" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    // One RGB pixel takes more space compressed than decoded.
+    for ([_][]const u8{
+        "a=t,f=24,s=1,v=1,i=1,o=z;eJxjZ2cHAAAtABY=",
+        "a=q,f=24,s=1,v=1,i=1,o=z;eJxjZ2cHAAAtABY=",
+    }) |input| {
+        const cmd = try command.Parser.parseString(alloc, input);
+        defer cmd.deinit(alloc);
+
+        t.setKittyGraphicsSizeLimit(alloc, cmd.data.len - 1);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+
+        t.setKittyGraphicsSizeLimit(alloc, cmd.data.len);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
 }
 
 test "kittygfx non-direct transmission abandons chunked image load" {

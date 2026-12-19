@@ -56,6 +56,9 @@ pub const LoadingImage = struct {
     /// temporary directory transmission is disabled).
     temporary_directory: ?[]const u8,
 
+    /// A copy of `ImageStorage.total_limit`, kept current by `setLimit`.
+    storage_limit: usize,
+
     pub const FrameContext = struct {
         /// The frame parameters from the initial a=f command. Chunked
         /// continuations only contribute payload bytes; all parameters
@@ -113,6 +116,7 @@ pub const LoadingImage = struct {
         alloc: Allocator,
         cmd: *const command.Command,
         limits: Limits,
+        storage_limit: usize,
     ) !LoadingImage {
         // Build our initial image from the properties sent via the control.
         // These can be overwritten by the data loading process. For example,
@@ -144,10 +148,12 @@ pub const LoadingImage = struct {
                 .enabled => |d| d.directory,
                 .disabled => null,
             },
+            .storage_limit = storage_limit,
         };
 
         // Special case for the direct medium, we just add the chunk directly.
         if (t.medium == .direct) {
+            if (cmd.data.len > storage_limit) return error.OutOfMemory;
             try result.addData(alloc, cmd.data);
             return result;
         }
@@ -291,27 +297,12 @@ pub const LoadingImage = struct {
         t: command.Transmission,
         stat_size: usize,
     ) error{
+        OutOfMemory,
         InvalidData,
+        DimensionsRequired,
         DimensionsTooLarge,
     }!SharedMemoryRange {
-        const expected_size: ?usize = switch (self.image.format) {
-            // PNG dimensions come from the decoded data.
-            .png => null,
-
-            // Validate before multiplying because protocol dimensions are
-            // u32 values and may otherwise overflow in safe builds.
-            .gray, .gray_alpha, .rgb, .rgba => size: {
-                if (self.image.width > max_dimension or
-                    self.image.height > max_dimension)
-                {
-                    return error.DimensionsTooLarge;
-                }
-
-                const bpp: usize = command.Transmission.formatBpp(self.image.format);
-                break :size @as(usize, self.image.width) *
-                    @as(usize, self.image.height) * bpp;
-            },
-        };
+        const expected_size: ?usize = if (self.image.format == .png) null else try self.expectedLen();
 
         // Get our start offset and validate its within the range of
         // the statted data.
@@ -330,6 +321,7 @@ pub const LoadingImage = struct {
         if (data_size > max_size or data_size > available) {
             return error.InvalidData;
         }
+        if (data_size > self.storage_limit) return error.OutOfMemory;
 
         // data_size <= available guarantees this addition cannot overflow.
         return .{ .start = start, .end = start + data_size };
@@ -452,6 +444,7 @@ pub const LoadingImage = struct {
             const size = std.math.cast(usize, t.size) orelse
                 return error.InvalidData;
             if (size > max_size) return error.InvalidData;
+            if (size > self.storage_limit) return error.OutOfMemory;
 
             // Read exact size
             const data = reader.readAlloc(alloc, size) catch |err| {
@@ -463,10 +456,15 @@ pub const LoadingImage = struct {
             };
             managed = .fromOwnedSlice(data);
         } else {
-            reader.appendRemaining(alloc, &managed, .limited(max_size)) catch {
-                log.warn("failed to read image file: {?}", .{buf_reader.err});
-                return error.InvalidData;
+            const limit = @min(max_size, self.storage_limit);
+            const data = reader.allocRemaining(alloc, .limited(limit)) catch |err| switch (err) {
+                error.OutOfMemory, error.StreamTooLong => return error.OutOfMemory,
+                error.ReadFailed => {
+                    log.warn("failed to read image file: {?}", .{buf_reader.err});
+                    return error.InvalidData;
+                },
             };
+            managed = .fromOwnedSlice(data);
         }
 
         // Set our data
@@ -569,13 +567,9 @@ pub const LoadingImage = struct {
         // Decode the png if we have to
         if (img.format == .png) try self.decodePng(alloc);
 
-        // Validate our dimensions.
-        if (img.width == 0 or img.height == 0) return error.DimensionsRequired;
-        if (img.width > max_dimension or img.height > max_dimension) return error.DimensionsTooLarge;
-
         // Data length must be what we expect.
         const bpp = command.Transmission.formatBpp(img.format);
-        const expected_len = img.width * img.height * bpp;
+        const expected_len = try self.expectedLen();
         const actual_len = self.data.items.len;
         if (self.frame != null) {
             // Kitty allows animation frames to exceed their expected length
@@ -603,6 +597,17 @@ pub const LoadingImage = struct {
         errdefer result.deinit(alloc);
         self.image = .{};
         return result;
+    }
+
+    fn expectedLen(self: *const LoadingImage) !usize {
+        const img = &self.image;
+        if (img.width == 0 or img.height == 0) return error.DimensionsRequired;
+        if (img.width > max_dimension or img.height > max_dimension) return error.DimensionsTooLarge;
+
+        const bpp = command.Transmission.formatBpp(img.format);
+        const len = @as(usize, img.width) * img.height * bpp;
+        if (len > self.storage_limit) return error.OutOfMemory;
+        return len;
     }
 
     /// Debug function to write the data to a file. This is useful for
@@ -639,32 +644,15 @@ pub const LoadingImage = struct {
     }
 
     fn decompressZlib(self: *LoadingImage, alloc: Allocator) !void {
-        // Provide a bounded size hint based on image metadata for the initial allocation
-        const size_hint: ?usize = hint: {
-            if (self.image.format == .png or
-                self.image.width == 0 or self.image.height == 0 or
-                self.image.width > max_dimension or self.image.height > max_dimension)
-                break :hint null;
-            const pixels = std.math.mul(
-                usize,
-                self.image.width,
-                self.image.height,
-            ) catch break :hint null;
-            const bytes = std.math.mul(
-                usize,
-                pixels,
-                command.Transmission.formatBpp(self.image.format),
-            ) catch break :hint null;
-            break :hint if (bytes <= max_size) bytes else null;
-        };
+        const size_hint: ?usize = if (self.image.format == .png) null else try self.expectedLen();
         const decompressed = wuffs.zlib.decode(
             alloc,
             self.data.items,
-            max_size,
+            @min(max_size, self.storage_limit),
             size_hint,
         ) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.WuffsError, error.Overflow => return error.DecompressionFailed,
+            error.OutOfMemory, error.Overflow => return error.OutOfMemory,
+            error.WuffsError => return error.DecompressionFailed,
         };
 
         self.data.deinit(alloc);
@@ -680,6 +668,11 @@ pub const LoadingImage = struct {
 
         const decode_png_fn = sys.decode_png orelse
             return error.UnsupportedFormat;
+
+        // The allocator below can't enforce the storage limit because the
+        // decoder's working memory may be larger than the decoded image.
+        const decoded_len = pngDecodedLen(self.data.items) orelse return error.InvalidData;
+        if (decoded_len > self.storage_limit) return error.OutOfMemory;
 
         var limited: LimitedAllocator = .init(alloc, max_size);
         const decode_alloc = limited.allocator();
@@ -710,6 +703,18 @@ pub const LoadingImage = struct {
         self.image.width = result.width;
         self.image.height = result.height;
         self.image.format = .rgba;
+    }
+
+    /// The length in bytes of a PNG once decoded to RGBA, or null if the data
+    /// doesn't start with a PNG header.
+    ///
+    /// https://www.w3.org/TR/png-3/#11IHDR
+    fn pngDecodedLen(data: []const u8) ?u64 {
+        if (data.len < 24) return null;
+        if (!std.mem.startsWith(u8, data, "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")) return null;
+        const width: u64 = std.mem.readInt(u32, data[16..20], .big);
+        const height: u64 = std.mem.readInt(u32, data[20..24], .big);
+        return width * height *| 4;
     }
 };
 
@@ -990,6 +995,8 @@ test "shared memory names" {
     try testing.expect(!validSharedMemoryName("/12345678", 8));
 }
 
+const unlimited = std.math.maxInt(usize);
+
 test "image load rejects shared memory names containing NUL" {
     if (comptime builtin.target.abi.isAndroid() or
         builtin.target.os.tag == .windows or
@@ -1019,7 +1026,7 @@ test "image load rejects shared memory names containing NUL" {
             .file = false,
             .temporary_file = .disabled,
             .shared_memory = true,
-        }),
+        }, unlimited),
     );
 }
 
@@ -1096,7 +1103,7 @@ test "image load accepts shared memory names without a leading slash" {
         .file = false,
         .temporary_file = .disabled,
         .shared_memory = true,
-    });
+    }, unlimited);
     defer loading.deinit(alloc);
     try testing.expectEqualSlices(u8, data, loading.data.items);
 
@@ -1122,6 +1129,7 @@ test "shared memory range with offset and size" {
         },
         .quiet = .no,
         .temporary_directory = null,
+        .storage_limit = 3,
     };
 
     const explicit = try loading.sharedMemoryRange(.{
@@ -1136,6 +1144,7 @@ test "shared memory range with offset and size" {
     }, 5);
     try testing.expectEqual(@as(usize, 2), implicit.start);
     try testing.expectEqual(@as(usize, 5), implicit.end);
+    try testing.expectError(error.OutOfMemory, loading.sharedMemoryRange(.{ .size = 4 }, 5));
 }
 
 test "shared memory range rejects out of bounds offset" {
@@ -1147,6 +1156,7 @@ test "shared memory range rejects out of bounds offset" {
         },
         .quiet = .no,
         .temporary_directory = null,
+        .storage_limit = unlimited,
     };
 
     try std.testing.expectError(
@@ -1164,6 +1174,7 @@ test "shared memory range validates dimensions before multiplication" {
         },
         .quiet = .no,
         .temporary_directory = null,
+        .storage_limit = unlimited,
     };
 
     try std.testing.expectError(
@@ -1190,7 +1201,7 @@ test "image load with invalid RGB data" {
         .data = try alloc.dupe(u8, "AAAA"),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 }
 
@@ -1209,7 +1220,7 @@ test "image load with image too wide" {
         .data = try alloc.dupe(u8, "AAAA"),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
     try testing.expectError(error.DimensionsTooLarge, loading.complete(alloc));
 }
@@ -1229,7 +1240,7 @@ test "image load with image too tall" {
         .data = try alloc.dupe(u8, "AAAA"),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
     try testing.expectError(error.DimensionsTooLarge, loading.complete(alloc));
 }
@@ -1254,8 +1265,15 @@ test "image load: rgb, zlib compressed, direct" {
         ),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    const decoded_len = 128 * 96 * 3;
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, decoded_len - 1);
     defer loading.deinit(alloc);
+
+    var failing: testing.FailingAllocator = .init(alloc, .{ .fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, loading.complete(failing.allocator()));
+    try testing.expect(!failing.has_induced_failure);
+
+    loading.storage_limit = decoded_len;
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
 
@@ -1287,7 +1305,7 @@ test "image load: rgba, zlib compressed, inflates past the deflate window" {
         ),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
@@ -1319,7 +1337,7 @@ test "image load: rgb, not compressed, direct" {
         ),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
@@ -1349,7 +1367,7 @@ test "image load: rgb, zlib compressed, direct, chunked" {
         .data = try alloc.dupe(u8, data[0..1024]),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 
     // Read our remaining chunks
@@ -1386,7 +1404,7 @@ test "image load: rgb, zlib compressed, direct, chunked with zero initial chunk"
         } },
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 
     // Read our remaining chunks
@@ -1437,6 +1455,7 @@ test "image load: temporary file without correct path" {
         alloc,
         &cmd,
         .allWithTempDir(dir_path_buf[0..try tmp_dir.dir.realPath(testing.io, &dir_path_buf)]),
+        unlimited,
     ));
 
     // Temporary file should still be there
@@ -1492,7 +1511,7 @@ test "image load: temporary file outside directory prefix is rejected" {
     defer cmd.deinit(alloc);
     try testing.expectError(
         error.TemporaryFileNotInTempDir,
-        LoadingImage.init(io, alloc, &cmd, .allWithTempDir(trusted_path)),
+        LoadingImage.init(io, alloc, &cmd, .allWithTempDir(trusted_path), unlimited),
     );
 
     // Rejection must happen before temporary-file cleanup is armed.
@@ -1537,7 +1556,7 @@ test "image load: temporary file in /tmp on macOS" {
         .data = try alloc.dupe(u8, path),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path));
+    var loading = try LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path), unlimited);
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
@@ -1584,6 +1603,7 @@ test "image load: rgb, not compressed, temporary file" {
         alloc,
         &cmd,
         .allWithTempDir(dir_path_buf[0..try tmp_dir.dir.realPath(testing.io, &dir_path_buf)]),
+        unlimited,
     );
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
@@ -1628,6 +1648,7 @@ test "image load: rgb, not compressed, regular file" {
         alloc,
         &cmd,
         .allWithTempDir(dir_path_buf[0..try tmp_dir.dir.realPath(testing.io, &dir_path_buf)]),
+        unlimited,
     );
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
@@ -1656,11 +1677,13 @@ test "image load: regular file size reads exactly requested bytes" {
     )];
 
     const cases = [_]struct {
+        size: u32,
         offset: u32,
         expected: [3]u8,
     }{
-        .{ .offset = 0, .expected = .{ 1, 2, 3 } },
-        .{ .offset = 3, .expected = .{ 4, 5, 6 } },
+        .{ .size = 3, .offset = 0, .expected = .{ 1, 2, 3 } },
+        .{ .size = 3, .offset = 3, .expected = .{ 4, 5, 6 } },
+        .{ .size = 0, .offset = 3, .expected = .{ 4, 5, 6 } },
     };
     for (cases) |case| {
         var cmd: command.Command = .{
@@ -1669,7 +1692,7 @@ test "image load: regular file size reads exactly requested bytes" {
                 .medium = .file,
                 .width = 1,
                 .height = 1,
-                .size = 3,
+                .size = case.size,
                 .offset = case.offset,
                 .image_id = 31,
             } },
@@ -1677,11 +1700,10 @@ test "image load: regular file size reads exactly requested bytes" {
         };
         defer cmd.deinit(alloc);
 
-        var loading = try LoadingImage.init(io, alloc, &cmd, .{
-            .file = true,
-            .temporary_file = .disabled,
-            .shared_memory = false,
-        });
+        var limits: LoadingImage.Limits = .direct;
+        limits.file = true;
+        try testing.expectError(error.OutOfMemory, LoadingImage.init(io, alloc, &cmd, limits, 2));
+        var loading = try LoadingImage.init(io, alloc, &cmd, limits, 3);
         defer loading.deinit(alloc);
         var img = try loading.complete(alloc);
         defer img.deinit(alloc);
@@ -1727,7 +1749,7 @@ test "image load: regular file size rejects short data" {
             .file = true,
             .temporary_file = .disabled,
             .shared_memory = false,
-        }),
+        }, unlimited),
     );
 }
 
@@ -1763,7 +1785,7 @@ test "image load: rgb, not compressed, relative regular file" {
         .file = true,
         .temporary_file = .disabled,
         .shared_memory = false,
-    });
+    }, unlimited);
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
@@ -1837,7 +1859,7 @@ test "image load: windows UNC path is rejected before open" {
                 .file = true,
                 .temporary_file = .disabled,
                 .shared_memory = false,
-            }),
+            }, unlimited),
         );
     }
 }
@@ -1884,7 +1906,7 @@ test "image load: windows device namespace paths are rejected before open" {
             defer cmd.deinit(alloc);
             try testing.expectError(
                 error.InvalidData,
-                LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path)),
+                LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path), unlimited),
             );
         }
     }
@@ -1905,7 +1927,7 @@ test "image load: windows device namespace paths are rejected before open" {
         defer cmd.deinit(alloc);
         try testing.expectError(
             error.InvalidData,
-            LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path)),
+            LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path), unlimited),
         );
     }
 
@@ -1948,7 +1970,7 @@ test "image load: windows reserved device names are rejected before open" {
                 .file = true,
                 .temporary_file = .disabled,
                 .shared_memory = false,
-            }),
+            }, unlimited),
         );
     }
 }
@@ -1996,7 +2018,7 @@ test "image load: windows local file accepted in forward slash and upper case sp
             .file = true,
             .temporary_file = .disabled,
             .shared_memory = false,
-        });
+        }, unlimited);
         defer loading.deinit(alloc);
         var img = try loading.complete(alloc);
         defer img.deinit(alloc);
@@ -2048,7 +2070,7 @@ test "image load: windows temporary file with differently spelled directory" {
         .data = try alloc.dupe(u8, path_upper),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_upper));
+    var loading = try LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_upper), unlimited);
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
@@ -2160,6 +2182,7 @@ test "image load: png, not compressed, regular file" {
         alloc,
         &cmd,
         .allWithTempDir(dir_path_buf[0..try tmp_dir.dir.realPath(testing.io, &dir_path_buf)]),
+        50 * 76 * 4,
     );
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
@@ -2187,7 +2210,7 @@ test "image load: png, zlib compressed, direct" {
         .data = try alloc.dupe(u8, data),
     };
     defer cmd.deinit(alloc);
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
     var img = try loading.complete(alloc);
     defer img.deinit(alloc);
@@ -2196,6 +2219,50 @@ test "image load: png, zlib compressed, direct" {
     try testing.expectEqual(command.Transmission.Format.rgba, img.format);
     try testing.expectEqual(@as(u32, 50), img.width);
     try testing.expectEqual(@as(u32, 76), img.height);
+}
+
+test "image load: compressed png may not inflate past the storage limit" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const cmd: command.Command = .{
+        .control = .{ .transmit = .{ .format = .png, .compression = .zlib_deflate } },
+        .data = @embedFile("testdata/image-rgba-zlib_deflate-256x65-2147483647-raw.data"),
+    };
+    var loading = try LoadingImage.init(testing.io, alloc, &cmd, .direct, 1024);
+    defer loading.deinit(alloc);
+    try testing.expectError(error.OutOfMemory, loading.complete(alloc));
+}
+
+test "image load: png decoder is not called for invalid or too large images" {
+    const testing = std.testing;
+
+    const original_decode_png = sys.decode_png;
+    defer sys.decode_png = original_decode_png;
+    sys.decode_png = &struct {
+        fn decode(_: Allocator, _: []const u8) sys.DecodeError!sys.Image {
+            unreachable;
+        }
+    }.decode;
+
+    const header = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR";
+    for ([_]struct { []const u8, anyerror }{
+        .{ header, error.InvalidData },
+        .{ &@as([24]u8, @splat(0)), error.InvalidData },
+        // A 4x4 image, which is 64 bytes decoded.
+        .{ header ++ "\x00\x00\x00\x04\x00\x00\x00\x04", error.OutOfMemory },
+        // The decoded size, 2^64 bytes, doesn't fit in a u64.
+        .{ header ++ "\x80\x00\x00\x00\x80\x00\x00\x00", error.OutOfMemory },
+    }) |case| {
+        const data, const expected_err = case;
+        const cmd: command.Command = .{
+            .control = .{ .transmit = .{ .format = .png } },
+            .data = data,
+        };
+        var loading = try LoadingImage.init(testing.io, testing.allocator, &cmd, .direct, 63);
+        defer loading.deinit(testing.allocator);
+        try testing.expectError(expected_err, loading.complete(testing.allocator));
+    }
 }
 
 test "image load: png rejects oversized decoder allocation" {
@@ -2230,8 +2297,13 @@ test "image load: png rejects oversized decoder allocation" {
         .image = .{ .format = .png },
         .quiet = .no,
         .temporary_directory = null,
+        .storage_limit = unlimited,
     };
     defer loading.deinit(alloc);
+    try loading.data.appendSlice(
+        testing.allocator,
+        @embedFile("testdata/image-png-none-50x76-2147483647-raw.data"),
+    );
 
     try testing.expectError(error.InvalidData, loading.complete(alloc));
     try testing.expect(!failing.has_induced_failure);
@@ -2258,7 +2330,7 @@ test "image load: png rejects oversized Wuffs image before allocation" {
         } },
         .data = &data,
     };
-    var loading = try LoadingImage.init(testing.io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(testing.io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 
     try testing.expectError(error.InvalidData, loading.complete(alloc));
@@ -2282,7 +2354,7 @@ test "limits: direct medium always allowed" {
     defer cmd.deinit(alloc);
 
     // Direct medium should work even with the most restrictive limits
-    var loading = try LoadingImage.init(io, alloc, &cmd, .direct);
+    var loading = try LoadingImage.init(io, alloc, &cmd, .direct, unlimited);
     defer loading.deinit(alloc);
 }
 
@@ -2314,7 +2386,7 @@ test "limits: file medium blocked by limits" {
         .data = try alloc.dupe(u8, path),
     };
     defer cmd.deinit(alloc);
-    try testing.expectError(error.UnsupportedMedium, LoadingImage.init(io, alloc, &cmd, .direct));
+    try testing.expectError(error.UnsupportedMedium, LoadingImage.init(io, alloc, &cmd, .direct, unlimited));
 }
 
 test "limits: file medium allowed by limits" {
@@ -2349,7 +2421,7 @@ test "limits: file medium allowed by limits" {
         .file = true,
         .temporary_file = .disabled,
         .shared_memory = false,
-    });
+    }, unlimited);
     defer loading.deinit(alloc);
 }
 
@@ -2385,7 +2457,7 @@ test "limits: temporary file medium blocked by limits" {
         .file = true,
         .temporary_file = .disabled,
         .shared_memory = true,
-    }));
+    }, unlimited));
 
     // File should still exist since we blocked before reading
     try tmp_dir.dir.access(testing.io, "tty-graphics-protocol-image.data", .{});
@@ -2432,6 +2504,7 @@ test "limits: temporary file medium allowed by limits" {
             },
             .shared_memory = false,
         },
+        unlimited,
     );
     defer loading.deinit(alloc);
 }
