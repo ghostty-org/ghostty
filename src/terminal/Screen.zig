@@ -12290,10 +12290,16 @@ test "Screen clonePartialRowGrowCapacity into a page with a full style set" {
         try s.setAttribute(.bold);
 
         // Grow the style set as far as it goes, then use up every id.
-        while (s.cursor.page_pin.node.page().capacity.styles <
-            std.math.maxInt(size.StyleCountInt))
-        {
-            _ = try s.increaseCapacity(s.cursor.page_pin.node, .styles);
+        // The capacity field can stop short of its largest value when
+        // that value would round to the same set.
+        while (true) {
+            _ = s.increaseCapacity(
+                s.cursor.page_pin.node,
+                .styles,
+            ) catch |err| switch (err) {
+                error.OutOfSpace => break,
+                else => return err,
+            };
         }
         const node = s.cursor.page_pin.node;
         {
