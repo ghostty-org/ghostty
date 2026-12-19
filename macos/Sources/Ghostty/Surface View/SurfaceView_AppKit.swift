@@ -192,6 +192,7 @@ extension Ghostty {
         var notificationIdentifiers: Set<String> = []
 
         private var markedText: NSMutableAttributedString
+        private var markedTextRange: NSRange = NSRange(location: 0, length: 0)
         private(set) var focused: Bool = true
         private var prevPressureStage: Int = 0
         private var appearanceObserver: NSKeyValueObservation?
@@ -1975,9 +1976,11 @@ extension Ghostty.SurfaceView: NSTextInputClient {
         switch string {
         case let v as NSAttributedString:
             self.markedText = NSMutableAttributedString(attributedString: v)
+            self.markedTextRange = selectedRange
 
         case let v as String:
             self.markedText = NSMutableAttributedString(string: v)
+            self.markedTextRange = selectedRange
 
         default:
             print("unknown marked text: \(string)")
@@ -2166,15 +2169,22 @@ extension Ghostty.SurfaceView: NSTextInputClient {
             let str = markedText.string
             let len = str.utf8CString.count
             if len > 0 {
-                markedText.string.withCString { ptr in
+                let utf8Index = Range(markedTextRange, in: str)?.lowerBound.samePosition(in: str)
+                let cursorPos = utf8Index != nil ? str.distance(from: str.startIndex, to: utf8Index!) : 0
+                str.withCString { ptr in
                     // Subtract 1 for the null terminator
-                    ghostty_surface_preedit(surface, ptr, UInt(len - 1))
+                    ghostty_surface_preedit(
+                        surface,
+                        ptr,
+                        UInt(len - 1),
+                        Int32(cursorPos)
+                    )
                 }
             }
         } else if clearIfNeeded {
             // If we had marked text before but don't now, we're no longer
             // in a preedit state so we can clear it.
-            ghostty_surface_preedit(surface, nil, 0)
+            ghostty_surface_preedit(surface, nil, 0, 0)
         }
     }
 
