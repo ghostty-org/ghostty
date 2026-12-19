@@ -1323,6 +1323,11 @@ extension Ghostty {
                     // we should make this more accurate later.
                     guard (surfaceView.window?.tabGroup?.windows.count ?? 0) > 1 else { return false }
 
+                    if tab == GHOSTTY_GOTO_TAB_LAST_ACTIVE {
+                        guard let controller = surfaceView.window?.windowController as? TerminalController else { return false }
+                        return controller.gotoLastActiveTab()
+                    }
+
                     NotificationCenter.default.post(
                         name: Notification.ghosttyGotoTab,
                         object: surfaceView,

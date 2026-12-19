@@ -568,6 +568,11 @@ pub const Action = union(enum) {
     /// Go to the last tab.
     last_tab,
 
+    /// Switch to the previously active tab in this window. Repeating the
+    /// action toggles between the two tabs. Does nothing if the previous
+    /// tab was closed or moved to another window.
+    last_active_tab,
+
     /// Go to the tab with the specific index, starting from 1.
     ///
     /// If the tab number is higher than the number of tabs,
@@ -1470,6 +1475,7 @@ pub const Action = union(enum) {
             .previous_tab,
             .next_tab,
             .last_tab,
+            .last_active_tab,
             .goto_tab,
             .move_tab,
             .move_tab_to_new_window,
@@ -3385,6 +3391,13 @@ test "parse: action no parameters" {
         try parseSingle("a=ignore"),
     );
     try testing.expectError(Error.InvalidFormat, parseSingle("a=ignore:A"));
+}
+
+test "parse: last_active_tab" {
+    const binding = try parseSingle("performable:ctrl+a=last_active_tab");
+    try std.testing.expect(binding.action == .last_active_tab);
+    try std.testing.expect(binding.flags.performable);
+    try std.testing.expectEqual(Action.Scope.surface, binding.action.scope());
 }
 
 test "parse: action with string" {
