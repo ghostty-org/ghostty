@@ -280,6 +280,22 @@ pub const Cursor = struct {
     /// Configured blink restored by DECSCUSR default, RIS and DECSTR.
     /// Null selects the terminal emulator default, which is blinking.
     default_blink: ?bool = false,
+
+    /// Ignore programs setting or resetting DEC mode 12 (cursor
+    /// blinking), so that only DECSCUSR (`CSI Ps SP q`) changes it.
+    ///
+    /// Mode 12 is the older of the two ways to control blinking, and
+    /// unlike DECSCUSR it has no way to go back to the default. Programs
+    /// reset it without meaning to: the terminfo `cnorm` capability of
+    /// both xterm and Ghostty is `CSI ? 12 l CSI ? 25 h`, so anything that
+    /// restores a "normal" cursor turns blinking off, and it never comes
+    /// back. A terminal whose user asked for a blinking cursor can turn
+    /// this on to keep it. Programs that use DECSCUSR can still change
+    /// the blink, and usually select the default again when they exit.
+    ///
+    /// This only filters escape sequences. Setting the mode directly
+    /// still works.
+    ignore_blink_mode: bool = false,
 };
 
 pub const Options = struct {
@@ -306,6 +322,9 @@ pub const Options = struct {
     /// Cursor state restored by DECSCUSR default, RIS and DECSTR.
     default_cursor_style: Screen.CursorStyle = .block,
     default_cursor_blink: ?bool = false,
+
+    /// See `Cursor.ignore_blink_mode`.
+    ignore_cursor_blink_mode: bool = false,
 
     /// The checksum variant DECRQCRA computes after RIS or DECSTR.
     default_xt_checksum: xt_checksum.Flags = .{},
@@ -388,6 +407,7 @@ pub fn init(
         .cursor = .{
             .default_style = opts.default_cursor_style,
             .default_blink = opts.default_cursor_blink,
+            .ignore_blink_mode = opts.ignore_cursor_blink_mode,
         },
         .default_xt_checksum = opts.default_xt_checksum,
     };
@@ -510,6 +530,18 @@ pub fn setDefaultCursorBlink(self: *Terminal, blink: ?bool) void {
 
     // Do not overwrite blink behavior explicitly selected by the program.
     if (self.cursor.is_default) self.setCursorStyle(.default);
+}
+
+/// Whether a program's request to set or reset `mode` (SM, RM, or a
+/// restore of a saved mode) should be ignored. Setting the mode directly
+/// isn't affected. A mode that can be ignored gets its own case here.
+pub fn ignoresModeChange(self: *const Terminal, mode: modespkg.Mode) bool {
+    return switch (mode) {
+        // See `Cursor.ignore_blink_mode`.
+        .cursor_blinking => self.cursor.ignore_blink_mode,
+
+        else => false,
+    };
 }
 
 /// The I/O implementation we should use for this terminal.

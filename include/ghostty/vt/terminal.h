@@ -2651,6 +2651,28 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Input type: GhosttyTerminalResizeWindowFn
    */
   GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW = 48,
+
+  /**
+   * Ignore programs setting or resetting DEC mode 12 (cursor blinking,
+   * `CSI ? 12 h` and `CSI ? 12 l`), so that only DECSCUSR (`CSI Ps SP q`)
+   * changes whether the cursor blinks.
+   *
+   * Programs often reset mode 12 without meaning to: the terminfo `cnorm`
+   * capability of xterm and Ghostty is `CSI ? 12 l CSI ? 25 h`, so anything
+   * that restores a "normal" cursor turns blinking off. Mode 12 has no way
+   * back to the default, so blinking stays off. Turn this on when the user
+   * has asked for a blinking (or steady) cursor, usually together with
+   * GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK.
+   *
+   * This filters only escape sequences. GHOSTTY_TERMINAL_OPT_MODE still
+   * sets mode 12. It is not stored in a terminal snapshot, so set it again
+   * after restoring one.
+   *
+   * A NULL value pointer resets to the default, false.
+   *
+   * Input type: bool*
+   */
+  GHOSTTY_TERMINAL_OPT_IGNORE_CURSOR_BLINK_MODE = 49,
   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalOption;
 
