@@ -70,6 +70,59 @@ struct KeyEventSynthesizeTests {
         #expect(event.consumedMods == .shift)
     }
 
+    // Option must not change the shifted codepoint. Converting to a C event
+    // and back must preserve both the shifted codepoint and generated text.
+    @Test func shiftedCodepointIgnoresOptionAndSurvivesCConversion() throws {
+        let expected = try #require(KeyboardLayout.character(for: keyCodeA, modifiers: .shift))
+        for action in [Ghostty.Input.Action.press, .repeat, .release] {
+            let event = Ghostty.Input.KeyEvent(
+                synthesizing: .a,
+                action: action,
+                mods: [.alt, .shift],
+                translationMods: [.alt, .shift])
+            #expect(event.shiftedCodepoint == expected.unicodeScalars.first?.value)
+            #expect(event.shiftedCodepoint != nil)
+            let roundTrip = try #require(event.withCValue { Ghostty.Input.KeyEvent(cValue: $0) })
+            #expect(roundTrip.shiftedCodepoint == event.shiftedCodepoint)
+            #expect(roundTrip.shiftedCodepoint != nil)
+            #expect(roundTrip.text == event.text)
+        }
+    }
+
+    @Test func unavailableShiftedCodepointSurvivesCConversion() throws {
+        let event = Ghostty.Input.KeyEvent(
+            key: .a,
+            mods: .shift,
+            shiftedCodepoint: 0)
+        #expect(event.shiftedCodepoint == .some(0))
+        let roundTrip = try #require(event.withCValue { Ghostty.Input.KeyEvent(cValue: $0) })
+        #expect(roundTrip.shiftedCodepoint == .some(0))
+    }
+
+    // Adding Option, Control, Command, and Caps Lock to Shift+8 must not
+    // change its shifted codepoint ('(' on Finnish), even if the event's
+    // text is "{". Check both key-down and key-up.
+    @Test func nativeShiftedCodepointIgnoresOtherModifiers() throws {
+        let keyCode8: UInt16 = 0x1C
+        let expected = try #require(KeyboardLayout.character(for: keyCode8, modifiers: .shift))
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let native = try #require(NSEvent.keyEvent(
+                with: type,
+                location: .zero,
+                modifierFlags: [.shift, .option, .control, .command, .capsLock],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "{",
+                charactersIgnoringModifiers: String(expected),
+                isARepeat: false,
+                keyCode: keyCode8))
+            let event = native.ghosttyKeyEvent(type == .keyUp ? GHOSTTY_ACTION_RELEASE : GHOSTTY_ACTION_PRESS)
+            #expect(event.shifted_codepoint == expected.unicodeScalars.first?.value)
+            #expect(event.shifted_codepoint_set)
+        }
+    }
+
     /// Every functional key with a Mac keycode. Their layout translations are
     /// control characters (or nothing), which must never be attached as text
     /// or reported as an unshifted codepoint; core encodes them from the key
