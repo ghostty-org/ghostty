@@ -1963,9 +1963,9 @@ pub const PageTarget = struct {
 /// returns `error.UnexpectedKittyKey`.
 ///
 /// With a `target`, the placements are restored onto that page. Pass null
-/// when the page itself was dropped, for example because the terminal was
-/// resized since READY. The record is then read and checked, and its
-/// placements are dropped along with their page.
+/// when the page was dropped, or when it was reflowed to another width
+/// than it was saved at, which moves the rows the placements are pinned to.
+/// The record is then read and checked, and its placements are dropped.
 ///
 /// ```zig
 /// // Right after restoring a history page onto the top of `screen`:
@@ -2777,7 +2777,7 @@ test "a payload for an image replaced after READY is dropped" {
     try testing.expectEqual(4, storage.total_bytes);
 }
 
-test "a dropped history page drops its placements" {
+test "a reflowed history page drops its placements" {
     if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
     var t = try testHistoryPlacedTerminal();
     defer t.deinit(testing.allocator);
@@ -2808,8 +2808,9 @@ test "a dropped history page drops its placements" {
         try expectStorageEqual(&t, restored, .primary);
     }
 
-    // After a resize, history pages and their placement records are read
-    // but dropped, and FINISH still validates.
+    // After a resize, history pages are reflowed to the new width, which
+    // moves the rows their placements are pinned to. The placement records
+    // are read but dropped, and FINISH still validates.
     {
         var source: std.Io.Reader = .fixed(encoded);
         var decoder: snapshot.Decoder = .init(&source);
@@ -2825,7 +2826,7 @@ test "a dropped history page drops its placements" {
                 .page => |page| page,
                 .image => continue,
             };
-            try testing.expectEqual(0, page.rows);
+            try testing.expectEqual(2, page.rows);
             pages += 1;
         }
         try testing.expectEqual(2, pages);

@@ -225,7 +225,9 @@ pub const DecodePageError = Allocator.Error ||
 
 /// Restore the next history PAGE record and prepend it to the native Screen.
 ///
-/// Returns the number of rows added above the screen's existing content.
+/// Returns the number of rows added above the screen's existing content,
+/// which differs from the page's own row count when it was reflowed, and
+/// whether it was.
 /// The page is decoded directly into a detached PageList-pooled allocation
 /// and prepended only after its record validates, so a failure leaves the
 /// screen unchanged. A limit failure from `finalize` occurs after the record
@@ -243,23 +245,35 @@ pub fn decodePage(
     alloc: Allocator,
     terminal_screen: *TerminalScreen,
     options: DecodeOptions,
-) DecodePageError!usize {
+) DecodePageError!Restored {
     // PAGE exposes its exact capacity before decoding the payload, allowing
     // the destination PageList to allocate the final backing memory once.
     var decoder: page.Decoder = undefined;
     try decoder.init(source, record_header);
-    var allocation = try terminal_screen.pages.allocatePage(
-        decoder.capacity(),
-    );
+    const capacity = decoder.capacity();
+    var allocation = try terminal_screen.pages.allocatePage(capacity);
     defer allocation.deinit();
     try decoder.decode(allocation.page(), alloc);
 
-    const rows = allocation.page().size.rows;
     const contains_prompt = hasSemanticPrompt(allocation.page());
+    const before = terminal_screen.pages.total_rows;
+    const reflowed = allocation.page().size.cols != terminal_screen.pages.cols;
     try allocation.finalize(.prepend, .{ .compress = options.compress });
     if (contains_prompt) terminal_screen.semantic_prompt.seen = true;
-    return rows;
+    return .{
+        .rows = terminal_screen.pages.total_rows - before,
+        .reflowed = reflowed,
+    };
 }
+
+/// What `decodePage` did.
+pub const Restored = struct {
+    /// Rows added above the existing content.
+    rows: usize,
+
+    /// Whether the page was reflowed to the screen's width.
+    reflowed: bool,
+};
 
 /// A decoded HISTORY manifest ready to restore its following PAGE records.
 ///
