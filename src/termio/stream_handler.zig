@@ -384,9 +384,10 @@ pub const StreamHandler = struct {
             .apc_put_slice => self.apc.feedSlice(self.alloc, value.bytes),
             .kitty_clipboard => try self.kittyClipboard(value),
 
+            .title_push => self.terminal.pushTitle(value),
+            .title_pop => try self.titlePop(value),
+
             // Unimplemented
-            .title_push,
-            .title_pop,
             .kitty_dnd,
             .osc_unknown,
             .program_status,
@@ -1040,11 +1041,39 @@ pub const StreamHandler = struct {
     //-------------------------------------------------------------------------
     // OSC
 
+    fn titlePop(self: *StreamHandler, slot: u16) !void {
+        const msg = try self.titlePopMessage(slot) orelse return;
+        self.surfaceMessageWriter(msg);
+    }
+
+    /// Restore a title from the title stack and return the message that
+    /// shows it on the surface, or null if there was nothing to restore.
+    fn titlePopMessage(
+        self: *StreamHandler,
+        slot: u16,
+    ) !?apprt.surface.Message {
+        if (!try self.terminal.popTitle(slot)) return null;
+
+        // Show the restored title the same way as a newly set one. No
+        // title restores as the empty title, which falls back to the pwd.
+        return self.windowTitleMessage(self.terminal.getTitle() orelse "");
+    }
+
     fn windowTitle(self: *StreamHandler, title: []const u8) !void {
+        const msg = self.windowTitleMessage(title) orelse return;
+        self.surfaceMessageWriter(msg);
+    }
+
+    /// Set the title on the terminal state and return the message that
+    /// shows it on the surface, or null if the title is ignored.
+    fn windowTitleMessage(
+        self: *StreamHandler,
+        title: []const u8,
+    ) ?apprt.surface.Message {
         var buf: [256]u8 = undefined;
         if (title.len >= buf.len) {
             log.warn("change title requested larger than our buffer size, ignoring", .{});
-            return;
+            return null;
         }
 
         // Set the title on the terminal state. We ignore any errors since
@@ -1068,13 +1097,12 @@ pub const StreamHandler = struct {
                 buf[pwd.len] = 0;
             }
 
-            self.surfaceMessageWriter(.{ .set_title = buf });
             self.seen_title = false;
-            return;
+            return .{ .set_title = buf };
         }
 
         self.seen_title = true;
-        self.surfaceMessageWriter(.{ .set_title = buf });
+        return .{ .set_title = buf };
     }
 
     inline fn setMouseShape(
@@ -2054,6 +2082,63 @@ test "osc7Host requires a host" {
     const uri = try internal_os.uri.parse("file:///tmp", .{});
     var buf: [std.Io.net.HostName.max_len]u8 = undefined;
     try testing.expectError(error.UriMissingHost, osc7Host(uri, &buf));
+}
+
+test "title pop shows the restored title" {
+    const testing = std.testing;
+
+    var t: terminal.Terminal = try .init(testing.io, testing.allocator, .{
+        .cols = 80,
+        .rows = 24,
+    });
+    defer t.deinit(testing.allocator);
+
+    var handler: StreamHandler = undefined;
+    handler.terminal = &t;
+    handler.seen_title = false;
+
+    // Nothing to restore.
+    try testing.expect(try handler.titlePopMessage(0) == null);
+
+    _ = handler.windowTitleMessage("saved");
+    t.pushTitle(0);
+    _ = handler.windowTitleMessage("changed");
+
+    const msg = (try handler.titlePopMessage(0)).?;
+    try testing.expectEqualStrings(
+        "saved",
+        std.mem.sliceTo(&msg.set_title, 0),
+    );
+    try testing.expect(handler.seen_title);
+}
+
+test "title pop of no title falls back to the pwd" {
+    // A program pushes the title while none is set, sets its own, and
+    // pops when it exits. The surface goes back to showing the pwd.
+    const testing = std.testing;
+
+    var t: terminal.Terminal = try .init(testing.io, testing.allocator, .{
+        .cols = 80,
+        .rows = 24,
+    });
+    defer t.deinit(testing.allocator);
+    try t.setPwd("/home/user");
+
+    var handler: StreamHandler = undefined;
+    handler.terminal = &t;
+    handler.seen_title = false;
+
+    t.pushTitle(0);
+    _ = handler.windowTitleMessage("program");
+    try testing.expect(handler.seen_title);
+
+    const msg = (try handler.titlePopMessage(0)).?;
+    try testing.expectEqualStrings(
+        "/home/user",
+        std.mem.sliceTo(&msg.set_title, 0),
+    );
+    try testing.expectEqual(@as(?[:0]const u8, null), t.getTitle());
+    try testing.expect(!handler.seen_title);
 }
 
 test "kitty clipboard read: targets-only never consumes a one-time grant" {
