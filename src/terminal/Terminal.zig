@@ -20031,6 +20031,25 @@ test "Terminal: eraseDisplay complete ignores stale prompt on recycled row" {
     try testing.expectEqual(t.screens.active.pages.rows, t.screens.active.pages.total_rows);
 }
 
+test "Terminal: semantic prompt seen survives erase and full reset" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 5 });
+    defer t.deinit(alloc);
+
+    try testing.expect(!t.screens.active.semantic_prompt.seen);
+
+    try t.semanticPrompt(.init(.prompt_start));
+    try t.printString("$ ");
+    try testing.expect(t.screens.active.semantic_prompt.seen);
+
+    t.eraseDisplay(.scrollback, false);
+    t.eraseDisplay(.complete, false);
+    try testing.expect(t.screens.active.semantic_prompt.seen);
+
+    t.fullReset();
+    try testing.expect(t.screens.active.semantic_prompt.seen);
+}
+
 test "Terminal: eraseDisplay complete at prompt not on last row scrolls" {
     const alloc = testing.allocator;
     const io_impl = testing.io;
