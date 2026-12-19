@@ -231,13 +231,37 @@ pub const RunIterator = struct {
             } = font_info: {
                 // If we find a font that supports this entire grapheme
                 // then we use that.
-                if (try self.indexForCell(
+                const grapheme_idx = try self.indexForCell(
                     alloc,
                     cell,
                     graphemes[j],
                     font_style,
                     presentation,
-                )) |idx| break :font_info .{ .idx = idx };
+                );
+
+                // A decomposed Hangul syllable that only a fallback font
+                // supports is drawn as its precomposed syllable instead, if
+                // a configured font has that. Many Korean fonts have every
+                // syllable but not the conjoining jamo, and the same
+                // syllable should not change font with how it was encoded.
+                if (cell.hasGrapheme() and
+                    (grapheme_idx == null or self.opts.grid.isFallback(grapheme_idx.?)))
+                syllable: {
+                    const syllable = hangulSyllable(
+                        cell.codepoint(),
+                        graphemes[j],
+                    ) orelse break :syllable;
+                    const idx = try self.opts.grid.getIndex(
+                        alloc,
+                        syllable,
+                        font_style,
+                        presentation,
+                    ) orelse break :syllable;
+                    if (self.opts.grid.isFallback(idx)) break :syllable;
+                    break :font_info .{ .idx = idx, .fallback = syllable };
+                }
+
+                if (grapheme_idx) |idx| break :font_info .{ .idx = idx };
 
                 // Otherwise we need a fallback character. Prefer the
                 // official replacement character.
@@ -412,6 +436,75 @@ pub const RunIterator = struct {
         }
     }
 };
+
+/// The precomposed Hangul syllable for a grapheme of conjoining jamo, using
+/// the composition in section 3.12 of the Unicode Standard: a leading
+/// consonant and a vowel, or a syllable without a final consonant, followed
+/// by an optional final consonant. Returns null unless the whole grapheme
+/// composes to a single syllable.
+fn hangulSyllable(cp: u21, rest: []const u21) ?u21 {
+    const s_base = 0xAC00;
+    const l_base = 0x1100;
+    const v_base = 0x1161;
+    const t_base = 0x11A7;
+    const l_count = 19;
+    const v_count = 21;
+    const t_count = 28;
+    const s_count = l_count * v_count * t_count;
+
+    const lv: u21, const tail: []const u21 = if (cp >= l_base and cp < l_base + l_count) lv: {
+        if (rest.len == 0) return null;
+        const v = rest[0];
+        if (v < v_base or v >= v_base + v_count) return null;
+        break :lv .{
+            s_base + ((cp - l_base) * v_count + (v - v_base)) * t_count,
+            rest[1..],
+        };
+    } else if (cp >= s_base and cp < s_base + s_count and (cp - s_base) % t_count == 0) lv: {
+        // A syllable on its own is already precomposed.
+        if (rest.len == 0) return null;
+        break :lv .{ cp, rest };
+    } else return null;
+
+    return switch (tail.len) {
+        0 => lv,
+        1 => if (tail[0] > t_base and tail[0] < t_base + t_count)
+            lv + (tail[0] - t_base)
+        else
+            null,
+        else => null,
+    };
+}
+
+test hangulSyllable {
+    const testing = std.testing;
+
+    // 한: leading, vowel and final consonant
+    try testing.expectEqual(0xD55C, hangulSyllable(0x1112, &.{ 0x1161, 0x11AB }));
+    // 하: leading and vowel
+    try testing.expectEqual(0xD558, hangulSyllable(0x1112, &.{0x1161}));
+    // 하 followed by a final consonant
+    try testing.expectEqual(0xD55C, hangulSyllable(0xD558, &.{0x11AB}));
+    // The first and last syllables
+    try testing.expectEqual(0xAC00, hangulSyllable(0x1100, &.{0x1161}));
+    try testing.expectEqual(0xD7A3, hangulSyllable(0x1112, &.{ 0x1175, 0x11C2 }));
+
+    // A syllable on its own is not decomposed
+    try testing.expectEqual(null, hangulSyllable(0xD558, &.{}));
+    // A leading consonant on its own
+    try testing.expectEqual(null, hangulSyllable(0x1112, &.{}));
+    // A syllable that already has a final consonant
+    try testing.expectEqual(null, hangulSyllable(0xD55C, &.{0x11AB}));
+    // Old Hangul jamo have no precomposed syllable
+    try testing.expectEqual(null, hangulSyllable(0x1113, &.{0x1161}));
+    try testing.expectEqual(null, hangulSyllable(0x1112, &.{0x1176}));
+    try testing.expectEqual(null, hangulSyllable(0x1112, &.{ 0x1161, 0x11C3 }));
+    // U+11A7 is not a final consonant
+    try testing.expectEqual(null, hangulSyllable(0x1112, &.{ 0x1161, 0x11A7 }));
+    // Anything more than one syllable
+    try testing.expectEqual(null, hangulSyllable(0x1112, &.{ 0x1161, 0x11AB, 0x11AB }));
+    try testing.expectEqual(null, hangulSyllable(0x1112, &.{ 0x1161, 0x0301 }));
+}
 
 /// Returns a style that when compared must be identical for a run to
 /// continue.
