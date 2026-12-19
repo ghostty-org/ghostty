@@ -9176,6 +9176,28 @@ pub const RepeatableCommand = struct {
         try testing.expectEqual(inputpkg.command.defaults.len, list.value.items.len);
     }
 
+    test "RepeatableCommand parseCLI colorize_tab" {
+        const testing = std.testing;
+        var arena = ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const alloc = arena.allocator();
+
+        var list: RepeatableCommand = .{};
+        try list.parseCLI(alloc, "title:Blue Tab,action:colorize_tab:blue");
+        try list.parseCLI(alloc, "title:Custom Tab,action:colorize_tab:#3b82f6");
+
+        try testing.expectEqual(
+            inputpkg.Binding.Action{ .colorize_tab = .blue },
+            list.value.items[0].action,
+        );
+        const rgb = list.value.items[1].action.colorize_tab.custom;
+        try testing.expect(rgb.eql(.{ .r = 0x3b, .g = 0x82, .b = 0xf6 }));
+        try testing.expectError(
+            error.InvalidValue,
+            list.parseCLI(alloc, "title:Bad,action:colorize_tab:notacolor"),
+        );
+    }
+
     test "RepeatableCommand clone rebuilds the C mirror" {
         const testing = std.testing;
         var arena = ArenaAllocator.init(testing.allocator);
