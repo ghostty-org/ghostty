@@ -191,10 +191,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// Custom shader uniform values.
         custom_shader_uniforms: shadertoy.Uniforms,
 
-        /// Timestamp we rendered out first frame.
+        /// When we rendered our first frame, when the cursor last changed,
+        /// and when the surface last gained focus. All three are set on the
+        /// first frame.
         ///
         /// This is used when updating custom shader uniforms.
-        first_frame_time: ?std.Io.Timestamp = null,
+        custom_shader_times: ?struct {
+            first_frame: std.Io.Timestamp,
+            cursor_change: std.Io.Timestamp,
+            focus: std.Io.Timestamp,
+        } = null,
 
         /// Timestamp when we rendered out more recent frame.
         ///
@@ -805,6 +811,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .cursor_change_time = 0,
                     .time_focus = 0,
                     .focus = 1, // assume focused initially
+                    .time_since_cursor_change = 0,
+                    .time_since_focus = 0,
                     .palette = @splat(@splat(0)),
                     .background_color = @splat(0),
                     .foreground_color = @splat(0),
@@ -2440,14 +2448,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
             const now: std.Io.Timestamp = .now(global.io(), .awake);
             defer self.last_frame_time = now;
-            const first_frame_time = self.first_frame_time orelse t: {
-                self.first_frame_time = now;
-                break :t now;
+            const times = if (self.custom_shader_times) |*t| t else t: {
+                self.custom_shader_times = .{
+                    .first_frame = now,
+                    .cursor_change = now,
+                    .focus = now,
+                };
+                break :t &self.custom_shader_times.?;
             };
             const last_frame_time = self.last_frame_time orelse now;
 
-            const since_ns: f32 = @floatFromInt(first_frame_time.durationTo(now).nanoseconds);
-            uniforms.time = since_ns / std.time.ns_per_s;
+            uniforms.time = shadertoy.seconds(times.first_frame, now);
 
             const delta_ns: f32 = @floatFromInt(last_frame_time.durationTo(now).nanoseconds);
             uniforms.time_delta = delta_ns / std.time.ns_per_s;
@@ -2536,9 +2547,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     uniforms.previous_cursor_color = uniforms.current_cursor_color;
                     uniforms.current_cursor = new_cursor;
                     uniforms.current_cursor_color = cursor_color;
-                    uniforms.cursor_change_time = uniforms.time;
+                    times.cursor_change = now;
                 }
             }
+            uniforms.cursor_change_time = shadertoy.seconds(times.first_frame, times.cursor_change);
+            uniforms.time_since_cursor_change = shadertoy.seconds(times.cursor_change, now);
 
             // Update focus uniforms
             uniforms.focus = @intFromBool(self.focused);
@@ -2549,9 +2562,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // time, but focus time on its own isn't exactly correct anyways
             // since it comes async from a message.
             if (self.custom_shader_focused_changed and self.focused) {
-                uniforms.time_focus = uniforms.time;
+                times.focus = now;
                 self.custom_shader_focused_changed = false;
             }
+            uniforms.time_focus = shadertoy.seconds(times.first_frame, times.focus);
+            uniforms.time_since_focus = shadertoy.seconds(times.focus, now);
         }
 
         /// Build the overlay as configured. Returns null if there is no
