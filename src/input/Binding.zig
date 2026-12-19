@@ -588,6 +588,10 @@ pub const Action = union(enum) {
     move_tab: isize,
 
     /// Move a tab to a new window.
+    ///
+    /// On macOS, using this in the quick terminal moves everything in it,
+    /// including splits, to a new window and opens a fresh terminal in the
+    /// quick terminal.
     move_tab_to_new_window,
 
     /// Toggle the tab overview.
