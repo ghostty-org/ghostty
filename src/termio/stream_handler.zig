@@ -22,7 +22,6 @@ const log = std.log.scoped(.io_handler);
 /// unless all of the member fields are copied.
 pub const StreamHandler = struct {
     alloc: Allocator,
-    size: *renderer.Size,
     terminal: *terminal.Terminal,
 
     /// Mailbox for data to the termio thread.
@@ -729,24 +728,9 @@ pub const StreamHandler = struct {
                 }
             },
 
-            // Force resize back to the window size
-            .enable_mode_3 => {
-                const grid_size = self.size.grid();
-                self.terminal.resize(
-                    self.alloc,
-                    .{
-                        .cols = grid_size.columns,
-                        .rows = grid_size.rows,
-                    },
-                ) catch |err| {
-                    log.err("error updating terminal size: {}", .{err});
-                };
-            },
-
-            .@"132_column" => try self.terminal.deccolm(
-                self.alloc,
+            .@"132_column" => if (self.terminal.deccolm(
                 if (enabled) .@"132_cols" else .@"80_cols",
-            ),
+            )) |req| self.surfaceMessageWriter(.{ .resize_window = req }),
 
             // We need to start a timer to prevent the emulator being hung
             // forever.
