@@ -131,9 +131,68 @@ struct ConfigTests {
         #expect(config.macosIcon == .official)
     }
 
-    @Test func macosIconFrameDefaultsToAluminum() throws {
-        let config = try TemporaryConfig("")
-        #expect(config.macosIconFrame == .aluminum)
+    @Test func macosIconBuiltIn() throws {
+        let config = try TemporaryConfig("macos-icon = retro")
+        #expect(config.macosIcon == .retro)
+    }
+
+    @Test func macosIconCustomWithPath() throws {
+        let config = try TemporaryConfig("macos-icon = custom=/tmp/ghostty-test/Icon.icns")
+        #expect(config.macosIcon == .custom(path: "/tmp/ghostty-test/Icon.icns"))
+    }
+
+    @Test func macosIconCustomExpandsTilde() throws {
+        let config = try TemporaryConfig("macos-icon = custom=~/Pictures/Icon.icns")
+        #expect(config.macosIcon == .custom(path: NSString("~/Pictures/Icon.icns").expandingTildeInPath))
+    }
+
+    @Test func macosIconCustomMigratesLegacyPath() throws {
+        let config = try TemporaryConfig("""
+        macos-icon = custom
+        macos-custom-icon = /tmp/ghostty-test/Legacy.icns
+        """)
+        #expect(config.macosIcon == .custom(path: "/tmp/ghostty-test/Legacy.icns"))
+    }
+
+    @Test func macosIconCustomMigratesLegacyPathInEitherOrder() throws {
+        let config = try TemporaryConfig("""
+        macos-custom-icon = /tmp/ghostty-test/Legacy.icns
+        macos-icon = custom
+        """)
+        #expect(config.macosIcon == .custom(path: "/tmp/ghostty-test/Legacy.icns"))
+    }
+
+    @Test func macosIconCustomWithoutPathUsesDefaultPath() throws {
+        let config = try TemporaryConfig("macos-icon = custom")
+        #expect(config.macosIcon == .custom(path: NSString("~/.config/ghostty/Ghostty.icns").expandingTildeInPath))
+    }
+
+    @Test func macosIconCustomStyleInline() throws {
+        let config = try TemporaryConfig("""
+        macos-icon = custom-style=frame:chrome,ghost-color:#ff0000,screen-color:"#00ff00,#0000ff"
+        """)
+        let style = try #require(config.macosIcon.customStyle)
+        #expect(style.frame == .chrome)
+        #expect(style.ghostColor?.hexString == "#FF0000")
+        #expect(style.screenColors?.compactMap(\.hexString) == ["#00FF00", "#0000FF"])
+    }
+
+    @Test func macosIconCustomStyleMigratesLegacyKeys() throws {
+        let config = try TemporaryConfig("""
+        macos-icon-frame = plastic
+        macos-icon-ghost-color = #ff0000
+        macos-icon = custom-style
+        macos-icon-screen-color = #00ff00,#0000ff,#ffffff
+        """)
+        let style = try #require(config.macosIcon.customStyle)
+        #expect(style.frame == .plastic)
+        #expect(style.ghostColor?.hexString == "#FF0000")
+        #expect(style.screenColors?.compactMap(\.hexString) == ["#00FF00", "#0000FF", "#FFFFFF"])
+    }
+
+    @Test func macosIconCustomStyleWithoutColors() throws {
+        let config = try TemporaryConfig("macos-icon = custom-style")
+        #expect(config.macosIcon == .customStyle(.init(frame: .aluminum)))
     }
 
     @Test func macosWindowButtonsDefaultsToVisible() throws {
@@ -245,5 +304,11 @@ struct ConfigTests {
         #expect(newWindow == .init("n", modifiers: [.command]))
         let gotoToNextSplit = try #require(config.keyboardShortcut(for: "goto_split:next"))
         #expect(gotoToNextSplit == .init("]", modifiers: [.command]))
+    }
+}
+
+private extension Ghostty.MacOSIcon {
+    var customStyle: Ghostty.MacOSIconStyle? {
+        if case let .customStyle(style) = self { style } else { nil }
     }
 }
