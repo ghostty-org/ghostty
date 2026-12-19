@@ -1475,8 +1475,7 @@ test "shape emoji modifier implies emoji presentation" {
             .monospace = false,
         });
         defer disco_it.deinit();
-        var face = (try disco_it.next()).?;
-        errdefer face.deinit();
+        const face = (try disco_it.next()).?;
         break :color try c.addDeferred(alloc, face, .{
             .style = .regular,
             .fallback = true,
@@ -2807,8 +2806,7 @@ fn testShaperWithFont(alloc: Allocator, font_req: TestFont) !TestShaper {
             .monospace = false,
         });
         defer disco_it.deinit();
-        var face = (try disco_it.next()).?;
-        errdefer face.deinit();
+        const face = (try disco_it.next()).?;
         _ = try c.addDeferred(alloc, face, .{
             .style = .regular,
             .fallback = false,

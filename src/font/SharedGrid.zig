@@ -666,20 +666,17 @@ test "getIndex: face that fails to load is treated as no font" {
         try testing.expect(pat.add(.charset, .{ .char_set = cs }, false));
     }
     try testing.expect(pat.add(.lang, .{ .string = "en" }, false));
-    var deferred: DeferredFace = .{ .fc = .{
+    const deferred: DeferredFace = .{ .fc = .{
         .pattern = pat,
         .charset = (try pat.get(.charset, 0)).char_set,
         .langset = try pat.get(.lang, 0),
         .variations = &.{},
     } };
-    _ = grid.resolver.collection.addDeferred(alloc, deferred, .{
+    _ = try grid.resolver.collection.addDeferred(alloc, deferred, .{
         .style = .regular,
         .fallback = true,
         .size_adjustment = .none,
-    }) catch |err| {
-        deferred.deinit();
-        return err;
-    };
+    });
 
     try testing.expectEqual(null, try grid.getIndex(alloc, cp, .regular, null));
 
