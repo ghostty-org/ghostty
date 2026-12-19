@@ -470,6 +470,8 @@ pub const State = struct {
                 .width = image.width,
                 .height = image.height,
                 .pixel_format = switch (image.format) {
+                    // The app has not opted into rendering indexed images.
+                    .indexed, .indexed_alpha => return error.ImageConversionError,
                     .gray => .gray,
                     .gray_alpha => .gray_alpha,
                     .rgb => .rgb,

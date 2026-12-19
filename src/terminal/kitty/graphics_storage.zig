@@ -1767,6 +1767,51 @@ pub const ImageStorage = struct {
         }
     }
 
+    /// Match the uppercase ID delete used when a live transfer is abandoned.
+    /// A snapshot or option change can affect an inactive screen.
+    pub fn abandonReplacement(
+        self: *ImageStorage,
+        screen: *terminal.Screen,
+        loading: *const LoadingImage,
+    ) void {
+        const id = loading.replacedImageId() orelse return;
+        if (!self.images.contains(id)) return;
+        self.deleteById(screen.alloc, screen, id, 0, true);
+        _ = self.removeOrphans(screen, screen.alloc);
+        self.markMutated(screen.io);
+    }
+
+    /// Disabling indexed formats also removes existing images and partial
+    /// transmissions, so the renderer cannot see unsupported pixels later.
+    pub fn setIndexed(self: *ImageStorage, screen: *terminal.Screen, enabled_: bool) void {
+        if (self.image_limits.indexed == enabled_) return;
+        self.image_limits.indexed = enabled_;
+        if (enabled_) return;
+        if (self.loading) |loading| {
+            if (loading.image.isIndexed()) {
+                self.abandonReplacement(screen, loading);
+                loading.destroy(screen.alloc);
+                self.loading = null;
+            }
+        }
+        const before = self.images.count();
+        // Drop the placements first in a single pass, including relative
+        // children of indexed parents. Keep any non-indexed image data.
+        var placements = self.placements.iterator();
+        while (placements.next()) |entry| {
+            const image = self.images.getPtr(entry.key_ptr.image_id) orelse continue;
+            if (image.isIndexed()) self.removePlacement(screen, entry);
+        }
+        var images = self.images.iterator();
+        while (images.next()) |entry| {
+            if (entry.value_ptr.isIndexed()) self.deleteIfUnused(screen.alloc, entry.key_ptr.*);
+        }
+        if (before != self.images.count()) {
+            _ = self.removeOrphans(screen, null);
+            self.markMutated(screen.io);
+        }
+    }
+
     /// Delete an image if it is unused.
     fn deleteIfUnused(self: *ImageStorage, alloc: Allocator, image_id: u32) void {
         const entry = self.images.getEntry(image_id) orelse return;

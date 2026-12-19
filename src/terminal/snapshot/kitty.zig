@@ -209,10 +209,10 @@
 //! end +------------------------------------+
 //! ```
 //!
-//! Formats are 0 rgb, 1 rgba, 2 png, 3 gray_alpha and 4 gray. Stored images
-//! are never png. Flag bit 0 is the transient usage hint, and bit 1 marks
-//! an automatically assigned ID. The other bits are zero. The decoded length
-//! is width * height * bytes per pixel.
+//! Formats are 0 rgb, 1 rgba, 2 png, 3 gray_alpha, 4 gray, 5 indexed and
+//! 6 indexed_alpha. Stored images are never png. Flag bit 0 is the transient
+//! usage hint, and bit 1 marks an automatically assigned ID. The other bits
+//! are zero. The decoded length is width * height * bytes per pixel.
 //!
 //! #### Animation
 //!
@@ -376,6 +376,7 @@ const io = @import("io.zig");
 const record = @import("record.zig");
 const terminal_kitty = @import("../kitty.zig");
 const graphics_command = @import("../kitty/graphics_command.zig");
+const max_dimension = @import("../kitty/graphics_image.zig").max_dimension;
 const TerminalPageList = @import("../PageList.zig");
 const TerminalScreen = @import("../Screen.zig");
 const TerminalScreenKey = @import("../ScreenSet.zig").Key;
@@ -432,6 +433,8 @@ fn encodeFormat(format: Format) u8 {
         .png => 2,
         .gray_alpha => 3,
         .gray => 4,
+        .indexed => 5,
+        .indexed_alpha => 6,
     };
 }
 
@@ -442,6 +445,8 @@ fn decodeFormat(raw: u8) ?Format {
         2 => .png,
         3 => .gray_alpha,
         4 => .gray,
+        5 => .indexed,
+        6 => .indexed_alpha,
         else => null,
     };
 }
@@ -464,9 +469,11 @@ fn imageFlags(img: *const Image) ImageFlags {
 /// format cannot describe stored pixels.
 fn imageLen(width: u32, height: u32, format: Format) ?usize {
     if (width == 0 or height == 0) return null;
+    if (width > max_dimension or height > max_dimension) return null;
     if (format == .png) return null;
     const bpp = graphics_command.Transmission.formatBpp(format);
-    return std.math.mul(usize, @as(usize, width) * height, bpp) catch null;
+    const pixels = std.math.mul(usize, width, height) catch return null;
+    return std.math.mul(usize, pixels, bpp) catch null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1330,7 +1337,7 @@ pub fn decodeStorage(
         reader,
         record_reader.header.payload_len,
         alloc,
-        storage,
+        screen,
     );
     try record_reader.finish();
 
@@ -1399,6 +1406,14 @@ const DecodedImage = struct {
         const root_gap_ms = try io.readInt(reader, u32);
         const frame_count = try io.readInt(reader, u32);
 
+        // Encoders must never emit animation metadata for indexed images.
+        // Recover the static image if a snapshot does contain it, consuming
+        // each frame's gap and length to keep the next record aligned.
+        if (result.image.isIndexed()) {
+            try reader.discardAll64(@as(u64, frame_count) * (@sizeOf(u32) + @sizeOf(u64)));
+            return result;
+        }
+
         const anim = try alloc.create(Animation);
         anim.* = .{
             .state = state,
@@ -1410,16 +1425,12 @@ const DecodedImage = struct {
 
         // Frames are always full-size RGBA. Every frame entry is read even
         // for an invalid image so the payload stays aligned.
-        const frame_len: ?usize = std.math.mul(
-            usize,
-            @as(usize, width) * height,
-            4,
-        ) catch null;
+        const frame_len = imageLen(width, height, .rgba);
         for (0..frame_count) |_| {
             const gap_ms = try io.readInt(reader, u32);
             const len = try io.readInt(reader, u64);
             if (!valid) continue;
-            if (frame_len == null or frame_len.? == 0 or len != frame_len.?) {
+            if (frame_len == null or len != frame_len.?) {
                 valid = false;
                 continue;
             }
@@ -1455,6 +1466,8 @@ const DecodedImage = struct {
     ) DecodeError!void {
         if (!self.valid) return;
         const storage = &screen.kitty_images;
+
+        if (!storage.image_limits.indexed and self.image.isIndexed()) return;
 
         // An image that cannot fit even in an empty storage is dropped
         // rather than evicting everything else for nothing.
@@ -1636,8 +1649,9 @@ fn decodeLoading(
     reader: *std.Io.Reader,
     payload_len: u32,
     alloc: Allocator,
-    storage: *ImageStorage,
+    screen: *TerminalScreen,
 ) DecodeError!void {
+    const storage = &screen.kitty_images;
     const id = try io.readInt(reader, u32);
     const number = try io.readInt(reader, u32);
     const width = try io.readInt(reader, u32);
@@ -1769,16 +1783,23 @@ fn decodeLoading(
     };
     errdefer loading.deinit(alloc);
 
-    // A frame load completes only against the image it started on, which
-    // is identified by its generation. Stamps are process-local, so use
-    // the restored image's fresh one.
-    if (frame) |f| loading.frame = .{
-        .cmd = f,
-        .image_generation = if (storage.imagePtrByIdOrNumber(id, number)) |img|
-            img.generation
-        else
-            0,
-    };
+    if (frame) |f| {
+        // Indexed images are static. Neither the frame nor its target
+        // can use an indexed format, even when the decoder opts in.
+        const target = storage.imagePtrByIdOrNumber(id, number);
+        if (loading.image.isIndexed() or
+            graphics_command.Transmission.isIndexed(f.transmission.format) or
+            (target != null and target.?.isIndexed())) return;
+
+        // Generations are process-local. Pin the frame to the restored image.
+        loading.frame = .{
+            .cmd = f,
+            .image_generation = if (target) |img| img.generation else 0,
+        };
+    } else if (loading.image.isIndexed() and !storage.image_limits.indexed) {
+        storage.abandonReplacement(screen, &loading);
+        return;
+    }
 
     // addData enforces the same size bound as live loading.
     loading.addData(alloc, data) catch |err| switch (err) {
@@ -2222,7 +2243,9 @@ fn testGolden(
         encoded,
     );
 
-    var restored = try testDecode(fixture, test_decode_options);
+    var options = test_decode_options;
+    options.kitty_image_indexed = t.screens.active.kitty_images.image_limits.indexed;
+    var restored = try testDecode(fixture, options);
     defer restored.deinit(testing.allocator);
     for (std.enums.values(TerminalScreenKey)) |key| {
         if (t.screens.get(key) == null) continue;
@@ -2253,6 +2276,137 @@ test "golden snapshot with one placed RGBA image" {
     var t = try testPlacedTerminal();
     defer t.deinit(testing.allocator);
     try testGolden(&t, "kitty-placed", &test_placed_fixture);
+}
+
+const test_indexed_fixture = test_fixture.parse(@embedFile("testdata/kitty-indexed-v1.hex"));
+
+test "golden snapshot with indexed and indexed alpha images" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try testTerminal(4, 2);
+    defer t.deinit(testing.allocator);
+    var disabled = try testDecode(&test_indexed_fixture, test_decode_options);
+    defer disabled.deinit(testing.allocator);
+    try testing.expectEqual(0, disabled.screens.active.kitty_images.images.count());
+    t.screens.active.kitty_images.image_limits.indexed = true;
+    try testCommand(&t, "a=t,f=8,s=2,v=1,i=1,q=2", &.{ 1, 248 });
+    try testCommand(&t, "a=t,f=16,s=2,v=1,i=2,q=2", &.{ 255, 0, 2, 127 });
+    try testing.expectEqual(2, t.screens.active.kitty_images.images.count());
+    try testGolden(&t, "kitty-indexed", &test_indexed_fixture);
+}
+
+test "indexed opt-out abandons an explicit replacement live and on restore" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try testTerminal(4, 2);
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+    try testCommand(&t, "a=T,f=24,i=1,p=1,s=1,v=1,q=2", &.{ 255, 0, 0 });
+    try testCommand(&t, "a=T,f=24,i=2,p=2,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 255, 0 });
+    try testCommand(&t, "a=t,f=16,i=1,s=2,v=1,m=1,q=2", &.{ 1, 255, 2 });
+    try testing.expectEqual(2, t.screens.active.kitty_images.placements.count());
+    try testing.expect(t.screens.active.kitty_images.loading != null);
+    const encoded = try testEncode(&t);
+    defer testing.allocator.free(encoded);
+
+    t.setKittyGraphicsIndexed(false);
+    var restored = try testDecode(encoded, test_decode_options);
+    defer restored.deinit(testing.allocator);
+    // Cancelling the replacement deletes the old image and the child
+    // whose only placement depended on it, as with a=d,d=I.
+    for ([_]*Terminal{ &t, &restored }) |target| {
+        const storage = &target.screens.active.kitty_images;
+        try testing.expect(storage.loading == null);
+        try testing.expectEqual(0, storage.placements.count());
+        try testing.expectEqual(0, storage.images.count());
+        try testing.expectEqual(0, storage.total_bytes);
+    }
+}
+
+test "indexed snapshot drops impossible partial animation frames" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try testTerminal(4, 2);
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+    try testCommand(&t, "a=t,f=24,i=1,s=1,v=1,q=2", &.{ 255, 0, 0 });
+    try testCommand(&t, "a=t,f=8,i=2,s=1,v=1,q=2", &.{1});
+    try testCommand(&t, "a=f,f=24,i=1,s=1,v=1,m=1,q=2", &.{255});
+    const loading = t.screens.active.kitty_images.loading.?;
+    var options = test_decode_options;
+    options.kitty_image_indexed = true;
+    // A corrupt snapshot can disagree about the pixels, command or target.
+    const Case = enum { valid, pixels, command, target };
+    for ([_]Case{ .valid, .pixels, .command, .target }) |case| {
+        loading.image.format = if (case == .pixels) .indexed else .rgb;
+        loading.frame.?.cmd.transmission.format = if (case == .command) .indexed_alpha else .rgb;
+        loading.image.id = if (case == .target) 2 else 1;
+        const encoded = try testEncode(&t);
+        defer testing.allocator.free(encoded);
+        var restored = try testDecode(encoded, options);
+        defer restored.deinit(testing.allocator);
+        const storage = &restored.screens.active.kitty_images;
+        try testing.expectEqual(case == .valid, storage.loading != null);
+        try testing.expectEqual(2, storage.images.count());
+    }
+}
+
+test "indexed opt-in controls history placements and relative children" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try testHistoryTerminal();
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+    try testCommand(&t, "a=t,f=8,i=1,s=1,v=1,q=2", &.{1});
+    try testPlace(&t, t.screens.active.pages.pages.first.?, 1, 1, 1, 1);
+    try testCommand(&t, "a=T,f=24,i=2,p=2,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 255, 0 });
+    const encoded = try testEncode(&t);
+    defer testing.allocator.free(encoded);
+    for ([_]bool{ false, true }) |enabled| {
+        var options = test_decode_options;
+        options.kitty_image_indexed = enabled;
+        var restored = try testDecode(encoded, options);
+        defer restored.deinit(testing.allocator);
+        const storage = &restored.screens.active.kitty_images;
+        try testing.expectEqual(@as(usize, if (enabled) 2 else 0), storage.placements.count());
+        try testing.expectEqual(enabled, storage.imageById(1) != null);
+        try testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, storage.imageById(2).?.data.bytes().?);
+    }
+}
+
+test "indexed snapshot dimensions match image loading limits" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    try testing.expectEqual(max_dimension * 2, imageLen(max_dimension, 1, .indexed_alpha).?);
+    try testing.expect(imageLen(1, max_dimension + 1, .indexed) == null);
+    try testing.expect(imageLen(65536, 65536, .indexed) == null);
+}
+
+test "indexed images skip animation metadata" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    const alloc = testing.allocator;
+    var anim: Animation = .{};
+    defer anim.deinit(alloc);
+    try anim.frames.append(alloc, .{ .data = &.{}, .gap_ms = 40, .pending_len = 4 });
+
+    var buf: [128]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    var img: Image = .{
+        .id = 1,
+        .width = 1,
+        .height = 1,
+        .format = .indexed,
+        .data = .{ .pending = 1 },
+        .animation = &anim,
+    };
+    try encodeImage(&writer, &img);
+    img.id = 2;
+    img.animation = null;
+    try encodeImage(&writer, &img);
+
+    var reader = std.Io.Reader.fixed(writer.buffered());
+    for (1..3) |id| {
+        var decoded = try DecodedImage.decode(&reader, alloc);
+        defer decoded.deinit(alloc);
+        try testing.expect(decoded.valid);
+        try testing.expectEqual(id, decoded.image.id);
+        try testing.expect(decoded.animation == null);
+    }
 }
 
 const test_source_rect_fixture = test_fixture.parse(@embedFile("testdata/kitty-source-rect-v1.hex"));
@@ -2565,6 +2719,7 @@ test "Kitty graphics records are skipped without Kitty graphics support" {
     // Every golden snapshot that carries images.
     const fixtures = [_][]const u8{
         &test_placed_fixture,
+        &test_indexed_fixture,
         &test_source_rect_fixture,
         &test_virtual_fixture,
         &test_relative_fixture,

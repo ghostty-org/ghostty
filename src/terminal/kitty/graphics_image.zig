@@ -17,7 +17,7 @@ const LimitedAllocator = @import("../../datastruct/main.zig").LimitedAllocator;
 const log = std.log.scoped(.kitty_gfx);
 
 /// Maximum width or height of an image. Taken directly from Kitty.
-const max_dimension = 10000;
+pub const max_dimension = 10000;
 
 /// Maximum size in bytes, taken from Kitty.
 const max_size = 400 * 1024 * 1024; // 400MB
@@ -77,6 +77,8 @@ pub const LoadingImage = struct {
     /// on how libghostty is compiled, some of these may be fully unsupported
     /// and ignored (e.g. "file" on wasm32-freestanding).
     pub const Limits = struct {
+        /// The renderer supports both indexed pixel formats.
+        indexed: bool = false,
         file: bool,
         temporary_file: union(enum) {
             enabled: struct {
@@ -121,7 +123,7 @@ pub const LoadingImage = struct {
 
         // Validated here rather than while parsing so the response can
         // carry the image id, matching Kitty's initialize_load_data.
-        if (t.format_unknown) return error.UnsupportedFormat;
+        if (t.format_unknown or (!limits.indexed and command.Transmission.isIndexed(t.format))) return error.UnsupportedFormat;
         var result: LoadingImage = .{
             .image = .{
                 .id = t.image_id,
@@ -300,7 +302,7 @@ pub const LoadingImage = struct {
 
             // Validate before multiplying because protocol dimensions are
             // u32 values and may otherwise overflow in safe builds.
-            .gray, .gray_alpha, .rgb, .rgba => size: {
+            .gray, .gray_alpha, .indexed, .indexed_alpha, .rgb, .rgba => size: {
                 if (self.image.width > max_dimension or
                     self.image.height > max_dimension)
                 {
@@ -526,6 +528,25 @@ pub const LoadingImage = struct {
         if (isPathInDir(real_dir, path)) return true;
 
         return false;
+    }
+
+    /// Returns the ID of the image that `loading` will replace, or null if
+    /// it doesn't replace one.
+    ///
+    /// Only an image transmitted with an explicit ID (i=) replaces an
+    /// image, and only if an image with that ID exists. This function
+    /// doesn't check that it exists, because deleting a missing image does
+    /// nothing. These loads never replace an image:
+    ///
+    ///   - A load with an image number (I=) or no ID at all. We assign it a
+    ///     fresh ID, which no other image uses.
+    ///   - An animation frame load (a=f). It adds a frame to its image
+    ///     rather than replacing it.
+    pub fn replacedImageId(loading: *const LoadingImage) ?u32 {
+        if (loading.frame != null) return null;
+        const img = &loading.image;
+        if (img.number > 0 or img.metadata.implicit_id) return null;
+        return if (img.id > 0) img.id else null;
     }
 
     pub fn deinit(self: *LoadingImage, alloc: Allocator) void {
@@ -847,6 +868,10 @@ pub const Image = struct {
         }
     }
 
+    pub fn isIndexed(self: *const Image) bool {
+        return command.Transmission.isIndexed(self.format);
+    }
+
     /// The pixel data that should be displayed for this image. For an
     /// animated image this is the current animation frame. Otherwise,
     /// and for the root frame, it is the image's own data.
@@ -1136,6 +1161,18 @@ test "shared memory range with offset and size" {
     }, 5);
     try testing.expectEqual(@as(usize, 2), implicit.start);
     try testing.expectEqual(@as(usize, 5), implicit.end);
+}
+
+test "indexed shared memory ranges use the pixel stride" {
+    var loading: LoadingImage = .{
+        .image = .{ .width = 3, .height = 2, .format = .indexed },
+        .quiet = .no,
+        .temporary_directory = null,
+    };
+    try std.testing.expectEqual(6, (try loading.sharedMemoryRange(.{}, 16)).end);
+    loading.image.format = .indexed_alpha;
+    try std.testing.expectEqual(12, (try loading.sharedMemoryRange(.{}, 16)).end);
+    try std.testing.expectError(error.InvalidData, loading.sharedMemoryRange(.{}, 11));
 }
 
 test "shared memory range rejects out of bounds offset" {

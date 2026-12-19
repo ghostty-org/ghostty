@@ -28,6 +28,15 @@ ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
                      &storage_limit);
 ```
 
+The terminal rejects indexed images by default. Enable
+#GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_INDEXED once your renderer handles both
+indexed formats described below. A successful query tells applications
+they can send these images. Indexed images are static. The terminal rejects
+frame uploads and composition and ignores playback commands for them.
+
+When restoring a snapshot, enable
+#GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_INDEXED before decoding.
+
 The terminal also needs a cell size. Image sizes depend on the size of a cell in
 pixels, which you set with ghostty_terminal_resize(). Without it there's nothing
 to draw and the image list is empty.
@@ -181,8 +190,19 @@ to it, for example right after the update while you hold your terminal lock.
 Each entry has an image ID. Look it up with ghostty_kitty_graphics_image(), then
 read the image's size, pixel format and pixels with
 ghostty_kitty_graphics_image_get(). The pixels are always decoded and
-uncompressed, so you can upload them as they are. This example reads a list and
-prints what it would draw, including the pixels:
+uncompressed. For indexed images, each pixel contains a palette index
+(#GHOSTTY_KITTY_IMAGE_FORMAT_INDEXED) or an index followed by a byte of
+alpha (#GHOSTTY_KITTY_IMAGE_FORMAT_INDEXED_ALPHA). Use
+#GHOSTTY_RENDER_STATE_DATA_COLOR_PALETTE for indices 0 through 247.
+
+For indices 248 and 249, use #GHOSTTY_RENDER_STATE_DATA_COLOR_BACKGROUND
+and #GHOSTTY_RENDER_STATE_DATA_COLOR_FOREGROUND. For 252, use
+#GHOSTTY_RENDER_STATE_DATA_COLOR_CURSOR if set. Your renderer supplies
+the selection, cursor text and link colors. See the
+[Kitty protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/#indexed-color-data)
+for the full mapping and the defaults for cell-relative colors.
+
+This example reads a list and prints what it would draw, including the pixels:
 
 @snippet c-vt-kitty-graphics/src/main.c kitty-graphics-draw
 
@@ -275,6 +295,12 @@ frames don't touch the terminal at all.
 Use the image generation as part of your texture cache key. Don't rely on the
 image's size or data length instead. A program can send new pixels with the same
 size under the same ID.
+
+For indexed images, a palette edit can change the colors on screen without
+changing any generation. If you expand the indices into RGBA textures,
+refresh those textures when the colors change, including any you kept
+for images that are offscreen. If you resolve indices in a shader, update
+the palette it uses.
 
 Here's a frame loop that reads the list only when it changed:
 

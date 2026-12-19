@@ -4782,7 +4782,17 @@ pub fn setKittyGraphicsSizeLimit(
     }
 }
 
-/// Set the allowed medium types for Kitty graphics image loading
+/// Set indexed image support on every initialized screen.
+pub fn setKittyGraphicsIndexed(self: *Terminal, enabled: bool) void {
+    if (comptime !build_options.kitty_graphics) return;
+    var it = self.screens.all.iterator();
+    while (it.next()) |entry| {
+        const screen = entry.value.*;
+        screen.kitty_images.setIndexed(screen, enabled);
+    }
+}
+
+/// Set the allowed formats and media for Kitty graphics image loading
 /// across all screens.
 pub fn setKittyGraphicsLoadingLimits(
     self: *Terminal,
@@ -4792,6 +4802,7 @@ pub fn setKittyGraphicsLoadingLimits(
     var it = self.screens.all.iterator();
     while (it.next()) |entry| {
         const screen: *Screen = entry.value.*;
+        screen.kitty_images.setIndexed(screen, limits.indexed);
         screen.kitty_images.image_limits = limits;
     }
 }

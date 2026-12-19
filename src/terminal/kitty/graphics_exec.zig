@@ -528,6 +528,10 @@ fn transmitAnimationFrame(
         return result;
     };
     result.id = img.id;
+    if (img.isIndexed() or command.Transmission.isIndexed(t.format)) {
+        encodeError(&result, error.UnsupportedFormat);
+        return result;
+    }
 
     var loading = LoadingImage.init(
         io,
@@ -596,6 +600,11 @@ fn completeAnimationFrame(
     };
     if (img.generation != loading.frame.?.image_generation) {
         result.message = "ENOENT: image not found";
+        return result;
+    }
+    // A partial frame load may also come from a restored snapshot.
+    if (img.isIndexed() or loading.image.isIndexed()) {
+        encodeError(&result, error.UnsupportedFormat);
         return result;
     }
     if (img.data.bytes() == null) {
@@ -804,6 +813,8 @@ fn controlAnimation(
         result.message = "ENOENT: image not found";
         return result;
     };
+    // Indexed images have no animation frames to play.
+    if (img.isIndexed()) return .{};
 
     const anim = ensureAnimation(alloc, img) catch |err| {
         encodeError(&result, err);
@@ -889,6 +900,10 @@ fn composeAnimation(
         return result;
     };
     result.id = img.id;
+    if (img.isIndexed()) {
+        encodeError(&result, error.UnsupportedFormat);
+        return result;
+    }
     if (img.data.bytes() == null) {
         result.message = "EINVAL: image data incomplete";
         return result;
@@ -1012,25 +1027,6 @@ fn delete(
     return .{};
 }
 
-/// Returns the ID of the image that `loading` will replace, or null if
-/// it doesn't replace one.
-///
-/// Only an image transmitted with an explicit ID (i=) replaces an
-/// image, and only if an image with that ID exists. This function
-/// doesn't check that it exists, because deleting a missing image does
-/// nothing. These loads never replace an image:
-///
-///   - A load with an image number (I=) or no ID at all. We assign it a
-///     fresh ID, which no other image uses.
-///   - An animation frame load (a=f). It adds a frame to its image
-///     rather than replacing it.
-fn replacedImageId(loading: *const LoadingImage) ?u32 {
-    if (loading.frame != null) return null;
-    const img = &loading.image;
-    if (img.number > 0 or img.metadata.implicit_id) return null;
-    return if (img.id > 0) img.id else null;
-}
-
 /// Delete the image with `image_id` and all of its placements, because
 /// a transmission that reused its ID has ended.
 ///
@@ -1063,7 +1059,7 @@ fn abandonLoad(
 ) void {
     const storage = &terminal.screens.active.kitty_images;
     const loading = storage.loading orelse return;
-    const replaced = replacedImageId(loading);
+    const replaced = loading.replacedImageId();
     loading.destroy(alloc);
     storage.loading = null;
     if (replaced) |id| deleteReplacedImage(io, alloc, terminal, id);
@@ -1128,7 +1124,7 @@ fn loadAndAddImage(
         // If this chunk is rejected, the image being replaced is deleted.
         // The load itself stays in progress, so a later chunk can still
         // complete it.
-        errdefer if (replacedImageId(loading)) |id| {
+        errdefer if (loading.replacedImageId()) |id| {
             deleteReplacedImage(io, alloc, terminal, id);
         };
 
@@ -1177,7 +1173,7 @@ fn loadAndAddImage(
     // From here on, a failure deletes the image being replaced. This
     // must come after the ID assignment above, so that a load with an
     // assigned ID is never treated as a replacement.
-    const replaced = replacedImageId(&loading);
+    const replaced = loading.replacedImageId();
     errdefer if (replaced) |id| deleteReplacedImage(io, alloc, terminal, id);
 
     // If this is chunked, this is the beginning of a new chunked transmission.
@@ -4071,4 +4067,95 @@ test "kittygfx animation: control negative gap makes frame gapless" {
 
     const anim = storage.imagePtrByIdOrNumber(1, 0).?.animation.?;
     try testing.expectEqual(@as(u32, 0), anim.frames.items[0].gap_ms);
+}
+
+test "kittygfx indexed queries validate dimensions and length without storing pixels" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var t = try Terminal.init(testing.io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.screens.active.kitty_images.image_limits.indexed = true;
+
+    for ([_]struct { []const u8, ?[]const u8 }{
+        .{ "a=q,i=1,f=8,s=1,v=1;AQ==", null },
+        .{ "a=q,i=1,f=16,s=1,v=1;AYA=", null },
+        .{ "a=q,i=1,f=8,s=1,v=1;AYA=", "EINVAL: invalid data" },
+        .{ "a=q,i=1,f=16,s=1,v=1;AQ==", "EINVAL: invalid data" },
+        .{ "a=q,i=1,f=8;AQ==", "EINVAL: dimensions required" },
+        .{ "a=q,i=1,f=16,s=10001,v=1;AYA=", "EINVAL: dimensions too large" },
+    }) |case| {
+        const cmd = try command.Parser.parseString(alloc, case[0]);
+        defer cmd.deinit(alloc);
+        const resp = execute(testing.io, alloc, &t, &cmd).?;
+        if (case[1]) |msg| {
+            try testing.expectEqualStrings(msg, resp.message);
+        } else try testing.expect(resp.ok());
+    }
+    try testing.expectEqual(0, t.screens.active.kitty_images.images.count());
+}
+
+test "kittygfx indexed images ignore playback and reject frames and composition" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var t = try Terminal.init(testing.io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.screens.active.kitty_images.image_limits.indexed = true;
+    const storage = &t.screens.active.kitty_images;
+    for ([_][]const u8{
+        "a=t,i=1,f=8,s=1,v=1;AQ==",
+        "a=t,i=2,f=24,s=1,v=1;AAAA",
+    }) |input| {
+        const cmd = try command.Parser.parseString(alloc, input);
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(testing.io, alloc, &t, &cmd).?.ok());
+    }
+    for ([_][]const u8{
+        "a=f,i=1,f=24,s=1,v=1;AAAA",
+        "a=f,i=2,f=16,s=1,v=1;AYA=",
+        "a=c,i=1,r=1,c=1",
+    }) |input| {
+        const cmd = try command.Parser.parseString(alloc, input);
+        defer cmd.deinit(alloc);
+        const resp = execute(testing.io, alloc, &t, &cmd).?;
+        try testing.expectEqualStrings("EINVAL: unsupported format", resp.message);
+    }
+    const playback = try command.Parser.parseString(alloc, "a=a,i=1,s=3");
+    defer playback.deinit(alloc);
+    try testing.expect(execute(testing.io, alloc, &t, &playback) == null);
+
+    // A restored frame must still target the original image.
+    var loading: LoadingImage = .{
+        .image = .{ .id = 1, .format = .rgb },
+        .frame = .{ .cmd = .{}, .image_generation = 0 },
+        .quiet = .no,
+        .temporary_directory = null,
+    };
+    const stale = completeAnimationFrame(testing.io, alloc, &t, &loading);
+    try testing.expectEqualStrings("ENOENT: image not found", stale.message);
+    loading.frame.?.image_generation = storage.imageById(1).?.generation;
+    const indexed = completeAnimationFrame(testing.io, alloc, &t, &loading);
+    try testing.expectEqualStrings("EINVAL: unsupported format", indexed.message);
+    try testing.expect(storage.imageById(1).?.animation == null);
+    try testing.expect(storage.imageById(2).?.animation == null);
+    try testing.expectEqual(4, storage.total_bytes);
+}
+
+test "kittygfx loading limits revoke indexed images and abandon replacements" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var t = try Terminal.init(testing.io, alloc, .{ .rows = 3, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsIndexed(true);
+    var stream = t.vtStream();
+    defer stream.deinit();
+    stream.nextSlice("\x1b_Ga=t,f=8,i=1,s=1,v=1,q=2;AQ==\x1b\\" ++
+        "\x1b_Ga=t,f=24,i=2,s=1,v=1,q=2;/wAA\x1b\\" ++
+        "\x1b_Ga=t,f=16,i=2,s=2,v=1,m=1,q=2;Af8C\x1b\\");
+    const storage = &t.screens.active.kitty_images;
+    try testing.expectEqual(2, storage.images.count());
+    try testing.expect(storage.loading != null);
+    t.setKittyGraphicsLoadingLimits(.direct);
+    try testing.expect(!storage.image_limits.indexed);
+    try testing.expectEqual(0, storage.images.count());
+    try testing.expect(storage.loading == null);
 }

@@ -2325,3 +2325,99 @@ test "animation_tick null out returns invalid_value" {
     try testing.expectEqual(Result.success, terminal_c.get(t, .kitty_graphics, @ptrCast(&graphics)));
     try testing.expectEqual(Result.invalid_value, animation_tick(graphics, 0, null));
 }
+
+test "indexed image pixels stay compact after zlib decompression" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(&lib.alloc.test_allocator, &t, 80, 24));
+    defer terminal_c.free(t);
+
+    const enabled = true;
+    try testing.expectEqual(Result.success, terminal_c.set(t, .kitty_image_indexed, @ptrCast(&enabled)));
+    // base64(zlib([1, 0, 249, 128])) split across two chunks.
+    const transmit = "\x1b_Ga=t,f=16,o=z,i=1,s=2,v=1,m=1;eJxjZPjZ\x1b\\" ++
+        "\x1b_Gm=0;AAACegF7\x1b\\";
+    terminal_c.vt_write(t, transmit.ptr, transmit.len);
+    var graphics: KittyGraphics = undefined;
+    try testing.expectEqual(Result.success, terminal_c.get(t, .kitty_graphics, @ptrCast(&graphics)));
+    const img = image_get_handle(graphics, 1);
+    try testing.expect(img != null);
+    var fmt: ImageFormat = undefined;
+    try testing.expectEqual(Result.success, image_get(img, .format, @ptrCast(&fmt)));
+    try testing.expectEqual(.indexed_alpha, fmt);
+    var pixels: lib.String = undefined;
+    try testing.expectEqual(Result.success, image_get(img, .pixels, @ptrCast(&pixels)));
+    try testing.expectEqualSlices(u8, &.{ 1, 0, 249, 128 }, pixels.ptr[0..pixels.len]);
+}
+
+test "indexed format queries reply without storing images" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(&lib.alloc.test_allocator, &t, 80, 24));
+    defer terminal_c.free(t);
+
+    const S = struct {
+        fn writePty(_: terminal_c.Terminal, ud: ?*anyopaque, ptr: [*]const u8, len: usize) callconv(lib.calling_conv) void {
+            const writer: *std.Io.Writer = @ptrCast(@alignCast(ud.?));
+            writer.writeAll(ptr[0..len]) catch unreachable;
+        }
+    };
+    var buf: [128]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&buf);
+    try testing.expectEqual(Result.success, terminal_c.set(t, .userdata, @ptrCast(&writer)));
+    try testing.expectEqual(Result.success, terminal_c.set(t, .write_pty, @ptrCast(&S.writePty)));
+
+    const queries = "\x1b_Ga=q,i=1,f=8,s=1,v=1;AQ==\x1b\\" ++
+        "\x1b_Ga=q,i=2,f=16,s=1,v=1;AYA=\x1b\\";
+    terminal_c.vt_write(t, queries.ptr, queries.len);
+    try testing.expectEqualStrings("\x1b_Gi=1;EINVAL: unsupported format\x1b\\\x1b_Gi=2;EINVAL: unsupported format\x1b\\", writer.buffered());
+    writer.end = 0;
+    const enabled = true;
+    try testing.expectEqual(Result.success, terminal_c.set(t, .kitty_image_indexed, @ptrCast(&enabled)));
+    terminal_c.vt_write(t, queries.ptr, queries.len);
+    try testing.expectEqualStrings("\x1b_Gi=1;OK\x1b\\\x1b_Gi=2;OK\x1b\\", writer.buffered());
+
+    var graphics: KittyGraphics = undefined;
+    try testing.expectEqual(Result.success, terminal_c.get(t, .kitty_graphics, @ptrCast(&graphics)));
+    try testing.expect(image_get_handle(graphics, 1) == null);
+    try testing.expect(image_get_handle(graphics, 2) == null);
+}
+
+test "indexed image opt-in applies to both screens and cancels partial images" {
+    var t: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(&lib.alloc.test_allocator, &t, 80, 24));
+    defer terminal_c.free(t);
+    const on = true;
+    if (comptime !build_options.kitty_graphics) {
+        try testing.expectEqual(Result.unsupported, terminal_c.set(t, .kitty_image_indexed, &on));
+        return;
+    }
+    const images = "\x1b_Ga=t,f=24,i=1,s=1,v=1,q=2;/wAA\x1b\\" ++
+        "\x1b_Ga=T,f=8,i=2,p=7,s=1,v=1,q=2;AQ==\x1b\\";
+    const alt = "\x1b[?1049h";
+    const partial = "\x1b_Ga=t,f=16,i=3,s=2,v=1,m=1,q=2;Af8C\x1b\\";
+    const primary = &t.?.terminal.screens.active.kitty_images;
+    terminal_c.vt_write(t, images.ptr, images.len);
+    try testing.expect(primary.imageById(2) == null);
+    try testing.expectEqual(Result.success, terminal_c.set(t, .kitty_image_indexed, &on));
+    terminal_c.vt_write(t, images.ptr, images.len);
+    try testing.expect(primary.imageById(2) != null);
+    terminal_c.vt_write(t, alt.ptr, alt.len);
+    const other = &t.?.terminal.screens.active.kitty_images;
+    terminal_c.vt_write(t, images.ptr, images.len);
+    // An RGB placement can depend on an indexed parent. Keep the RGB
+    // pixels but drop the orphaned placement when we revoke support.
+    const child = "\x1b_Ga=p,i=1,p=8,P=2,Q=7,q=2\x1b\\";
+    terminal_c.vt_write(t, child.ptr, child.len);
+    try testing.expectEqual(2, other.placements.count());
+    terminal_c.vt_write(t, partial.ptr, partial.len);
+    try testing.expect(other.loading != null);
+    try testing.expect(other.imageById(2) != null);
+    try testing.expectEqual(Result.success, terminal_c.set(t, .kitty_image_indexed, null));
+    try testing.expect(other.loading == null);
+    for ([_]KittyGraphics{ primary, other }) |storage| {
+        try testing.expect(storage.imageById(1) != null);
+        try testing.expect(storage.imageById(2) == null);
+        try testing.expectEqual(0, storage.placements.count());
+    }
+}

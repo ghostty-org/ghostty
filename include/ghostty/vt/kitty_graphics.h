@@ -29,6 +29,10 @@ extern "C" {
  * read pixels, play animations, and inspect what the storage holds. It doesn't
  * tell you where to draw. The render state does that.
  *
+ * Enable #GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_INDEXED only if your renderer
+ * handles both indexed formats in GhosttyKittyImageFormat. Otherwise the
+ * terminal rejects f=8 and f=16 queries and transmissions.
+ *
  * ## Example
  *
  * @snippet c-vt-kitty-graphics/src/main.c kitty-graphics-animation-tick
@@ -237,6 +241,12 @@ typedef enum GHOSTTY_ENUM_TYPED {
  * to GHOSTTY_KITTY_IMAGE_FORMAT_RGBA before storage. The PNG value
  * exists only for protocol-level completeness.
  *
+ * INDEXED stores one opaque palette index per pixel. INDEXED_ALPHA
+ * stores the index followed by one byte of straight alpha. Resolve
+ * indices at draw time using the current terminal colors. Indices
+ * 248 through 255 have special meanings defined by the Kitty protocol:
+ * https://sw.kovidgoyal.net/kitty/graphics-protocol/#indexed-color-data
+ *
  * @ingroup kitty_graphics
  */
 typedef enum GHOSTTY_ENUM_TYPED {
@@ -245,6 +255,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
   GHOSTTY_KITTY_IMAGE_FORMAT_PNG = 2,
   GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA = 3,
   GHOSTTY_KITTY_IMAGE_FORMAT_GRAY = 4,
+  GHOSTTY_KITTY_IMAGE_FORMAT_INDEXED = 5,
+  GHOSTTY_KITTY_IMAGE_FORMAT_INDEXED_ALPHA = 6,
   GHOSTTY_KITTY_IMAGE_FORMAT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyKittyImageFormat;
 
@@ -332,8 +344,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * The data is always fully decoded, uncompressed pixels in the
    * format reported by GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT: zlib payloads
    * are inflated and PNG payloads are decoded to RGBA at transmission
-   * time, before the image is stored. Consumers can upload this
-   * directly to the GPU without any decode step.
+   * time, before the image is stored. For indexed formats the pixels
+   * still contain palette indices. See GhosttyKittyImageFormat.
    *
    * For an animated image (Kitty graphics animation, actions a=f/a=a)
    * this is the pixel data of the current animation frame. The
@@ -383,11 +395,12 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * or another terminal. It is never 0 for a stored image, so you can
    * use 0 to mean "no texture yet".
    *
-   * One case doesn't change this value. When a program finishes sending
-   * an image whose pixels were still on the way, the image keeps its
-   * value, and GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS starts returning the
-   * pixels. GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION changes when that
-   * happens, so read PIXELS again then.
+   * Palette edits leave this value unchanged. Invalidate cached colors
+   * for indexed images separately.
+   *
+   * An image also keeps its generation when pending pixels arrive.
+   * GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION changes when that happens,
+   * so read GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS again then.
    *
    * Output type: uint64_t *
    */
