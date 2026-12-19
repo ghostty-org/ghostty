@@ -30,6 +30,19 @@ pub const RandomSecureFn = *const fn (
     usize,
 ) callconv(lib.calling_conv) bool;
 
+/// C: GhosttySysClock
+pub const Clock = enum(c_int) {
+    invalid = 0,
+    real = 1,
+};
+
+/// C: GhosttySysClockFn
+pub const ClockFn = *const fn (
+    ?*anyopaque,
+    Clock,
+    *u64,
+) callconv(lib.calling_conv) bool;
+
 /// C: GhosttySysLogLevel
 pub const LogLevel = enum(c_int) {
     @"error" = 0,
@@ -64,6 +77,7 @@ pub const Option = enum(c_int) {
     decode_png = 2,
     log = 3,
     random_secure = 4,
+    clock = 5,
 
     _,
 
@@ -73,6 +87,7 @@ pub const Option = enum(c_int) {
             .decode_png => ?DecodePngFn,
             .log => ?LogFn,
             .random_secure => ?RandomSecureFn,
+            .clock => ?ClockFn,
             .invalid, _ => void,
         };
     }
@@ -85,6 +100,7 @@ const Global = struct {
     decode_png: ?DecodePngFn = null,
     log: ?LogFn = null,
     random_secure: ?RandomSecureFn = null,
+    clock: ?ClockFn = null,
 };
 
 /// Global state for the C sys interface.
@@ -127,6 +143,18 @@ fn randomSecureWrapper(buffer: []u8) terminal_sys.RandomSecureError!void {
     if (!func(global.userdata, buffer.ptr, buffer.len)) return error.EntropyUnavailable;
 }
 
+/// Zig-compatible wrapper that calls through to the stored C callback.
+fn clockWrapper(which: terminal_sys.Clock) ?u64 {
+    const func = global.clock orelse return null;
+    const c_clock: Clock = switch (which) {
+        .real => .real,
+    };
+
+    var ns: u64 = 0;
+    if (!func(global.userdata, c_clock, &ns)) return null;
+    return ns;
+}
+
 pub fn set(
     option: Option,
     value: ?*const anyopaque,
@@ -155,6 +183,10 @@ fn setTyped(
         .random_secure => {
             global.random_secure = value;
             terminal_sys.random_secure = if (value != null) &randomSecureWrapper else null;
+        },
+        .clock => {
+            global.clock = value;
+            terminal_sys.clock = if (value != null) &clockWrapper else null;
         },
         .invalid, _ => comptime unreachable,
     }
@@ -349,6 +381,34 @@ test "decode_png output is zeroed before the callback" {
 
     // The callback saw an all-zero struct.
     try std.testing.expectEqual(std.mem.zeroes(Image), S.seen.?);
+}
+
+test "set clock" {
+    const testing = std.testing;
+    const S = struct {
+        var ok: bool = true;
+        fn read(userdata: ?*anyopaque, which: Clock, out: *u64) callconv(lib.calling_conv) bool {
+            if (userdata != @as(?*anyopaque, @ptrCast(&ok)) or which != .real) return false;
+            out.* = 1234;
+            return ok;
+        }
+    };
+    defer {
+        _ = set(.clock, null);
+        _ = set(.userdata, null);
+    }
+
+    try testing.expectEqual(Result.success, set(.userdata, @ptrCast(&S.ok)));
+    try testing.expectEqual(Result.success, set(.clock, @ptrCast(&S.read)));
+    try testing.expectEqual(1234, terminal_sys.now(std.Io.failing, .real));
+
+    // The output is ignored when the callback fails.
+    S.ok = false;
+    try testing.expectEqual(null, terminal_sys.now(testing.io, .real));
+
+    // NULL restores the default.
+    try testing.expectEqual(Result.success, set(.clock, null));
+    try testing.expectEqual(null, terminal_sys.clock);
 }
 
 test "set log with null clears" {

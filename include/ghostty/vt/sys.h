@@ -200,6 +200,75 @@ typedef bool (*GhosttySysRandomSecureFn)(
     size_t len);
 
 /**
+ * A clock value that libghostty may read through GhosttySysClockFn.
+ */
+typedef enum GHOSTTY_ENUM_TYPED {
+    /**
+     * Not a real clock. The library never asks for it. Its value is 0, so a
+     * zeroed or uninitialized variable is never mistaken for a real clock.
+     */
+    GHOSTTY_SYS_CLOCK_INVALID = 0,
+
+    /**
+     * The wall clock, in nanoseconds since the Unix epoch (1970-01-01
+     * 00:00:00 UTC).
+     *
+     * Programs running in the terminal may send the library times from
+     * their own wall clock, and the library compares them with this one.
+     * Read the clock those programs read, such as CLOCK_REALTIME on POSIX
+     * or Date.now() in a browser.
+     */
+    GHOSTTY_SYS_CLOCK_REAL = 1,
+    GHOSTTY_SYS_CLOCK_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
+} GhosttySysClock;
+
+/**
+ * Callback type for reading a clock.
+ *
+ * Write the current time of @p clock to @p out_ns and return true. Return
+ * false if the clock can't be read. The library then treats the time as
+ * unknown and turns off whatever needed it. It never falls back to the
+ * system clock.
+ *
+ * Later versions of the library may ask for clocks that this header
+ * doesn't list. Return false for any clock you don't recognize, and never
+ * return the time of a different clock in its place.
+ *
+ * Example, reading the POSIX wall clock:
+ *
+ * @code{.c}
+ * static bool read_clock(void* userdata,
+ *                        GhosttySysClock clock,
+ *                        uint64_t* out_ns) {
+ *   (void)userdata;
+ *   switch (clock) {
+ *     case GHOSTTY_SYS_CLOCK_REAL: {
+ *       struct timespec ts;
+ *       if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return false;
+ *       *out_ns = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+ *       return true;
+ *     }
+ *
+ *     default:
+ *       return false;
+ *   }
+ * }
+ *
+ * ghostty_sys_set(GHOSTTY_SYS_OPT_CLOCK, (const void*)read_clock);
+ * @endcode
+ *
+ * @param userdata    The userdata pointer set via GHOSTTY_SYS_OPT_USERDATA
+ * @param clock       The clock to read
+ * @param[out] out_ns The current time of @p clock, in the unit its
+ *                    GhosttySysClock value names
+ * @return true if @p out_ns was set, false if the clock can't be read
+ */
+typedef bool (*GhosttySysClockFn)(
+    void* userdata,
+    GhosttySysClock clock,
+    uint64_t* out_ns);
+
+/**
  * System option identifiers for ghostty_sys_set().
  */
 typedef enum GHOSTTY_ENUM_TYPED {
@@ -262,6 +331,22 @@ typedef enum GHOSTTY_ENUM_TYPED {
      * Input type: GhosttySysRandomSecureFn (function pointer, or NULL)
      */
     GHOSTTY_SYS_OPT_RANDOM_SECURE = 4,
+
+    /**
+     * Override the clock.
+     *
+     * By default the library reads the operating system's wall clock
+     * (clock_gettime on POSIX, RtlGetSystemTimePrecise on Windows).
+     * Targets without one, such as wasm32-freestanding, have no default,
+     * and features that need the time stay off until this is set.
+     *
+     * When set, the library reads every clock through this callback on
+     * every target. This also lets tests run against a fixed time. When
+     * cleared (NULL value), the default is restored.
+     *
+     * Input type: GhosttySysClockFn (function pointer, or NULL)
+     */
+    GHOSTTY_SYS_OPT_CLOCK = 5,
     GHOSTTY_SYS_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttySysOption;
 
