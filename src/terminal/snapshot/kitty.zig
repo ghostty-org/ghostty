@@ -1780,6 +1780,7 @@ fn decodeLoading(
             .enabled => |d| d.directory,
             .disabled => null,
         },
+        .storage_limit = storage.total_limit,
     };
     errdefer loading.deinit(alloc);
 

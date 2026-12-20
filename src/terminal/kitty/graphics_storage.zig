@@ -361,6 +361,7 @@ pub const ImageStorage = struct {
         }
 
         self.total_limit = limit;
+        if (self.loading) |loading| loading.storage_limit = limit;
     }
 
     /// Returns the next ID to automatically assign to an image that

@@ -134,12 +134,19 @@ pub fn BlockingQueue(
                                     .clock = .awake,
                                 },
                             },
-                        ) catch return 0;
+                        ) catch |err| switch (err) {
+                            // The consumer may have made room just as the
+                            // deadline passed, so check below rather than
+                            // failing the push.
+                            error.Timeout => {},
+                            error.Canceled => return 0,
+                        };
                     },
                 }
 
-                // A timed wait can wake with the queue still full, the
-                // same way a forever wait can, and it doesn't retry.
+                // A timed wait can wake or time out with the queue still
+                // full, the same way a forever wait can, and it doesn't
+                // retry.
                 if (self.full()) return 0;
             }
 

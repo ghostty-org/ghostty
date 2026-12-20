@@ -392,11 +392,6 @@ pub const State = struct {
         return @intCast(placements.len);
     }
 
-    const PrepImageError = error{
-        OutOfMemory,
-        ImageConversionError,
-    };
-
     /// Prepare an image for upload to the GPU.
     fn prepImage(
         self: *State,
@@ -404,13 +399,12 @@ pub const State = struct {
         id: Id,
         generation: u64,
         pending: Image.Pending,
-    ) PrepImageError!void {
-        // If this image exists and its generation is the same it is the
-        // identical image so we don't need to send it to the GPU.
+    ) Allocator.Error!void {
+        // A screen switch can queue this image for removal and bring it
+        // back before the next upload. Reuse it only if the pixels match.
         const gop = try self.images.getOrPut(alloc, id);
-        if (gop.found_existing and
-            gop.value_ptr.generation == generation)
-        {
+        if (gop.found_existing and gop.value_ptr.generation == generation) {
+            gop.value_ptr.image.cancelUnload();
             return;
         }
 
@@ -421,37 +415,22 @@ pub const State = struct {
                 // was never sent to the GPU.
                 _ = self.images.remove(id);
             } else {
-                // If this was an existing entry, it is invalid and
-                // we must unload it.
+                // Keep the previous generation intact in case it becomes
+                // visible again before the next upload.
                 gop.value_ptr.image.markForUnload();
             }
 
             return error.OutOfMemory;
         };
-        // Note: we don't need to errdefer free the data because it is
-        // put into the map immediately below and our errdefer to
-        // handle our map state will fix this up.
 
-        if (!gop.found_existing) {
-            gop.value_ptr.* = .{
-                .image = new_image,
-                .generation = 0,
-            };
+        // convertCopy already prepared the payload for upload. Install it
+        // with its generation only after all fallible work has succeeded.
+        if (gop.found_existing) {
+            gop.value_ptr.image.markForReplace(alloc, new_image);
+            gop.value_ptr.generation = generation;
         } else {
-            gop.value_ptr.image.markForReplace(
-                alloc,
-                new_image,
-            );
+            gop.value_ptr.* = .{ .image = new_image, .generation = generation };
         }
-
-        // If any error happens, we unload the image and it is invalid.
-        errdefer gop.value_ptr.image.markForUnload();
-
-        gop.value_ptr.image.getPendingPointer().?.prepForUpload(alloc) catch |err| {
-            log.warn("error preparing image for upload err={}", .{err});
-            return error.ImageConversionError;
-        };
-        gop.value_ptr.generation = generation;
     }
 
     /// Prepare the provided Kitty image for upload to the GPU by copying its
@@ -460,7 +439,7 @@ pub const State = struct {
         self: *State,
         alloc: Allocator,
         image: *const terminal.kitty.graphics.Image,
-    ) PrepImageError!void {
+    ) Allocator.Error!void {
         // For animated images this is the current animation frame;
         // the image generation changes whenever the current frame
         // does, so the upload cache stays coherent.
@@ -567,8 +546,7 @@ pub const ImageMap = std.AutoHashMapUnmanaged(Id, struct {
     /// The generation of the terminal image this was created from
     /// (see terminal.kitty.graphics.Image.generation). Used to detect
     /// staleness: a differing generation for the same ID means the
-    /// contents changed and the texture must be replaced. Zero is
-    /// never a valid stored generation so it marks "not yet uploaded".
+    /// contents changed and the texture must be replaced.
     generation: u64,
 });
 
@@ -643,33 +621,7 @@ pub const Image = union(enum) {
             }
         };
 
-        /// Converts the image data and replaces it with a format that can be uploaded to the GPU.
-        /// If the data is already in a format that can be uploaded, this is a
-        /// no-op.
-        /// Use `convertCopy()` to convert and copy in a single-pass, such as for owning the data to upload.
-        fn convertReplace(self: *Image.Pending, alloc: Allocator) wuffs.Error!void {
-            // As things stand, we currently convert all images to RGBA before
-            // uploading to the GPU. This just makes things easier. In the future
-            // we may want to support other formats.
-            if (self.pixel_format == .rgba) return;
-            // If the pending data isn't RGBA we'll need to swizzle it.
-            const data = self.dataSlice();
-            const rgba = try switch (self.pixel_format) {
-                .gray => wuffs.swizzle.gToRgba(alloc, data),
-                .gray_alpha => wuffs.swizzle.gaToRgba(alloc, data),
-                .rgb => wuffs.swizzle.rgbToRgba(alloc, data),
-                .bgr => wuffs.swizzle.bgrToRgba(alloc, data),
-                .rgba => unreachable,
-                .bgra => wuffs.swizzle.bgraToRgba(alloc, data),
-            };
-            alloc.free(data);
-            self.data = rgba.ptr;
-            self.pixel_format = .rgba;
-        }
-
         /// Converts the image data to a copy with a format that can be uploaded to the GPU.
-        /// If the data is already owned, use `convertReplace()` to be a no-op for data already
-        /// in a format that can be uploaded.
         fn convertCopy(self: *const Image.Pending, alloc: Allocator) wuffs.Error!Image {
             // As things stand, we currently convert all images to RGBA before
             // uploading to the GPU. This just makes things easier. In the future
@@ -690,12 +642,6 @@ pub const Image = union(enum) {
                 .data = rgba.ptr,
             } };
             return result;
-        }
-
-        /// Prepare the pending image data for upload to the GPU.
-        /// This doesn't need GPU access so is safe to call any time.
-        fn prepForUpload(self: *Image.Pending, alloc: Allocator) wuffs.Error!void {
-            try self.convertReplace(alloc);
         }
     };
 
@@ -727,6 +673,17 @@ pub const Image = union(enum) {
             .ready => |t| .{ .unload_ready = t },
             .pending => |p| .{ .unload_pending = p },
             .replace => |r| .{ .unload_replace = r },
+        };
+    }
+
+    /// Undo `markForUnload`, keeping the texture and any pending pixels.
+    /// Does nothing if the image isn't marked for unload.
+    fn cancelUnload(self: *Image) void {
+        self.* = switch (self.*) {
+            .unload_ready => |t| .{ .ready = t },
+            .unload_pending => |p| .{ .pending = p },
+            .unload_replace => |r| .{ .replace = r },
+            .ready, .pending, .replace => return,
         };
     }
 
@@ -783,18 +740,15 @@ pub const Image = union(enum) {
         self: *Image,
         alloc: Allocator,
         api: *const GraphicsAPI,
-    ) (wuffs.Error || error{
+    ) error{
         /// Texture creation failed, usually a GPU memory issue.
         UploadFailed,
-    })!void {
+    }!void {
         assert(self.isPending());
 
         // Get our pending info
-        const p = self.getPendingPointer().?;
-
-        // No error recover is required after this call because it just
-        // converts in place and is idempotent.
-        try p.prepForUpload(alloc);
+        const p = self.getPending().?;
+        assert(p.pixel_format == .rgba);
 
         // Create our texture
         const texture = Texture.init(
@@ -843,19 +797,6 @@ pub const Image = union(enum) {
             .replace,
             .unload_replace,
             => |r| r.texture,
-
-            else => null,
-        };
-    }
-
-    // Same as getPending but returns a pointer instead of a copy.
-    fn getPendingPointer(self: *Image) ?*Pending {
-        return switch (self.*) {
-            .pending => return &self.pending,
-            .unload_pending => return &self.unload_pending,
-
-            .replace => return &self.replace.pending,
-            .unload_replace => return &self.unload_replace.pending,
 
             else => null,
         };
@@ -1427,4 +1368,105 @@ test "kitty renderer uploads the current animation frame" {
         &.{ 0, 0, 255, 255 },
         entry.image.pending.dataSlice(),
     );
+}
+
+test "kitty renderer restores RGB images before a queued unload" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    for ([_][]const u8{
+        "\x1b_Ga=T,f=24,s=1,v=1,i=1,C=1;/wAA\x1b\\",
+        "\x1b_Ga=T,f=32,s=1,v=1,i=1,C=1;/wAA/w==\x1b\\",
+    }) |transmit| {
+        var t = try terminal.Terminal.init(testing.io, alloc, .{ .rows = 3, .cols = 3 });
+        defer t.deinit(alloc);
+        t.width_px = 30;
+        t.height_px = 30;
+        var stream = t.vtStream();
+        defer stream.deinit();
+        var state: State = .empty;
+        defer state.deinit(alloc);
+        var render_state: terminal.RenderState = .empty;
+        defer render_state.deinit(alloc);
+
+        const id: Id = .{ .kitty = 1 };
+        stream.nextSlice(transmit);
+        try render_state.update(alloc, &t);
+        try testing.expect(state.kittyRequiresUpdate(&t, &render_state));
+        state.kittyUpdate(alloc, &t, &render_state);
+
+        const original = state.images.get(id).?.image.pending.data;
+
+        // Switch screens twice without an intervening upload.
+        stream.nextSlice("\x1b[?1049h");
+        try render_state.update(alloc, &t);
+        try testing.expect(state.kittyRequiresUpdate(&t, &render_state));
+        state.kittyUpdate(alloc, &t, &render_state);
+        try testing.expect(state.images.get(id).?.image.isUnloading());
+        stream.nextSlice("\x1b[?1049l");
+        try render_state.update(alloc, &t);
+        try testing.expect(state.kittyRequiresUpdate(&t, &render_state));
+        state.kittyUpdate(alloc, &t, &render_state);
+        try testing.expectEqual(1, state.kitty_placements.items.len);
+        const image = state.images.get(id).?.image;
+        try testing.expect(image == .pending);
+        try testing.expectEqual(original, image.pending.data);
+        try testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, image.pending.dataSlice());
+
+        // A different image on the alternate screen can reuse the same
+        // ID. Each switch must select the pixels belonging to that screen.
+        stream.nextSlice("\x1b[?1049h\x1b_Ga=T,f=24,s=1,v=1,i=1,C=1;AP8A\x1b\\");
+        try render_state.update(alloc, &t);
+        try testing.expect(state.kittyRequiresUpdate(&t, &render_state));
+        state.kittyUpdate(alloc, &t, &render_state);
+        const alternate = state.images.get(id).?.image;
+        try testing.expect(alternate == .pending);
+        try testing.expectEqualSlices(u8, &.{ 0, 255, 0, 255 }, alternate.pending.dataSlice());
+        stream.nextSlice("\x1b[?1049l");
+        try render_state.update(alloc, &t);
+        try testing.expect(state.kittyRequiresUpdate(&t, &render_state));
+        state.kittyUpdate(alloc, &t, &render_state);
+        const primary = state.images.get(id).?.image;
+        try testing.expect(primary == .pending);
+        try testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, primary.pending.dataSlice());
+    }
+}
+
+test "kitty renderer cancels unload without copying or replacing a texture" {
+    const testing = std.testing;
+    var state: State = .empty;
+    // Only the map owns memory. No real texture is created in this test.
+    defer state.images.deinit(testing.allocator);
+    const id: Id = .{ .kitty = 1 };
+    var texture: Texture = undefined;
+    texture.width = 42;
+    var pixel = [_]u8{ 255, 0, 0, 255 };
+    const pending: Image.Pending = .{
+        .width = 1,
+        .height = 1,
+        .pixel_format = .rgba,
+        .data = &pixel,
+    };
+    try state.images.put(testing.allocator, id, .{
+        .generation = 1,
+        .image = .{ .unload_ready = texture },
+    });
+    const entry = state.images.getPtr(id).?;
+    try state.prepImage(testing.failing_allocator, id, 1, pending);
+    try testing.expect(entry.image == .ready);
+    try testing.expectEqual(42, entry.image.ready.width);
+    try testing.expect(!entry.image.isPending());
+
+    // A failed conversion must leave the last good generation intact.
+    try testing.expectError(error.OutOfMemory, state.prepImage(testing.failing_allocator, id, 2, pending));
+    try testing.expectEqual(1, entry.generation);
+    try testing.expect(entry.image.isUnloading());
+    try state.prepImage(testing.failing_allocator, id, 1, pending);
+    try testing.expect(entry.image == .ready);
+    try testing.expectEqual(42, entry.image.ready.width);
+
+    entry.image = .{ .unload_replace = .{ .texture = texture, .pending = pending } };
+    try state.prepImage(testing.failing_allocator, id, 1, pending);
+    try testing.expect(entry.image == .replace);
+    try testing.expectEqual(42, entry.image.replace.texture.width);
+    try testing.expectEqual(pending.data, entry.image.replace.pending.data);
 }

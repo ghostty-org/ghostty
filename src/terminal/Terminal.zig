@@ -5876,7 +5876,7 @@ pub fn switchScreenMode(
         // If we're disabling 1047 and we're on alt screen then
         // we clear the screen.
         .@"1047" => if (!enabled and self.screens.active_key == .alternate) {
-            self.eraseDisplay(.complete, false);
+            self.eraseAlternate();
         },
 
         // 1049 unconditionally saves the cursor on enabling, even
@@ -5908,11 +5908,13 @@ pub fn switchScreenMode(
         // we disable it.
         .@"1049" => if (enabled) {
             assert(self.screens.active_key == .alternate);
-            self.eraseDisplay(.complete, false);
 
             // When we enter alt screen with 1049, we always copy the
             // cursor from the primary screen (if we weren't already
-            // on it).
+            // on it). This must happen before the erase below: the
+            // erase fills cells with the cursor's bg, and the alt
+            // screen's own cursor may still hold the pen left by the
+            // previous alt screen app.
             if (old_) |old| {
                 self.screens.active.cursorCopy(old.cursor, .{
                     .hyperlink = false,
@@ -5923,11 +5925,28 @@ pub fn switchScreenMode(
                     );
                 };
             }
+
+            self.eraseAlternate();
         } else {
             assert(self.screens.active_key == .primary);
             self.restoreCursor();
         },
     }
+}
+
+/// Erase the whole alternate screen for a mode 1047 or 1049 switch.
+///
+/// Unlike ED 2 this also erases protected cells, so nothing an earlier
+/// program protected can show up in the next one. xterm does the same.
+fn eraseAlternate(self: *Terminal) void {
+    assert(self.screens.active_key == .alternate);
+    const screen: *Screen = self.screens.active;
+    screen.clearRows(.{ .active = .{} }, null, false);
+    screen.cursor.pending_wrap = false;
+    if (comptime build_options.kitty_graphics) {
+        screen.kitty_images.clearScreen(self.io(), screen.alloc, self);
+    }
+    self.flags.dirty.clear = true;
 }
 
 /// Modal screen changes. These map to the literal terminal
@@ -19703,6 +19722,109 @@ test "Terminal: mode 1049 alt screen plain" {
         defer testing.allocator.free(str);
         try testing.expectEqualStrings("", str);
     }
+}
+
+test "Terminal: mode 1049 erases alt screen without stale alt pen" {
+    // An app (btop does this) sets a bg on the alt screen and then
+    // leaves with 1049. The next 1049 entry must not erase the alt
+    // screen with that leftover pen.
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.switchScreenMode(.@"1049", true);
+    try t.setAttribute(.{ .direct_color_bg = .{ .r = 0, .g = 0, .b = 0 } });
+    try t.switchScreenMode(.@"1049", false);
+    try testing.expectEqual(.primary, t.screens.active_key);
+
+    try t.switchScreenMode(.@"1049", true);
+    for (0..t.rows) |y| for (0..t.cols) |x| {
+        const list_cell = t.screens.active.pages.getCell(.{ .active = .{
+            .x = @intCast(x),
+            .y = @intCast(y),
+        } }).?;
+        try testing.expect(list_cell.cell.isZero());
+    };
+    try testing.expectEqual(style.default_id, t.screens.active.cursor.style_id);
+}
+
+test "Terminal: mode 1049 erases alt screen with primary bg" {
+    // The erase on 1049 entry uses the primary cursor's pen (xterm
+    // shares SGR state between buffers), never the alt screen's own.
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.switchScreenMode(.@"1049", true);
+    try t.setAttribute(.{ .direct_color_bg = .{ .r = 0xFF, .g = 0, .b = 0 } });
+    try t.switchScreenMode(.@"1049", false);
+
+    try t.setAttribute(.{ .direct_color_bg = .{ .r = 0, .g = 0, .b = 0xFF } });
+    try t.switchScreenMode(.@"1049", true);
+    for (0..t.rows) |y| for (0..t.cols) |x| {
+        const list_cell = t.screens.active.pages.getCell(.{ .active = .{
+            .x = @intCast(x),
+            .y = @intCast(y),
+        } }).?;
+        try testing.expect(list_cell.cell.content_tag == .bg_color_rgb);
+        try testing.expectEqual(Cell.RGB{
+            .r = 0,
+            .g = 0,
+            .b = 0xFF,
+        }, list_cell.cell.content.color_rgb);
+    };
+}
+
+test "Terminal: mode 1049 enter resets pending wrap" {
+    // xterm's 1049 entry ends in ClearScreen, which resets the wrap
+    // flag. Leaving restores it from the saved cursor.
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.printString("ABCDE");
+    try testing.expect(t.screens.active.cursor.pending_wrap);
+    try t.switchScreenMode(.@"1049", true);
+    try testing.expect(!t.screens.active.cursor.pending_wrap);
+    try t.switchScreenMode(.@"1049", false);
+    try testing.expect(t.screens.active.cursor.pending_wrap);
+}
+
+test "Terminal: mode 1047 and 1049 erase protected cells" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    for ([_]SwitchScreenMode{ .@"1047", .@"1049" }) |mode| {
+        var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+        defer t.deinit(alloc);
+
+        try t.switchScreenMode(mode, true);
+        t.setProtectedMode(.iso);
+        try t.printString("ABC");
+        try t.switchScreenMode(mode, false);
+        try t.switchScreenMode(mode, true);
+
+        const str = try t.plainString(testing.allocator);
+        defer testing.allocator.free(str);
+        try testing.expectEqualStrings("", str);
+    }
+}
+
+test "Terminal: mode 1049 erases again when already on the alt screen" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    try t.switchScreenMode(.@"1049", true);
+    try t.printString("ABC");
+    try t.switchScreenMode(.@"1049", true);
+
+    const str = try t.plainString(testing.allocator);
+    defer testing.allocator.free(str);
+    try testing.expectEqualStrings("", str);
 }
 
 // Reproduces a crash found by AFL++ fuzzer (afl-out/stream/default/crashes/
