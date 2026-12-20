@@ -583,10 +583,12 @@ pub const ImageStorage = struct {
     /// once the rows have settled, making the result independent of the
     /// path taken. Every call must be paired with exactly one end().
     ///
-    /// Callers must skip this entirely when the scrolling region is the
-    /// full screen: a full-screen scroll moves placements with their
-    /// anchored rows (possibly into the scrollback) via pin tracking,
-    /// which already matches kitty's marginless scroll behavior.
+    /// If the scrolling region is the full screen, every placement moves
+    /// and only the top is clipped, since that's the only edge whose rows
+    /// are lost. Callers only need this to scroll up without scrollback.
+    /// Other full-screen scrolls move placements with their anchored rows
+    /// (possibly into the scrollback) via pin tracking, which already
+    /// matches kitty's marginless scroll behavior.
     pub fn scrollMarginsBegin(
         self: *ImageStorage,
         io: std.Io,
@@ -600,6 +602,10 @@ pub const ImageStorage = struct {
 
         const top: i64 = t.scrolling_region.top;
         const bottom: i64 = t.scrolling_region.bottom;
+        const full_screen = t.scrolling_region.top == 0 and
+            t.scrolling_region.bottom == t.rows - 1 and
+            t.scrolling_region.left == 0 and
+            t.scrolling_region.right == t.cols - 1;
 
         var mutated = false;
         var it = self.placements.iterator();
@@ -639,25 +645,30 @@ pub const ImageStorage = struct {
                 const image = self.images.get(entry.key_ptr.image_id) orelse break :inside;
                 const grid = p.gridSize(image, t);
 
-                // Unknown geometry (e.g. pixel sizes not yet reported)
-                // means we can't know the extent, so we can't consider
-                // the placement contained.
-                if (grid.rows == 0 or grid.cols == 0) break :inside;
+                if (!full_screen) {
+                    // Unknown geometry (e.g. pixel sizes not yet reported)
+                    // means we can't know the extent, so we can't consider
+                    // the placement contained.
+                    if (grid.rows == 0 or grid.cols == 0) break :inside;
 
-                // Only placements entirely within the scrolling region
-                // move. Kitty only has top/bottom margins so it only
-                // checks rows; the column check is our generalization
-                // for left/right margins and is trivially true for
-                // full-width regions.
-                if (y < top or y + grid.rows - 1 > bottom) break :inside;
-                const x: i64 = coord.x;
-                if (x < t.scrolling_region.left or
-                    @min(x + grid.cols - 1, @as(i64, t.cols) - 1) > t.scrolling_region.right) break :inside;
+                    // Only placements entirely within the scrolling region
+                    // move. Kitty only has top/bottom margins so it only
+                    // checks rows; the column check is our generalization
+                    // for left/right margins and is trivially true for
+                    // full-width regions.
+                    if (y < top or y + grid.rows - 1 > bottom) break :inside;
+                    const x: i64 = coord.x;
+                    if (x < t.scrolling_region.left or
+                        @min(x + grid.cols - 1, @as(i64, t.cols) - 1) > t.scrolling_region.right) break :inside;
+                }
 
                 const new_y: i64 = y + delta;
-                const rows: i64 = grid.rows;
+                const rows: i64 = @max(1, grid.rows);
                 const top_clip: i64 = @max(0, top - new_y);
-                const bottom_clip: i64 = @max(0, new_y + rows - 1 - bottom);
+                const bottom_clip: i64 = if (full_screen)
+                    0
+                else
+                    @max(0, new_y + rows - 1 - bottom);
                 const visible: bool = clip: {
                     if (top_clip >= rows or bottom_clip >= rows) break :clip false;
 
@@ -666,7 +677,7 @@ pub const ImageStorage = struct {
                             image,
                             t,
                             @intCast(top_clip),
-                            grid.rows,
+                            @intCast(rows),
                         )) break :clip false;
                         mutated = true;
                         final_y = top;
@@ -678,7 +689,7 @@ pub const ImageStorage = struct {
                             image,
                             t,
                             @intCast(bottom_clip),
-                            grid.rows,
+                            @intCast(rows),
                         )) break :clip false;
                         mutated = true;
                     }
@@ -4714,6 +4725,72 @@ test "storage: scroll that prunes history frees anonymous images" {
         }
         try testing.expectEqual(@as(usize, 0), s.placements.count());
         try testing.expectEqual(@as(usize, 0), s.images.count());
+    }
+}
+
+test "storage: scroll without scrollback clips and deletes at the top" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // The alt screen scrolls in place for index and by window for SU.
+    for ([_]bool{ true, false }) |index| {
+        var t = try terminal.Terminal.init(io, alloc, .{
+            .cols = 10,
+            .rows = 5,
+            .max_scrollback_bytes = 0,
+        });
+        defer t.deinit(alloc);
+        t.width_px = 100;
+        t.height_px = 50;
+
+        // Image 1 is 2 rows and image 2 is 8 rows, more than the screen.
+        const s = &t.screens.active.kitty_images;
+        for ([_]u32{ 1, 2 }, [_]u32{ 20, 80 }) |id, height| {
+            try s.addImage(io, alloc, t.screens.active, .{
+                .id = id,
+                .width = 10,
+                .height = height,
+                .metadata = .{ .implicit_id = id == 2 },
+            });
+            try s.addPlacement(io, alloc, t.screens.active, id, 1, .{
+                .location = .{ .pin = try trackPin(&t, .{ .x = 3, .y = 1 }) },
+            });
+        }
+        t.setCursorPos(5, 1);
+
+        // Each row is the expected y and source y of both images, where
+        // null means that the placement is gone.
+        for ([_][2]?[2]u32{
+            .{ .{ 0, 0 }, .{ 0, 0 } },
+            .{ .{ 0, 10 }, .{ 0, 10 } },
+            .{ null, .{ 0, 20 } },
+            .{ null, .{ 0, 30 } },
+        }) |row| {
+            if (index) try t.index() else try t.scrollUp(1);
+            for ([_]u32{ 1, 2 }, row) |id, expected| {
+                const p_ = s.placements.get(.{
+                    .image_id = id,
+                    .placement_id = .{ .tag = .external, .id = 1 },
+                });
+                const e = expected orelse {
+                    try testing.expect(p_ == null);
+                    continue;
+                };
+                const pt = t.screens.active.pages.pointFromPin(
+                    .active,
+                    p_.?.location.pin.*,
+                ).?;
+                try testing.expectEqual(point.Coordinate{ .x = 3, .y = e[0] }, pt.coord());
+                try testing.expectEqual(e[1], p_.?.source_y);
+            }
+        }
+
+        // Image 1 has an ID so it stays, image 2 goes with its placement.
+        for (0..5) |_| if (index) try t.index() else try t.scrollUp(1);
+        try testing.expectEqual(@as(usize, 0), s.placements.count());
+        try testing.expectEqual(@as(usize, 1), s.images.count());
+        try testing.expect(s.imageById(1) != null);
     }
 }
 
