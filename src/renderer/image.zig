@@ -389,11 +389,6 @@ pub const State = struct {
         return @intCast(placements.len);
     }
 
-    const PrepImageError = error{
-        OutOfMemory,
-        ImageConversionError,
-    };
-
     /// Prepare an image for upload to the GPU.
     fn prepImage(
         self: *State,
@@ -401,7 +396,7 @@ pub const State = struct {
         id: Id,
         generation: u64,
         pending: Image.Pending,
-    ) PrepImageError!void {
+    ) Allocator.Error!void {
         // A screen switch can queue this image for removal and bring it
         // back before the next upload. Reuse it only if the pixels match.
         const gop = try self.images.getOrPut(alloc, id);
@@ -441,7 +436,7 @@ pub const State = struct {
         self: *State,
         alloc: Allocator,
         image: *const terminal.kitty.graphics.Image,
-    ) PrepImageError!void {
+    ) Allocator.Error!void {
         // For animated images this is the current animation frame;
         // the image generation changes whenever the current frame
         // does, so the upload cache stays coherent.
@@ -622,33 +617,7 @@ pub const Image = union(enum) {
             }
         };
 
-        /// Converts the image data and replaces it with a format that can be uploaded to the GPU.
-        /// If the data is already in a format that can be uploaded, this is a
-        /// no-op.
-        /// Use `convertCopy()` to convert and copy in a single-pass, such as for owning the data to upload.
-        fn convertReplace(self: *Image.Pending, alloc: Allocator) wuffs.Error!void {
-            // As things stand, we currently convert all images to RGBA before
-            // uploading to the GPU. This just makes things easier. In the future
-            // we may want to support other formats.
-            if (self.pixel_format == .rgba) return;
-            // If the pending data isn't RGBA we'll need to swizzle it.
-            const data = self.dataSlice();
-            const rgba = try switch (self.pixel_format) {
-                .gray => wuffs.swizzle.gToRgba(alloc, data),
-                .gray_alpha => wuffs.swizzle.gaToRgba(alloc, data),
-                .rgb => wuffs.swizzle.rgbToRgba(alloc, data),
-                .bgr => wuffs.swizzle.bgrToRgba(alloc, data),
-                .rgba => unreachable,
-                .bgra => wuffs.swizzle.bgraToRgba(alloc, data),
-            };
-            alloc.free(data);
-            self.data = rgba.ptr;
-            self.pixel_format = .rgba;
-        }
-
         /// Converts the image data to a copy with a format that can be uploaded to the GPU.
-        /// If the data is already owned, use `convertReplace()` to be a no-op for data already
-        /// in a format that can be uploaded.
         fn convertCopy(self: *const Image.Pending, alloc: Allocator) wuffs.Error!Image {
             // As things stand, we currently convert all images to RGBA before
             // uploading to the GPU. This just makes things easier. In the future
@@ -669,12 +638,6 @@ pub const Image = union(enum) {
                 .data = rgba.ptr,
             } };
             return result;
-        }
-
-        /// Prepare the pending image data for upload to the GPU.
-        /// This doesn't need GPU access so is safe to call any time.
-        fn prepForUpload(self: *Image.Pending, alloc: Allocator) wuffs.Error!void {
-            try self.convertReplace(alloc);
         }
     };
 
@@ -709,7 +672,8 @@ pub const Image = union(enum) {
         };
     }
 
-    /// A placement became visible again before upload processed the unload.
+    /// Undo `markForUnload`, keeping the texture and any pending pixels.
+    /// Does nothing if the image isn't marked for unload.
     fn cancelUnload(self: *Image) void {
         self.* = switch (self.*) {
             .unload_ready => |t| .{ .ready = t },
@@ -772,18 +736,15 @@ pub const Image = union(enum) {
         self: *Image,
         alloc: Allocator,
         api: *const GraphicsAPI,
-    ) (wuffs.Error || error{
+    ) error{
         /// Texture creation failed, usually a GPU memory issue.
         UploadFailed,
-    })!void {
+    }!void {
         assert(self.isPending());
 
         // Get our pending info
-        const p = self.getPendingPointer().?;
-
-        // No error recover is required after this call because it just
-        // converts in place and is idempotent.
-        try p.prepForUpload(alloc);
+        const p = self.getPending().?;
+        assert(p.pixel_format == .rgba);
 
         // Create our texture
         const texture = Texture.init(
@@ -832,19 +793,6 @@ pub const Image = union(enum) {
             .replace,
             .unload_replace,
             => |r| r.texture,
-
-            else => null,
-        };
-    }
-
-    // Same as getPending but returns a pointer instead of a copy.
-    fn getPendingPointer(self: *Image) ?*Pending {
-        return switch (self.*) {
-            .pending => return &self.pending,
-            .unload_pending => return &self.unload_pending,
-
-            .replace => return &self.replace.pending,
-            .unload_replace => return &self.unload_replace.pending,
 
             else => null,
         };
