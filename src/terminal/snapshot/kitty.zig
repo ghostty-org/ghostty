@@ -2031,6 +2031,19 @@ pub fn decodePagePlacements(
     try record_reader.finish();
 }
 
+/// Reclaim anonymous images whose placements couldn't be restored.
+pub fn finishRestore(screen: *TerminalScreen, ready_generation: u64) void {
+    const storage = &screen.kitty_images;
+    const before = storage.images.count();
+    var it = storage.images.iterator();
+    while (it.next()) |entry| {
+        const image = entry.value_ptr;
+        if (image.transmission > ready_generation or image.metadata.placement_count > 0) continue;
+        storage.deleteIfUnusedAnonymous(screen.alloc, entry.key_ptr.*);
+    }
+    if (storage.images.count() != before) storage.markMutated(screen.io);
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 
@@ -2357,6 +2370,8 @@ test "indexed opt-in controls history placements and relative children" {
     try testCommand(&t, "a=t,f=8,i=1,s=1,v=1,q=2", &.{1});
     try testPlace(&t, t.screens.active.pages.pages.first.?, 1, 1, 1, 1);
     try testCommand(&t, "a=T,f=24,i=2,p=2,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 255, 0 });
+    // An anonymous child cannot be placed again if its parent is skipped.
+    try testCommand(&t, "a=T,f=24,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 0, 255 });
     const encoded = try testEncode(&t);
     defer testing.allocator.free(encoded);
     for ([_]bool{ false, true }) |enabled| {
@@ -2365,7 +2380,8 @@ test "indexed opt-in controls history placements and relative children" {
         var restored = try testDecode(encoded, options);
         defer restored.deinit(testing.allocator);
         const storage = &restored.screens.active.kitty_images;
-        try testing.expectEqual(@as(usize, if (enabled) 2 else 0), storage.placements.count());
+        try testing.expectEqual(@as(usize, if (enabled) 3 else 0), storage.placements.count());
+        try testing.expectEqual(@as(usize, if (enabled) 3 else 1), storage.images.count());
         try testing.expectEqual(enabled, storage.imageById(1) != null);
         try testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, storage.imageById(2).?.data.bytes().?);
     }
