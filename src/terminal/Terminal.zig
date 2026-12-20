@@ -3159,6 +3159,10 @@ fn indexScrollWithImages(
     self: *Terminal,
     comptime op: kitty.graphics.ImageStorage.ScrollOp,
 ) !void {
+    // Must be deferred first so that it runs after the scroll state ends.
+    const first_page = self.screens.active.pages.pages.first;
+    defer self.kittyScrollReap(first_page);
+
     var kitty_scroll = self.kittyScrollMarginsBegin(-1, op);
     defer if (kitty_scroll) |*state| state.end();
     switch (op) {
@@ -3178,6 +3182,15 @@ else
             _ = self;
         }
     };
+
+/// Reap kitty image placements if a scroll pruned history. `first_page` is
+/// the first page from before the scroll. Pruning always removes it.
+fn kittyScrollReap(self: *Terminal, first_page: ?*PageList.List.Node) void {
+    @branchHint(.cold);
+    const screen: *Screen = self.screens.active;
+    if (screen.pages.pages.first == first_page) return;
+    screen.kitty_images.reapGarbagePlacements(self.io(), screen);
+}
 
 /// Begin adjusting kitty image placements for a scroll of the
 /// scrolling region by delta rows (negative moves content up). If
@@ -3423,6 +3436,16 @@ pub fn scrollUp(self: *Terminal, count: usize) !void {
     // adjusting around the scroll. Note this wraps scrollUp and NOT
     // deleteLines: kitty scrolls images for SU/IND but leaves them
     // alone for IL/DL.
+    //
+    // The reap must be deferred first so that it runs after the scroll
+    // state ends.
+    const first_page = self.screens.active.pages.pages.first;
+    defer if (comptime build_options.kitty_graphics) {
+        if (self.screens.active.kitty_images.placements.count() != 0) {
+            @branchHint(.unlikely);
+            self.kittyScrollReap(first_page);
+        }
+    };
     var kitty_scroll: ?KittyScrollMargins = null;
     defer if (kitty_scroll) |*state| state.end();
     if (comptime build_options.kitty_graphics) {
