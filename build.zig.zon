@@ -190,8 +190,8 @@
         .apple_sdk = .{ .path = "./pkg/apple-sdk" },
         .android_ndk = .{ .path = "./pkg/android-ndk" },
         .iterm2_themes = .{
-            .url = "https://deps.files.ghostty.org/ghostty-themes-release-20261207-150629-efd3818.tgz",
-            .hash = "N-V-__8AAAsGCQAEFI1TGQgHrP6-PqiN1hn8kEv_6It2dC0X",
+            .url = "https://deps.files.ghostty.org/ghostty-themes-release-20261214-150734-5783bad.tgz",
+            .hash = "N-V-__8AAC0RCQAM8v1K05VqPRxyISHQqDYTdNm6xO3zP5mu",
             .lazy = true,
         },
     },
