@@ -4681,7 +4681,13 @@ pub fn eraseDisplay(
             assert(!self.screens.active.cursor.pending_wrap);
         },
 
-        .scrollback => self.screens.active.eraseHistory(null),
+        .scrollback => {
+            const screen = self.screens.active;
+            screen.eraseHistory(null);
+            if (comptime build_options.kitty_graphics) {
+                screen.kitty_images.deleteUnplacedImages(self.io(), screen.alloc);
+            }
+        },
     }
 }
 
