@@ -510,12 +510,6 @@ pub const ImageStorage = struct {
             p,
         });
 
-        // When we add a placement, take this opportunity to reap garbage.
-        // Garbage are placements that disappeared off scrollback (were
-        // pruned). We don't clear Kitty state in the hot path so we do
-        // this opportunistically here.
-        self.reapGarbagePlacements(io, s);
-
         // The important piece here is that the placement ID needs to
         // be marked internal if it is zero. This allows multiple placements
         // to be added for the same image. If it is non-zero, then it is
@@ -590,10 +584,12 @@ pub const ImageStorage = struct {
     /// once the rows have settled, making the result independent of the
     /// path taken. Every call must be paired with exactly one end().
     ///
-    /// Callers must skip this entirely when the scrolling region is the
-    /// full screen: a full-screen scroll moves placements with their
-    /// anchored rows (possibly into the scrollback) via pin tracking,
-    /// which already matches kitty's marginless scroll behavior.
+    /// If the scrolling region is the full screen, every placement moves
+    /// and only the top is clipped, since that's the only edge whose rows
+    /// are lost. Callers only need this to scroll up without scrollback.
+    /// Other full-screen scrolls move placements with their anchored rows
+    /// (possibly into the scrollback) via pin tracking, which already
+    /// matches kitty's marginless scroll behavior.
     pub fn scrollMarginsBegin(
         self: *ImageStorage,
         io: std.Io,
@@ -607,6 +603,10 @@ pub const ImageStorage = struct {
 
         const top: i64 = t.scrolling_region.top;
         const bottom: i64 = t.scrolling_region.bottom;
+        const full_screen = t.scrolling_region.top == 0 and
+            t.scrolling_region.bottom == t.rows - 1 and
+            t.scrolling_region.left == 0 and
+            t.scrolling_region.right == t.cols - 1;
 
         var mutated = false;
         var it = self.placements.iterator();
@@ -646,25 +646,30 @@ pub const ImageStorage = struct {
                 const image = self.images.get(entry.key_ptr.image_id) orelse break :inside;
                 const grid = p.gridSize(image, t);
 
-                // Unknown geometry (e.g. pixel sizes not yet reported)
-                // means we can't know the extent, so we can't consider
-                // the placement contained.
-                if (grid.rows == 0 or grid.cols == 0) break :inside;
+                if (!full_screen) {
+                    // Unknown geometry (e.g. pixel sizes not yet reported)
+                    // means we can't know the extent, so we can't consider
+                    // the placement contained.
+                    if (grid.rows == 0 or grid.cols == 0) break :inside;
 
-                // Only placements entirely within the scrolling region
-                // move. Kitty only has top/bottom margins so it only
-                // checks rows; the column check is our generalization
-                // for left/right margins and is trivially true for
-                // full-width regions.
-                if (y < top or y + grid.rows - 1 > bottom) break :inside;
-                const x: i64 = coord.x;
-                if (x < t.scrolling_region.left or
-                    @min(x + grid.cols - 1, @as(i64, t.cols) - 1) > t.scrolling_region.right) break :inside;
+                    // Only placements entirely within the scrolling region
+                    // move. Kitty only has top/bottom margins so it only
+                    // checks rows; the column check is our generalization
+                    // for left/right margins and is trivially true for
+                    // full-width regions.
+                    if (y < top or y + grid.rows - 1 > bottom) break :inside;
+                    const x: i64 = coord.x;
+                    if (x < t.scrolling_region.left or
+                        @min(x + grid.cols - 1, @as(i64, t.cols) - 1) > t.scrolling_region.right) break :inside;
+                }
 
                 const new_y: i64 = y + delta;
-                const rows: i64 = grid.rows;
+                const rows: i64 = @max(1, grid.rows);
                 const top_clip: i64 = @max(0, top - new_y);
-                const bottom_clip: i64 = @max(0, new_y + rows - 1 - bottom);
+                const bottom_clip: i64 = if (full_screen)
+                    0
+                else
+                    @max(0, new_y + rows - 1 - bottom);
                 const visible: bool = clip: {
                     if (top_clip >= rows or bottom_clip >= rows) break :clip false;
 
@@ -673,7 +678,7 @@ pub const ImageStorage = struct {
                             image,
                             t,
                             @intCast(top_clip),
-                            grid.rows,
+                            @intCast(rows),
                         )) break :clip false;
                         mutated = true;
                         final_y = top;
@@ -685,7 +690,7 @@ pub const ImageStorage = struct {
                             image,
                             t,
                             @intCast(bottom_clip),
-                            grid.rows,
+                            @intCast(rows),
                         )) break :clip false;
                         mutated = true;
                     }
@@ -696,7 +701,7 @@ pub const ImageStorage = struct {
 
                 // Scrolled or clipped entirely out of the region: the
                 // placement is deleted, like kitty. The image itself is
-                // retained for future placements.
+                // retained for future placements unless it's anonymous.
                 if (!visible) {
                     self.removePlacement(s, entry);
                     mutated = true;
@@ -733,7 +738,12 @@ pub const ImageStorage = struct {
     /// Virtual and relative placements have no tracked screen location and
     /// are never pruned themselves. Kitty removes placements once they
     /// scroll out of retained history.
-    fn reapGarbagePlacements(
+    ///
+    /// We don't do this while scrolling because that is a hot path. Call
+    /// it before a command looks up, adds or places an image instead, so
+    /// that the command never sees, or evicts a usable image to make room
+    /// for, something that can't be shown again.
+    pub fn reapGarbagePlacements(
         self: *ImageStorage,
         io: std.Io,
         s: *terminal.Screen,
@@ -814,14 +824,27 @@ pub const ImageStorage = struct {
         var it = self.placements.iterator();
         while (it.next()) |entry| {
             if (entry.key_ptr.image_id != image_id) continue;
-            self.removePlacement(s, entry);
+            self.removePlacementKeepImage(s, entry);
         }
     }
 
-    /// Remove a placement by its map entry, releasing any tracked pin
-    /// and keeping the image's placement count in sync. The entry must
+    /// Remove a placement by its map entry. If this was the last placement
+    /// of an anonymous image, the image is deleted too. The entry must
     /// point into the placements map (via iteration or getEntry).
     fn removePlacement(
+        self: *ImageStorage,
+        s: *terminal.Screen,
+        entry: PlacementMap.Entry,
+    ) void {
+        const image_id = entry.key_ptr.image_id;
+        self.removePlacementKeepImage(s, entry);
+        self.deleteIfUnusedAnonymous(s.alloc, image_id);
+    }
+
+    /// Remove a placement by its map entry, releasing any tracked pin
+    /// and keeping the image's placement count in sync. Only use this
+    /// when the caller goes on to replace or delete the image itself.
+    fn removePlacementKeepImage(
         self: *ImageStorage,
         s: *terminal.Screen,
         entry: PlacementMap.Entry,
@@ -915,19 +938,11 @@ pub const ImageStorage = struct {
     /// parent itself, and the resulting ancestor chain must be acyclic
     /// and within parent_chain_limit.
     pub fn resolveParent(
-        self: *ImageStorage,
-        io: std.Io,
-        s: *terminal.Screen,
+        self: *const ImageStorage,
         child: ?PlacementKey,
         parent_image_id: u32,
         parent_placement_id: u32,
     ) ParentError!PlacementKey {
-        // Reap placements whose content has been pruned from history
-        // before resolving: a pruned parent must be reported as missing,
-        // not accepted and then immediately reaped by addPlacement's own
-        // sweep, which would store an orphan.
-        self.reapGarbagePlacements(io, s);
-
         // If the parent doesn't exist we're already failed.
         if (!self.images.contains(parent_image_id)) {
             return error.ParentImageNotFound;
@@ -1382,14 +1397,26 @@ pub const ImageStorage = struct {
         // their images are reclaimable too.
         self.deleteVisiblePlacements(alloc, t, true);
         _ = self.removeOrphans(t.screens.active, null);
-        var image_it = self.images.iterator();
-        while (image_it.next()) |entry| {
-            self.deleteIfUnused(alloc, entry.key_ptr.*);
-        }
+        self.deleteUnplacedImages(io, alloc);
 
         // Mark mutated only if things changed.
         if (self.placements.count() != placements_before or
             self.images.count() != images_before) self.markMutated(io);
+    }
+
+    /// Delete every image that has no placement, even if it was sent with
+    /// an ID. Terminal clears (ED2 and ED3) do this, like Kitty.
+    pub fn deleteUnplacedImages(
+        self: *ImageStorage,
+        io: std.Io,
+        alloc: Allocator,
+    ) void {
+        const images_before = self.images.count();
+        var it = self.images.iterator();
+        while (it.next()) |entry| {
+            self.deleteIfUnused(alloc, entry.key_ptr.*);
+        }
+        if (self.images.count() != images_before) self.markMutated(io);
     }
 
     /// Delete placements, images.
@@ -1677,6 +1704,7 @@ pub const ImageStorage = struct {
         // unmatched selector must not free otherwise-unreferenced image data.
         // https://sw.kovidgoyal.net/kitty/graphics-protocol/#deleting-images
         if (delete_unused and matched) self.deleteIfUnused(alloc, image_id);
+        self.deleteIfUnusedAnonymous(alloc, image_id);
     }
 
     /// Delete an animation frame (d=f/F). Deletes never produce
@@ -1796,12 +1824,12 @@ pub const ImageStorage = struct {
             }
         }
         const before = self.images.count();
-        // Drop the placements first in a single pass, including relative
-        // children of indexed parents. Keep any non-indexed image data.
+        // Remove indexed placements before deleting the images below.
+        // Reap orphaned children afterwards, keeping named RGB images.
         var placements = self.placements.iterator();
         while (placements.next()) |entry| {
             const image = self.images.getPtr(entry.key_ptr.image_id) orelse continue;
-            if (image.isIndexed()) self.removePlacement(screen, entry);
+            if (image.isIndexed()) self.removePlacementKeepImage(screen, entry);
         }
         var images = self.images.iterator();
         while (images.next()) |entry| {
@@ -1811,6 +1839,14 @@ pub const ImageStorage = struct {
             _ = self.removeOrphans(screen, null);
             self.markMutated(screen.io);
         }
+    }
+
+    /// Delete an image if it is unused and was sent without an ID or
+    /// number. The client never learns the ID we assign to such an image,
+    /// so it can't place it again.
+    pub fn deleteIfUnusedAnonymous(self: *ImageStorage, alloc: Allocator, image_id: u32) void {
+        const img = self.images.getPtr(image_id) orelse return;
+        if (img.metadata.implicit_id) self.deleteIfUnused(alloc, image_id);
     }
 
     /// Delete an image if it is unused.
@@ -1933,7 +1969,7 @@ pub const ImageStorage = struct {
             var p_it = self.placements.iterator();
             while (p_it.next()) |entry| {
                 if (entry.key_ptr.image_id == c.id) {
-                    self.removePlacement(s, entry);
+                    self.removePlacementKeepImage(s, entry);
                 }
             }
 
@@ -2269,19 +2305,38 @@ pub const ImageStorage = struct {
         ) bool {
             assert(count > 0 and count < span);
             const src = self.sourceRect(image);
-            const crop: u32 = if (self.rows > 0)
-                // Scaled placement: each grid row shows an equal
-                // fraction of the source.
-                @intCast(@as(u64, src.height) * count / span)
-            else
-                // Native size: each grid row shows one cell height of
-                // source pixels (kitty does the same).
-                saturatingMul(t.height_px / t.rows, count);
+
+            // Determine how many pixels to crop off the top of our source.
+            // We're clipping rows on the screen but the image may be scaled,
+            // so we need to find how many displayed pixels are in those rows
+            // and then convert that back to source pixels.
+            const crop: u32 = crop: {
+                const displayed = self.pixelSize(image, t).height;
+                const clipped = saturatingMul(
+                    t.height_px / t.rows,
+                    count,
+                ) -| self.cellOffset(t).y;
+
+                // Our height comes from the source, so always remove
+                // something or we'd never get smaller.
+                if (self.rows == 0) break :crop @max(1, scaleDimension(
+                    clipped,
+                    src.height,
+                    displayed,
+                ));
+
+                // Cell size is unknown, so split the source by rows.
+                if (displayed == 0) break :crop @intCast(@as(u64, src.height) * count / span);
+
+                break :crop @intCast(@as(u64, src.height) * clipped / displayed);
+            };
             if (crop >= src.height) return false;
             self.source_x = src.x;
             self.source_y = src.y + crop;
             self.source_width = src.width;
             self.source_height = src.height - crop;
+            // The offset was in the first row, which is now clipped.
+            self.y_offset = 0;
             if (self.rows > 0) self.rows -= count;
             return true;
         }
@@ -2306,13 +2361,23 @@ pub const ImageStorage = struct {
                 self.source_height = src.height - crop;
                 self.rows -= count;
             } else {
-                // The remaining rows can show this many source pixels,
-                // with the first cell losing cellOffset pixels to the
-                // placement's y offset.
-                const visible = saturatingMul(t.height_px / t.rows, span - count);
-                const offset = self.cellOffset(t).y;
-                if (visible <= offset) return false;
-                self.source_height = @min(src.height, visible - offset);
+                self.source_height = height: {
+                    // The remaining rows can show this many displayed pixels,
+                    // with the first cell losing cellOffset pixels to the
+                    // placement's y offset. The image is scaled if it has
+                    // columns, so convert that to source pixels.
+                    const visible = saturatingMul(
+                        t.height_px / t.rows,
+                        span - count,
+                    ) -| self.cellOffset(t).y;
+                    const height = std.math.divTrunc(
+                        u64,
+                        @as(u64, visible) * src.height,
+                        self.pixelSize(image, t).height,
+                    ) catch return false;
+                    if (height == 0) return false;
+                    break :height @intCast(@min(height, src.height));
+                };
             }
             self.source_x = src.x;
             self.source_y = src.y;
@@ -2449,7 +2514,7 @@ test "storage: replacing placement releases tracked pin" {
     );
 }
 
-test "storage: adding placement reclaims garbage placements" {
+test "storage: reap reclaims garbage placements" {
     const testing = std.testing;
     const alloc = testing.allocator;
     const io = testing.io;
@@ -2466,6 +2531,7 @@ test "storage: adding placement reclaims garbage placements" {
         .location = .{ .pin = old_pin },
     });
     old_pin.garbage = true;
+    s.reapGarbagePlacements(io, t.screens.active);
 
     const new_pin = try trackPin(&t, .{ .x = 1, .y = 1 });
     try s.addPlacement(io, alloc, t.screens.active, 1, 0, .{
@@ -2484,6 +2550,74 @@ test "storage: adding placement reclaims garbage placements" {
             .placement_id = .{ .tag = .internal, .id = 1 },
         }).?.location.pin,
     );
+}
+
+test "storage: reaping a pruned placement frees its anonymous image" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+
+    // Image 1 was sent with an ID, image 2 without one.
+    try s.addImage(io, alloc, t.screens.active, .{ .id = 1 });
+    try s.addImage(io, alloc, t.screens.active, .{
+        .id = 2,
+        .metadata = .{ .implicit_id = true },
+    });
+    for ([_]u32{ 1, 2 }) |id| {
+        const pin = try trackPin(&t, .{ .x = 0, .y = 0 });
+        try s.addPlacement(io, alloc, t.screens.active, id, 0, .{
+            .location = .{ .pin = pin },
+        });
+        pin.garbage = true;
+    }
+
+    s.reapGarbagePlacements(io, t.screens.active);
+    try testing.expectEqual(@as(usize, 0), s.placements.count());
+    try testing.expect(s.imageById(1) != null);
+    try testing.expect(s.imageById(2) == null);
+}
+
+test "storage: reaping a pruned parent frees anonymous child images" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+    var t = try terminal.Terminal.init(io, alloc, .{ .cols = 3, .rows = 3 });
+    defer t.deinit(alloc);
+
+    var s: ImageStorage = .{};
+    defer s.deinit(alloc, t.screens.active);
+
+    // Image 1 is the parent. Image 2 was sent without an ID and image 3
+    // with one. Their only placements are children of image 1's.
+    for ([_]u32{ 1, 3 }) |id| try s.addImage(io, alloc, t.screens.active, .{ .id = id });
+    try s.addImage(io, alloc, t.screens.active, .{
+        .id = 2,
+        .metadata = .{ .implicit_id = true },
+    });
+    const pin = try trackPin(&t, .{ .x = 0, .y = 0 });
+    try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+        .location = .{ .pin = pin },
+    });
+    for ([_]u32{ 2, 3 }) |id| {
+        try s.addPlacement(io, alloc, t.screens.active, id, 1, .{
+            .location = .{ .relative = .{ .parent = .{
+                .image_id = 1,
+                .placement_id = .{ .tag = .external, .id = 1 },
+            } } },
+        });
+    }
+    pin.garbage = true;
+
+    s.reapGarbagePlacements(io, t.screens.active);
+    try testing.expectEqual(@as(usize, 0), s.placements.count());
+    try testing.expect(s.imageById(1) != null);
+    try testing.expect(s.imageById(2) == null);
+    try testing.expect(s.imageById(3) != null);
 }
 
 test "storage: placement count limit permits replacement" {
@@ -3348,6 +3482,24 @@ test "storage: erase scrollback removes placements in history" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
         .location = .{ .pin = try trackPin(&t, .{ .y = 0 }) },
     });
+
+    // Images 3 and 4 were sent without an ID. Image 3 has its own
+    // placement in history and image 4 is a child of image 1's.
+    for ([_]u32{ 3, 4 }) |id| try s.addImage(io, alloc, t.screens.active, .{
+        .id = id,
+        .width = 1,
+        .height = 1,
+        .metadata = .{ .implicit_id = true },
+    });
+    try s.addPlacement(io, alloc, t.screens.active, 3, 1, .{
+        .location = .{ .pin = try trackPin(&t, .{ .x = 1, .y = 0 }) },
+    });
+    try s.addPlacement(io, alloc, t.screens.active, 4, 1, .{
+        .location = .{ .relative = .{ .parent = .{
+            .image_id = 1,
+            .placement_id = .{ .tag = .external, .id = 1 },
+        } } },
+    });
     try t.scrollUp(1);
     try s.addImage(io, alloc, t.screens.active, .{ .id = 2, .width = 1, .height = 1 });
     try s.addPlacement(io, alloc, t.screens.active, 2, 1, .{
@@ -3362,6 +3514,10 @@ test "storage: erase scrollback removes placements in history" {
         .image_id = 2,
         .placement_id = .{ .tag = .external, .id = 1 },
     }));
+
+    // Unplaced images are freed whether or not they have an ID, like ED2.
+    try testing.expectEqual(@as(usize, 1), s.images.count());
+    try testing.expect(s.imageById(2) != null);
 }
 
 test "storage: partial history erase keeps later history placements" {
@@ -4581,6 +4737,156 @@ test "storage: scroll without margins moves placement into scrollback" {
     ) == null);
     const pt = t.screens.active.pages.pointFromPin(.screen, p.location.pin.*).?;
     try testing.expectEqual(point.Coordinate{ .x = 0, .y = 0 }, pt.coord());
+}
+
+test "storage: scroll that prunes history frees anonymous images" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // Scroll by index and by SU, and never run another graphics command.
+    for ([_]bool{ true, false }) |index| {
+        var t = try terminal.Terminal.init(io, alloc, .{
+            .cols = 10,
+            .rows = 5,
+            .max_scrollback_lines = 1,
+        });
+        defer t.deinit(alloc);
+        t.width_px = 100;
+        t.height_px = 50;
+
+        const s = &t.screens.active.kitty_images;
+        try s.addImage(io, alloc, t.screens.active, .{
+            .id = 1,
+            .metadata = .{ .implicit_id = true },
+        });
+        try s.addPlacement(io, alloc, t.screens.active, 1, 0, .{
+            .location = .{ .pin = try trackPin(&t, .{}) },
+        });
+
+        const page_rows = t.screens.active.pages.pages.first.?.capacity().rows;
+        t.setCursorPos(5, 1);
+        for (0..@as(usize, page_rows) * 2) |_| {
+            if (index) try t.index() else try t.scrollUp(1);
+        }
+        try testing.expectEqual(@as(usize, 0), s.placements.count());
+        try testing.expectEqual(@as(usize, 0), s.images.count());
+    }
+}
+
+test "storage: scroll without scrollback clips and deletes at the top" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // The alt screen scrolls in place for index and by window for SU.
+    for ([_]bool{ true, false }) |index| {
+        var t = try terminal.Terminal.init(io, alloc, .{
+            .cols = 10,
+            .rows = 5,
+            .max_scrollback_bytes = 0,
+        });
+        defer t.deinit(alloc);
+        t.width_px = 100;
+        t.height_px = 50;
+
+        // Image 1 is 2 rows and image 2 is 8 rows, more than the screen.
+        const s = &t.screens.active.kitty_images;
+        for ([_]u32{ 1, 2 }, [_]u32{ 20, 80 }) |id, height| {
+            try s.addImage(io, alloc, t.screens.active, .{
+                .id = id,
+                .width = 10,
+                .height = height,
+                .metadata = .{ .implicit_id = id == 2 },
+            });
+            try s.addPlacement(io, alloc, t.screens.active, id, 1, .{
+                .location = .{ .pin = try trackPin(&t, .{ .x = 3, .y = 1 }) },
+            });
+        }
+        t.setCursorPos(5, 1);
+
+        // Each row is the expected y and source y of both images, where
+        // null means that the placement is gone.
+        for ([_][2]?[2]u32{
+            .{ .{ 0, 0 }, .{ 0, 0 } },
+            .{ .{ 0, 10 }, .{ 0, 10 } },
+            .{ null, .{ 0, 20 } },
+            .{ null, .{ 0, 30 } },
+        }) |row| {
+            if (index) try t.index() else try t.scrollUp(1);
+            for ([_]u32{ 1, 2 }, row) |id, expected| {
+                const p_ = s.placements.get(.{
+                    .image_id = id,
+                    .placement_id = .{ .tag = .external, .id = 1 },
+                });
+                const e = expected orelse {
+                    try testing.expect(p_ == null);
+                    continue;
+                };
+                const pt = t.screens.active.pages.pointFromPin(
+                    .active,
+                    p_.?.location.pin.*,
+                ).?;
+                try testing.expectEqual(point.Coordinate{ .x = 3, .y = e[0] }, pt.coord());
+                try testing.expectEqual(e[1], p_.?.source_y);
+            }
+        }
+
+        // Image 1 has an ID so it stays, image 2 goes with its placement.
+        for (0..5) |_| if (index) try t.index() else try t.scrollUp(1);
+        try testing.expectEqual(@as(usize, 0), s.placements.count());
+        try testing.expectEqual(@as(usize, 1), s.images.count());
+        try testing.expect(s.imageById(1) != null);
+    }
+}
+
+test "storage: scroll margins clips a placement scaled by its columns" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // A 40x80 image shown in 2 columns is 20x40, so 4 rows and every
+    // displayed pixel is 2 source pixels.
+    for ([_]struct {
+        up: bool,
+        y_offset: u32 = 0,
+        source_y: u32,
+        source_height: u32,
+    }{
+        .{ .up = true, .source_y = 20, .source_height = 60 },
+        .{ .up = false, .source_y = 0, .source_height = 60 },
+        // The offset makes it 5 rows. It leaves with the first row.
+        .{ .up = true, .y_offset = 5, .source_y = 10, .source_height = 70 },
+        .{ .up = false, .y_offset = 5, .source_y = 0, .source_height = 70 },
+    }) |c| {
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 8 });
+        defer t.deinit(alloc);
+        t.width_px = 100;
+        t.height_px = 80;
+
+        const s = &t.screens.active.kitty_images;
+        try s.addImage(io, alloc, t.screens.active, .{ .id = 1, .width = 40, .height = 80 });
+        try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+            .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 1 }) },
+            .columns = 2,
+            .y_offset = c.y_offset,
+        });
+        const key: ImageStorage.PlacementKey = .{
+            .image_id = 1,
+            .placement_id = .{ .tag = .external, .id = 1 },
+        };
+        const rows = s.placements.get(key).?.gridSize(s.imageById(1).?, &t).rows;
+
+        // The region fits the image exactly.
+        t.setTopAndBottomMargin(2, rows + 1);
+        if (c.up) try t.scrollUp(1) else t.scrollDown(1);
+
+        const p = s.placements.get(key).?;
+        try testing.expectEqual(c.source_y, p.source_y);
+        try testing.expectEqual(c.source_height, p.source_height);
+        try testing.expectEqual(if (c.up) 0 else c.y_offset, p.y_offset);
+        try testing.expectEqual(rows - 1, p.gridSize(s.imageById(1).?, &t).rows);
+    }
 }
 
 test "storage: scroll margins large scroll deletes inside placement" {

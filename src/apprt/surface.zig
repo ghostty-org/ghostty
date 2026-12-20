@@ -67,7 +67,7 @@ pub const Message = union(enum) {
     report_title: ReportTitleStyle,
 
     /// Resize the window to the given grid size, as requested by the
-    /// running program (CSI 8 t).
+    /// running program (CSI 8 t or DECCOLM).
     resize_window: terminal.StreamAction.ResizeWindow,
 
     /// Set the mouse shape.

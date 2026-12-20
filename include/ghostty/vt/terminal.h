@@ -1669,7 +1669,7 @@ typedef void (*GhosttyTerminalResetFn)(GhosttyTerminal terminal,
 typedef enum GHOSTTY_ENUM_TYPED {
   /**
    * Resize the window's text area to a size in rows and columns
-   * (CSI 8 ; rows ; columns t). The value is in `value.grid`.
+   * (CSI 8 ; rows ; columns t or DECCOLM). The value is in `value.grid`.
    */
   GHOSTTY_TERMINAL_RESIZE_WINDOW_GRID = 0,
   GHOSTTY_TERMINAL_RESIZE_WINDOW_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
@@ -1715,12 +1715,17 @@ typedef struct {
  * Callback function type for window resize requests.
  *
  * Called synchronously when the running program asks to resize the window,
- * such as with CSI 8 ; rows ; columns t. Check `request->tag` first, because
- * more kinds of requests may be reported in later versions. The terminal is
- * not resized by this: you decide whether to allow the request,
- * and if so resizes its window and the terminal. Letting any
+ * such as with CSI 8 ; rows ; columns t or DECCOLM. Check `request->tag`
+ * first, because more kinds of requests may be reported in later versions.
+ * The terminal is not resized by this: you decide whether to allow the
+ * request, and if so resize your window and the terminal. Letting any
  * program resize the window is a nuisance at best, so consider making this
  * opt-in for users.
+ *
+ * If you allow the request, call ghostty_terminal_resize() from within this
+ * callback. The rest of the same ghostty_terminal_vt_write() then uses the new
+ * size. Programs that use DECCOLM often draw right after it, so resizing
+ * later leaves their output laid out at the old width.
  *
  * @param terminal The terminal handle
  * @param userdata The userdata pointer set via GHOSTTY_TERMINAL_OPT_USERDATA
@@ -2645,8 +2650,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
 
   /**
    * Callback invoked when the running program asks to resize the window,
-   * such as with CSI 8 ; rows ; columns t. Set to NULL to ignore resize
-   * requests.
+   * such as with CSI 8 ; rows ; columns t or DECCOLM. Set to NULL to ignore
+   * resize requests.
    *
    * Input type: GhosttyTerminalResizeWindowFn
    */

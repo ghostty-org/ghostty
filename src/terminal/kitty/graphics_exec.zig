@@ -252,7 +252,11 @@ fn transmit(
 
     // If the loaded image was assigned its ID automatically, not based
     // on a number or explicitly specified ID, then we don't respond.
-    if (load.image.metadata.implicit_id) return .{};
+    // If it also wasn't placed then nothing can ever show it, so drop it.
+    if (load.image.metadata.implicit_id) {
+        storage.deleteIfUnusedAnonymous(alloc, load.image.id);
+        return .{};
+    }
 
     // After the image is added, set the ID in case it changed.
     // The resulting image number and placement ID never change.
@@ -289,8 +293,11 @@ fn display(
         return result;
     }
 
-    // Verify the requested image exists if we have an ID
+    // Anything pruned from history must be reported as missing.
     const storage = &terminal.screens.active.kitty_images;
+    storage.reapGarbagePlacements(io, terminal.screens.active);
+
+    // Verify the requested image exists if we have an ID
     const img_: ?Image = if (d.image_id != 0)
         storage.imageById(d.image_id)
     else
@@ -335,8 +342,6 @@ fn display(
         } else null;
 
         const parent = storage.resolveParent(
-            io,
-            terminal.screens.active,
             child,
             d.parent_id,
             d.parent_placement_id,
@@ -1190,6 +1195,7 @@ fn loadAndAddImage(
     var img = try loading.complete(alloc);
     errdefer img.deinit(alloc);
     if (replaced) |id| deleteReplacedImage(io, alloc, terminal, id);
+    storage.reapGarbagePlacements(io, terminal.screens.active);
     try storage.addImage(io, alloc, terminal.screens.active, img);
 
     // Get our display settings
@@ -2621,19 +2627,19 @@ test "kittygfx implicit id assignment does not replace client image" {
         try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
     }
 
-    // Transmit without an ID or number: no response, and the counter
+    // Transmit and place without an ID or number: no response, and the counter
     // skips over the in-use ID instead of replacing that image.
     {
         const cmd = try command.Parser.parseString(
             alloc,
-            "a=t,f=24,s=1,v=1;AAD/",
+            "a=T,f=24,s=1,v=1,C=1;AAD/",
         );
         defer cmd.deinit(alloc);
         try testing.expect(execute(io, alloc, &t, &cmd) == null);
     }
 
     try testing.expectEqual(@as(usize, 2), storage.images.count());
-    try testing.expectEqual(@as(usize, 1), storage.placements.count());
+    try testing.expectEqual(@as(usize, 2), storage.placements.count());
     try testing.expectEqualSlices(
         u8,
         &.{ 255, 0, 0 },
@@ -2642,6 +2648,66 @@ test "kittygfx implicit id assignment does not replace client image" {
     const implicit = storage.imageById(2147483648).?;
     try testing.expect(implicit.metadata.implicit_id);
     try testing.expectEqualSlices(u8, &.{ 0, 0, 255 }, implicit.data.bytes().?);
+}
+
+test "kittygfx anonymous image is freed with its last placement" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // Each command leaves the anonymous image without a placement.
+    for ([_][]const u8{
+        "a=d,d=a",
+        "a=d,d=c",
+        "a=d,d=p,x=1,y=1",
+        "a=d,d=q,x=1,y=1,z=0",
+        "a=d,d=x,x=1",
+        "a=d,d=y,y=1",
+        "a=d,d=z,z=0",
+    }) |delete_cmd| {
+        var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+        defer t.deinit(alloc);
+        t.width_px = 50;
+        t.height_px = 50;
+        const storage = &t.screens.active.kitty_images;
+
+        // Image 1 has an ID, so it must survive without a placement.
+        for ([_][]const u8{
+            "a=T,f=24,s=1,v=1,i=1,C=1;/wAA",
+            "a=T,f=24,s=1,v=1,C=1;AAD/",
+            delete_cmd,
+        }) |str| {
+            const cmd = try command.Parser.parseString(alloc, str);
+            defer cmd.deinit(alloc);
+            _ = execute(io, alloc, &t, &cmd);
+        }
+
+        try testing.expectEqual(@as(usize, 0), storage.placements.count());
+        try testing.expectEqual(@as(usize, 1), storage.images.count());
+        try testing.expect(storage.imageById(1) != null);
+        try testing.expectEqual(@as(usize, 3), storage.total_bytes);
+    }
+}
+
+test "kittygfx anonymous image that is never placed is not stored" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    for ([_][]const u8{
+        "a=t,f=24,s=1,v=1;/wAA",
+        "a=T,f=24,s=1,v=1,P=9,Q=1;/wAA", // missing parent
+    }) |str| {
+        const cmd = try command.Parser.parseString(alloc, str);
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd) == null);
+        const storage = &t.screens.active.kitty_images;
+        try testing.expectEqual(@as(usize, 0), storage.images.count());
+        try testing.expectEqual(@as(usize, 0), storage.total_bytes);
+    }
 }
 
 test "kittygfx relative placement with missing parent image" {
@@ -4174,6 +4240,34 @@ test "kittygfx indexed images ignore playback and reject frames and composition"
     try testing.expect(storage.imageById(1).?.animation == null);
     try testing.expect(storage.imageById(2).?.animation == null);
     try testing.expectEqual(4, storage.total_bytes);
+}
+
+test "kittygfx disabling indexed images frees anonymous images and orphaned children" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    var t = try Terminal.init(testing.io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsIndexed(true);
+    t.width_px = 50;
+    t.height_px = 50;
+    var stream = t.vtStream();
+    defer stream.deinit();
+
+    // An anonymous indexed image and an indexed parent with two RGB
+    // children. Only the child with an explicit ID can be placed again.
+    stream.nextSlice("\x1b_Ga=T,f=16,s=1,v=1,C=1,q=2;AYA=\x1b\\" ++
+        "\x1b_Ga=T,f=8,i=1,p=1,s=1,v=1,C=1,q=2;AQ==\x1b\\" ++
+        "\x1b_Ga=T,f=24,P=1,Q=1,s=1,v=1,q=2;/wAA\x1b\\" ++
+        "\x1b_Ga=T,f=24,i=2,P=1,Q=1,s=1,v=1,q=2;AP8A\x1b\\");
+    const storage = &t.screens.active.kitty_images;
+    try testing.expectEqual(4, storage.placements.count());
+    try testing.expectEqual(9, storage.total_bytes);
+
+    t.setKittyGraphicsIndexed(false);
+    try testing.expectEqual(0, storage.placements.count());
+    try testing.expectEqual(1, storage.images.count());
+    try testing.expectEqual(3, storage.total_bytes);
+    try testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, storage.imageById(2).?.data.bytes().?);
 }
 
 test "kittygfx loading limits revoke indexed images and abandon replacements" {

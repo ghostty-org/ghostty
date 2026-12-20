@@ -3085,6 +3085,12 @@ keybind: Keybinds = .{},
 /// than 40 columns by 10 rows are raised to that size so that a program
 /// can't shrink the window to hide its output.
 ///
+/// This also allows DECCOLM (DEC mode 3) to resize the window to 80 or
+/// 132 columns.
+///
+/// The window resizes shortly after the request, so a program that draws
+/// immediately may still draw at the old size.
+///
 /// The request is ignored if the terminal is in a split, in a window with
 /// multiple tabs, or the quick terminal, or if the window manager controls
 /// the window size, such as when it is fullscreen, maximized, or tiled.
