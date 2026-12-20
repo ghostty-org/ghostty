@@ -406,6 +406,7 @@ pub const RenderSurface = extern struct {
         errdefer planes.deinit();
 
         var err_: ?*glib.Error = null;
+        defer if (err_) |err| err.free();
         const texture = builder.build(
             dmabufDestroy,
             planes,
