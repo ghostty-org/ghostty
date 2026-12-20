@@ -93,7 +93,7 @@ pub const Pattern = opaque {
                 return true;
             }
 
-            return c.FcPatternIterNext(self.pat, @ptrCast(&self.iter)) == c.FcTrue;
+            return c.FcPatternIterNext(self.pat, &self.iter.?) == c.FcTrue;
         }
 
         pub fn object(self: *ObjectIterator) []const u8 {
