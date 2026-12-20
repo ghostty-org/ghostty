@@ -629,7 +629,7 @@ fn completeAnimationFrame(
         frame_img.data = .{ .complete = rgba };
         frame_img.format = .rgba;
     }
-    storage.convertImageToRgba(io, alloc, img) catch |err| {
+    storage.convertImageToRgba(io, alloc, terminal.screens.active, img) catch |err| {
         encodeError(&result, err);
         return result;
     };
@@ -935,6 +935,7 @@ fn composeAnimation(
     storage.convertImageToRgba(
         io,
         alloc,
+        terminal.screens.active,
         img,
     ) catch |err| {
         encodeError(&result, err);
@@ -3897,6 +3898,39 @@ test "kittygfx animation: compose errors" {
         const resp = execute(io, alloc, &t, &cmd).?;
         try testing.expect(!resp.ok());
         try testing.expectEqualStrings(case.message, resp.message);
+    }
+}
+
+test "kittygfx animation: RGBA conversion respects the storage limit" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+    t.setKittyGraphicsSizeLimit(alloc, 6);
+    const storage = &t.screens.active.kitty_images;
+    {
+        const cmd = try command.Parser.parseString(
+            alloc,
+            "a=t,f=24,s=2,v=1,i=1;AAAAAAAA",
+        );
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
+
+    // Both commands convert the 6 byte RGB image to 8 bytes of RGBA.
+    const inputs = [_][]const u8{
+        "a=f,i=1,f=24,s=1,v=1,r=1;AAAA",
+        "a=c,i=1,r=1,c=1,w=1,h=1,x=1",
+    };
+    for (inputs) |input| {
+        const cmd = try command.Parser.parseString(alloc, input);
+        defer cmd.deinit(alloc);
+        const resp = execute(io, alloc, &t, &cmd).?;
+        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+        try testing.expectEqual(@as(usize, 6), storage.total_bytes);
+        try testing.expectEqual(.rgb, storage.imageById(1).?.format);
     }
 }
 

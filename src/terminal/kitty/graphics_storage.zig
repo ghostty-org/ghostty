@@ -1117,8 +1117,8 @@ pub const ImageStorage = struct {
     /// Get a mutable pointer to a stored image, by ID or (newest by)
     /// number, following the protocol's id/number addressing. Used by
     /// the animation commands, which mutate images in place. The
-    /// pointer is invalidated by any operation that adds or removes
-    /// images.
+    /// pointer is invalidated by any operation that adds images or
+    /// removes this one.
     pub fn imagePtrByIdOrNumber(
         self: *const ImageStorage,
         image_id: u32,
@@ -1165,14 +1165,18 @@ pub const ImageStorage = struct {
         self: *ImageStorage,
         io: std.Io,
         alloc: Allocator,
+        s: *terminal.Screen,
         img: *Image,
     ) Allocator.Error!void {
         if (img.format == .rgba) return;
         const old = img.data.bytes() orelse return;
 
+        const growth = old.len / command.Transmission.formatBpp(img.format) * 4 - old.len;
+        try self.reserveAnimationBytes(io, alloc, s, img.id, growth);
+        errdefer self.releaseAnimationBytes(growth);
+
         const rgba = try pixel.rgbaFromFormat(alloc, img.format, old);
-        self.total_bytes -= old.len;
-        self.total_bytes += rgba.len;
+        assert(rgba.len == old.len + growth);
         img.data.deinit(alloc);
         img.data = .{ .complete = rgba };
         img.format = .rgba;
