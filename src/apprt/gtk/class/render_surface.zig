@@ -469,7 +469,10 @@ pub const RenderSurface = extern struct {
             &memoryDestroy,
             holder,
         );
-        errdefer bytes.unref();
+
+        // The bytes own the holder now and free it through
+        // `memoryDestroy`, so an error from here on would free it twice.
+        errdefer comptime unreachable;
 
         const texture = gdk.MemoryTexture.new(
             @intCast(frame.width),
