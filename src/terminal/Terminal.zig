@@ -4943,7 +4943,7 @@ pub fn deccolm(self: *Terminal, mode: DeccolmMode) ?Stream.Action.ResizeWindow {
     };
 
     // Erase our display and move our cursor.
-    self.eraseDisplay(.complete, false);
+    self.eraseScreen();
     self.setCursorPos(1, 1);
 
     return .{
@@ -5867,7 +5867,7 @@ pub fn switchScreenMode(
         // If we're disabling 1047 and we're on alt screen then
         // we clear the screen.
         .@"1047" => if (!enabled and self.screens.active_key == .alternate) {
-            self.eraseAlternate();
+            self.eraseScreen();
         },
 
         // 1049 unconditionally saves the cursor on enabling, even
@@ -5917,7 +5917,7 @@ pub fn switchScreenMode(
                 };
             }
 
-            self.eraseAlternate();
+            self.eraseScreen();
         } else {
             assert(self.screens.active_key == .primary);
             self.restoreCursor();
@@ -5925,12 +5925,11 @@ pub fn switchScreenMode(
     }
 }
 
-/// Erase the whole alternate screen for a mode 1047 or 1049 switch.
+/// Erase the whole active screen for a mode 1047 or 1049 switch or DECCOLM.
 ///
 /// Unlike ED 2 this also erases protected cells, so nothing an earlier
 /// program protected can show up in the next one. xterm does the same.
-fn eraseAlternate(self: *Terminal) void {
-    assert(self.screens.active_key == .alternate);
+fn eraseScreen(self: *Terminal) void {
     const screen: *Screen = self.screens.active;
     screen.clearRows(.{ .active = .{} }, null, false);
     screen.cursor.pending_wrap = false;
@@ -19412,7 +19411,9 @@ test "Terminal: DECCOLM requests a resize without changing the grid" {
 
     t.modes.set(.enable_mode_3, true);
     try testing.expectEqual(132, t.deccolm(.@"132_cols").?.columns);
+    try testing.expect(t.modes.get(.@"132_column"));
     try testing.expectEqual(80, t.deccolm(.@"80_cols").?.columns);
+    try testing.expect(!t.modes.get(.@"132_column"));
     try testing.expectEqual(@as(usize, 5), t.cols);
     try testing.expectEqual(@as(usize, 5), t.rows);
 }
@@ -19429,6 +19430,23 @@ test "Terminal: DECCOLM resets pending wrap" {
     t.modes.set(.enable_mode_3, true);
     _ = t.deccolm(.@"80_cols");
     try testing.expect(!t.screens.active.cursor.pending_wrap);
+}
+
+test "Terminal: DECCOLM erases protected cells" {
+    const alloc = testing.allocator;
+    const io_impl = testing.io;
+    var t = try init(io_impl, alloc, .{ .rows = 5, .cols = 5 });
+    defer t.deinit(alloc);
+
+    t.setProtectedMode(.iso);
+    for ("ABC") |c| try t.print(c);
+
+    t.modes.set(.enable_mode_3, true);
+    _ = t.deccolm(.@"132_cols");
+
+    const str = try t.plainString(alloc);
+    defer alloc.free(str);
+    try testing.expectEqualStrings("", str);
 }
 
 test "Terminal: DECCOLM preserves SGR bg" {

@@ -767,8 +767,13 @@ pub const Handler = struct {
             .full_reset => {
                 // A reset turns off synchronized output, ending its hold.
                 const sync = self.terminal.modes.get(.synchronized_output);
+                const was_132 = self.terminal.modes.get(.enable_mode_3) and
+                    self.terminal.modes.get(.@"132_column");
                 self.terminal.fullReset();
                 if (sync) self.renderHold(false);
+
+                // xterm goes back to 80 columns if DECCOLM had set 132.
+                if (was_132) self.resizeWindow(.{ .rows = 0, .columns = 80 });
 
                 // Full reset clears grants
                 self.kitty_clipboard_grants.deinit(self.terminal.gpa());
@@ -4130,6 +4135,33 @@ test "resize_window without effect" {
     s.nextSlice("\x1b[8;30;100t");
     try testing.expectEqual(80, t.cols);
     try testing.expectEqual(24, t.rows);
+}
+
+test "DECCOLM resized by the effect lays out the rest of the write" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 5, .rows = 3 });
+    defer t.deinit(testing.allocator);
+
+    const S = struct {
+        fn resizeWindow(h: *Handler, req: Handler.ResizeWindow) void {
+            h.terminal.resize(testing.allocator, .{
+                .cols = req.grid.columns,
+                .rows = h.terminal.rows,
+            }) catch unreachable;
+        }
+    };
+    var handler: Handler = .init(&t);
+    handler.effects.resize_window = &S.resizeWindow;
+    var s: Stream = .init(.{ .allocator = testing.allocator, .handler = handler });
+    defer s.deinit();
+
+    // The text after DECCOLM is in the same write, so it must already see 132.
+    s.nextSlice("\x1b[?40h\x1b[?3h\x1b[1;132HX");
+    try testing.expectEqual(132, t.cols);
+    try testing.expectEqual(131, t.screens.active.cursor.x);
+
+    // RIS goes back to 80 columns.
+    s.nextSlice("\x1bc");
+    try testing.expectEqual(80, t.cols);
 }
 
 test "DECCOLM without resize_window effect" {

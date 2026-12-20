@@ -951,8 +951,13 @@ pub const StreamHandler = struct {
     pub fn fullReset(
         self: *StreamHandler,
     ) !void {
+        const was_132 = self.terminal.modes.get(.enable_mode_3) and
+            self.terminal.modes.get(.@"132_column");
         self.terminal.fullReset();
         try self.setMouseShape(.text);
+
+        // xterm goes back to 80 columns if DECCOLM had set 132.
+        if (was_132) self.surfaceMessageWriter(.{ .resize_window = .{ .rows = 0, .columns = 80 } });
 
         // Full reset clears Kitty clipboard session grants.
         self.kitty_clipboard_grants.deinit(self.alloc);
