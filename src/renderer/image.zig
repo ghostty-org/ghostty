@@ -324,6 +324,9 @@ pub const State = struct {
                 .kitty => storage.imageById(p.image_id) orelse continue,
             };
 
+            // The app hasn't opted into rendering indexed images.
+            if (image.isIndexed()) continue;
+
             // For errors we log and continue. We try to place other
             // placements even if one fails.
             self.prepKittyImage(alloc, &image) catch |err| {
@@ -470,8 +473,7 @@ pub const State = struct {
                 .width = image.width,
                 .height = image.height,
                 .pixel_format = switch (image.format) {
-                    // The app has not opted into rendering indexed images.
-                    .indexed, .indexed_alpha => return error.ImageConversionError,
+                    .indexed, .indexed_alpha => unreachable, // skipped by kittyUpdate
                     .gray => .gray,
                     .gray_alpha => .gray_alpha,
                     .rgb => .rgb,
