@@ -1167,12 +1167,13 @@ pub const ImageStorage = struct {
         alloc: Allocator,
         s: *terminal.Screen,
         img: *Image,
-    ) Allocator.Error!void {
+    ) (Allocator.Error || error{StorageFull})!void {
         if (img.format == .rgba) return;
         const old = img.data.bytes() orelse return;
 
         const growth = old.len / command.Transmission.formatBpp(img.format) * 4 - old.len;
-        try self.reserveAnimationBytes(io, alloc, s, img.id, growth);
+        self.reserveAnimationBytes(io, alloc, s, img.id, growth) catch
+            return error.StorageFull;
         errdefer self.releaseAnimationBytes(growth);
 
         const rgba = try pixel.rgbaFromFormat(alloc, img.format, old);

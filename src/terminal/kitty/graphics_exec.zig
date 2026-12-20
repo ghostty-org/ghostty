@@ -1207,12 +1207,13 @@ fn loadAndAddImage(
     return .{ .image = img, .display = display_ };
 }
 
-const EncodeableError = Image.Error || Allocator.Error;
+const EncodeableError = Image.Error || Allocator.Error || error{StorageFull};
 
 /// Encode an error code into a message for a response.
 fn encodeError(r: *Response, err: EncodeableError) void {
     switch (err) {
         error.OutOfMemory => r.message = "ENOMEM: out of memory",
+        error.StorageFull => r.message = "ENOSPC: animation frame storage full",
         error.InsufficientData => r.message = "ENODATA: insufficient data",
         error.InvalidData => r.message = "EINVAL: invalid data",
         error.DecompressionFailed => r.message = "EINVAL: decompression failed",
@@ -3928,7 +3929,7 @@ test "kittygfx animation: RGBA conversion respects the storage limit" {
         const cmd = try command.Parser.parseString(alloc, input);
         defer cmd.deinit(alloc);
         const resp = execute(io, alloc, &t, &cmd).?;
-        try testing.expectEqualStrings("ENOMEM: out of memory", resp.message);
+        try testing.expectEqualStrings("ENOSPC: animation frame storage full", resp.message);
         try testing.expectEqual(@as(usize, 6), storage.total_bytes);
         try testing.expectEqual(.rgb, storage.imageById(1).?.format);
     }
