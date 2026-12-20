@@ -3199,7 +3199,8 @@ fn kittyScrollReap(self: *Terminal, first_page: ?*PageList.List.Node) void {
 /// ImageStorage.scrollMarginsBegin for why this is two phases). This
 /// returns null when the scrolling region is the full screen, because
 /// placements then follow their anchored rows via pin tracking which
-/// matches kitty's marginless behavior.
+/// matches kitty's marginless behavior. The exception is scrolling up
+/// without scrollback, where the anchored rows are lost.
 ///
 /// Callers must comptime-gate on build_options.kitty_graphics and
 /// check that placements exist before calling, which keeps the cost
@@ -3211,14 +3212,18 @@ fn kittyScrollMarginsBegin(
 ) ?kitty.graphics.ImageStorage.ScrollMargins {
     @branchHint(.cold);
 
+    const screen: *Screen = self.screens.active;
+
     // Full-screen scrolls need no adjustment: placements follow their
     // anchored rows (possibly into the scrollback) via pin tracking.
+    // Without scrollback there's nowhere to follow the top rows to when
+    // they scroll off, so those placements must be clipped or deleted.
     if (self.scrolling_region.top == 0 and
         self.scrolling_region.bottom == self.rows - 1 and
         self.scrolling_region.left == 0 and
-        self.scrolling_region.right == self.cols - 1) return null;
+        self.scrolling_region.right == self.cols - 1 and
+        (delta > 0 or !screen.no_scrollback)) return null;
 
-    const screen: *Screen = self.screens.active;
     return screen.kitty_images.scrollMarginsBegin(
         self.io(),
         self,
