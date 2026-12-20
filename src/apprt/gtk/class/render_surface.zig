@@ -395,7 +395,11 @@ pub const RenderSurface = extern struct {
         const app = Application.default();
         const alloc = app.allocator();
 
-        const planes = try alloc.create(Planes);
+        const planes = alloc.create(Planes) catch |err| {
+            // We own the DMABUF FDs; make sure they don't leak.
+            frame.deinit();
+            return err;
+        };
         errdefer alloc.destroy(planes);
 
         planes.* = frame.planes;
