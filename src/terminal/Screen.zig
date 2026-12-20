@@ -1525,7 +1525,13 @@ pub fn cursorCopy(self: *Screen, other: Cursor, opts: struct {
 
     const old = self.cursor;
     self.cursor = other;
-    errdefer self.cursor = old;
+    errdefer {
+        // A failed style update has already released our old style, so
+        // we can't go back to it.
+        self.cursor = old;
+        self.cursor.style = .{};
+        self.cursor.style_id = style.default_id;
+    }
 
     // copied prompt or input content can mark rows on this screen as prompts
     if (other.semantic_content != .output) self.semantic_prompt.seen = true;
@@ -2523,6 +2529,10 @@ fn commitStyle(
     try self.manualStyleUpdate();
 }
 
+const manualStyleUpdate_tw = tripwire.module(enum {
+    add_style,
+}, manualStyleUpdate);
+
 /// Call this whenever you manually change the cursor style.
 ///
 /// This function can NOT fail if the cursor style is changing to the
@@ -2561,6 +2571,8 @@ pub fn manualStyleUpdate(self: *Screen) PageList.IncreaseCapacityError!void {
     // This also ensures that if anything fails below, we fall back to
     // clearing our style.
     self.cursor.style_id = style.default_id;
+
+    try manualStyleUpdate_tw.check(.add_style);
 
     // After setting the style, we need to update our style map.
     // Note that we COULD lazily do this in print. We should look into
@@ -4330,6 +4342,35 @@ test "Screen cursorCopy style copy" {
     try s2.cursorCopy(s.cursor, .{});
     try testing.expect(s2.cursor.style.flags.bold);
     try testing.expectEqual(@as(usize, 1), page.styles.count());
+}
+
+test "Screen cursorCopy style failure falls back to default" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var s = try Screen.init(io, alloc, .{ .cols = 10, .rows = 10, .max_scrollback_bytes = 0 });
+    defer s.deinit();
+    try s.setAttribute(.{ .italic = {} });
+
+    // Use our style in a cell too, so it outlives the cursor's reference.
+    var s2 = try Screen.init(io, alloc, .{ .cols = 10, .rows = 10, .max_scrollback_bytes = 0 });
+    defer s2.deinit();
+    try s2.setAttribute(.{ .bold = {} });
+    try s2.testWriteString("A");
+    const page = s2.cursor.page_pin.node.page();
+    const id = s2.cursor.style_id;
+    try testing.expectEqual(2, page.styles.refCount(page.memory, id));
+
+    const tw = manualStyleUpdate_tw;
+    defer tw.end(.reset) catch unreachable;
+    tw.errorAlways(.add_style, error.OutOfMemory);
+    try testing.expectError(error.OutOfMemory, s2.cursorCopy(s.cursor, .{}));
+
+    // The old style was released, so the cursor must not use it anymore.
+    try testing.expectEqual(style.default_id, s2.cursor.style_id);
+    try testing.expect(s2.cursor.style.default());
+    try testing.expectEqual(1, page.styles.refCount(page.memory, id));
 }
 
 test "Screen cursorCopy hyperlink deref" {
