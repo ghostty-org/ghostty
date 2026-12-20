@@ -1385,14 +1385,26 @@ pub const ImageStorage = struct {
         // their images are reclaimable too.
         self.deleteVisiblePlacements(alloc, t, true);
         _ = self.removeOrphans(t.screens.active, null);
-        var image_it = self.images.iterator();
-        while (image_it.next()) |entry| {
-            self.deleteIfUnused(alloc, entry.key_ptr.*);
-        }
+        self.deleteUnplacedImages(io, alloc);
 
         // Mark mutated only if things changed.
         if (self.placements.count() != placements_before or
             self.images.count() != images_before) self.markMutated(io);
+    }
+
+    /// Delete every image that has no placement, even if it was sent with
+    /// an ID. Terminal clears (ED2 and ED3) do this, like Kitty.
+    pub fn deleteUnplacedImages(
+        self: *ImageStorage,
+        io: std.Io,
+        alloc: Allocator,
+    ) void {
+        const images_before = self.images.count();
+        var it = self.images.iterator();
+        while (it.next()) |entry| {
+            self.deleteIfUnused(alloc, entry.key_ptr.*);
+        }
+        if (self.images.count() != images_before) self.markMutated(io);
     }
 
     /// Delete placements, images.
@@ -3417,10 +3429,9 @@ test "storage: erase scrollback removes placements in history" {
         .placement_id = .{ .tag = .external, .id = 1 },
     }));
 
-    // Image 1 has an ID and can be placed again, the anonymous ones can't.
-    try testing.expect(s.imageById(1) != null);
-    try testing.expect(s.imageById(3) == null);
-    try testing.expect(s.imageById(4) == null);
+    // Unplaced images are freed whether or not they have an ID, like ED2.
+    try testing.expectEqual(@as(usize, 1), s.images.count());
+    try testing.expect(s.imageById(2) != null);
 }
 
 test "storage: partial history erase keeps later history placements" {
