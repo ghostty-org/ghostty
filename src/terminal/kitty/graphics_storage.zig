@@ -2248,19 +2248,38 @@ pub const ImageStorage = struct {
         ) bool {
             assert(count > 0 and count < span);
             const src = self.sourceRect(image);
-            const crop: u32 = if (self.rows > 0)
-                // Scaled placement: each grid row shows an equal
-                // fraction of the source.
-                @intCast(@as(u64, src.height) * count / span)
-            else
-                // Native size: each grid row shows one cell height of
-                // source pixels (kitty does the same).
-                saturatingMul(t.height_px / t.rows, count);
+
+            // Determine how many pixels to crop off the top of our source.
+            // We're clipping rows on the screen but the image may be scaled,
+            // so we need to find how many displayed pixels are in those rows
+            // and then convert that back to source pixels.
+            const crop: u32 = crop: {
+                const displayed = self.pixelSize(image, t).height;
+                const clipped = saturatingMul(
+                    t.height_px / t.rows,
+                    count,
+                ) -| self.cellOffset(t).y;
+
+                // Our height comes from the source, so always remove
+                // something or we'd never get smaller.
+                if (self.rows == 0) break :crop @max(1, scaleDimension(
+                    clipped,
+                    src.height,
+                    displayed,
+                ));
+
+                // Cell size is unknown, so split the source by rows.
+                if (displayed == 0) break :crop @intCast(@as(u64, src.height) * count / span);
+
+                break :crop @intCast(@as(u64, src.height) * clipped / displayed);
+            };
             if (crop >= src.height) return false;
             self.source_x = src.x;
             self.source_y = src.y + crop;
             self.source_width = src.width;
             self.source_height = src.height - crop;
+            // The offset was in the first row, which is now clipped.
+            self.y_offset = 0;
             if (self.rows > 0) self.rows -= count;
             return true;
         }
@@ -2285,13 +2304,23 @@ pub const ImageStorage = struct {
                 self.source_height = src.height - crop;
                 self.rows -= count;
             } else {
-                // The remaining rows can show this many source pixels,
-                // with the first cell losing cellOffset pixels to the
-                // placement's y offset.
-                const visible = saturatingMul(t.height_px / t.rows, span - count);
-                const offset = self.cellOffset(t).y;
-                if (visible <= offset) return false;
-                self.source_height = @min(src.height, visible - offset);
+                self.source_height = height: {
+                    // The remaining rows can show this many displayed pixels,
+                    // with the first cell losing cellOffset pixels to the
+                    // placement's y offset. The image is scaled if it has
+                    // columns, so convert that to source pixels.
+                    const visible = saturatingMul(
+                        t.height_px / t.rows,
+                        span - count,
+                    ) -| self.cellOffset(t).y;
+                    const height = std.math.divTrunc(
+                        u64,
+                        @as(u64, visible) * src.height,
+                        self.pixelSize(image, t).height,
+                    ) catch return false;
+                    if (height == 0) return false;
+                    break :height @intCast(@min(height, src.height));
+                };
             }
             self.source_x = src.x;
             self.source_y = src.y;
@@ -4685,6 +4714,55 @@ test "storage: scroll that prunes history frees anonymous images" {
         }
         try testing.expectEqual(@as(usize, 0), s.placements.count());
         try testing.expectEqual(@as(usize, 0), s.images.count());
+    }
+}
+
+test "storage: scroll margins clips a placement scaled by its columns" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    // A 40x80 image shown in 2 columns is 20x40, so 4 rows and every
+    // displayed pixel is 2 source pixels.
+    for ([_]struct {
+        up: bool,
+        y_offset: u32 = 0,
+        source_y: u32,
+        source_height: u32,
+    }{
+        .{ .up = true, .source_y = 20, .source_height = 60 },
+        .{ .up = false, .source_y = 0, .source_height = 60 },
+        // The offset makes it 5 rows. It leaves with the first row.
+        .{ .up = true, .y_offset = 5, .source_y = 10, .source_height = 70 },
+        .{ .up = false, .y_offset = 5, .source_y = 0, .source_height = 70 },
+    }) |c| {
+        var t = try terminal.Terminal.init(io, alloc, .{ .cols = 10, .rows = 8 });
+        defer t.deinit(alloc);
+        t.width_px = 100;
+        t.height_px = 80;
+
+        const s = &t.screens.active.kitty_images;
+        try s.addImage(io, alloc, t.screens.active, .{ .id = 1, .width = 40, .height = 80 });
+        try s.addPlacement(io, alloc, t.screens.active, 1, 1, .{
+            .location = .{ .pin = try trackPin(&t, .{ .x = 0, .y = 1 }) },
+            .columns = 2,
+            .y_offset = c.y_offset,
+        });
+        const key: ImageStorage.PlacementKey = .{
+            .image_id = 1,
+            .placement_id = .{ .tag = .external, .id = 1 },
+        };
+        const rows = s.placements.get(key).?.gridSize(s.imageById(1).?, &t).rows;
+
+        // The region fits the image exactly.
+        t.setTopAndBottomMargin(2, rows + 1);
+        if (c.up) try t.scrollUp(1) else t.scrollDown(1);
+
+        const p = s.placements.get(key).?;
+        try testing.expectEqual(c.source_y, p.source_y);
+        try testing.expectEqual(c.source_height, p.source_height);
+        try testing.expectEqual(if (c.up) 0 else c.y_offset, p.y_offset);
+        try testing.expectEqual(rows - 1, p.gridSize(s.imageById(1).?, &t).rows);
     }
 }
 
