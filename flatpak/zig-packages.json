@@ -73,9 +73,9 @@
   },
   {
     "type": "archive",
-    "url": "https://deps.files.ghostty.org/ghostty-themes-release-20261207-150629-efd3818.tgz",
-    "dest": "vendor/p/N-V-__8AAAsGCQAEFI1TGQgHrP6-PqiN1hn8kEv_6It2dC0X",
-    "sha256": "b1594a3f5857f857545821150967b6de41c022c22735366d26273137bac4a599"
+    "url": "https://deps.files.ghostty.org/ghostty-themes-release-20261214-150734-5783bad.tgz",
+    "dest": "vendor/p/N-V-__8AAC0RCQAM8v1K05VqPRxyISHQqDYTdNm6xO3zP5mu",
+    "sha256": "c425467041afdf0cce9ddaf03549c6c775637acdc20cee09732d0b675ccda708"
   },
   {
     "type": "archive",
