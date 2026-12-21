@@ -100,6 +100,9 @@
   gi_typelib_path = import ./build-support/gi-typelib-path.nix {
     inherit pkgs lib stdenv;
   };
+  gir_path = import ./build-support/gir-path.nix {
+    inherit pkgs lib stdenv;
+  };
   python = python3.withPackages (python-pkgs: [
     python-pkgs.jsonschema
     python-pkgs.kaitaistruct
@@ -206,6 +209,8 @@ in
 
         # Only needed for GTK builds
         blueprint-compiler
+        # xsltproc, which zig-gobject's translate-gir runs to fix GIR files
+        pkgs.libxslt
         libadwaita
         gtk4
         gtk4-layer-shell
@@ -258,6 +263,9 @@ in
     LD_LIBRARY_PATH = ld_library_path;
     GHOSTTY_TEST_LIBRARY_PATH = test_library_path;
     GI_TYPELIB_PATH = gi_typelib_path;
+    # Where src/build/GObjectBindings.zig finds the GIR files to generate
+    # the GObject bindings from.
+    GIR_PATH = gir_path;
 
     shellHook =
       (lib.optionalString stdenv.hostPlatform.isLinux ''

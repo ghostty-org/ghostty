@@ -10,6 +10,7 @@ const UnicodeTables = @import("UnicodeTables.zig");
 const GhosttyFrameData = @import("GhosttyFrameData.zig");
 const DistResource = @import("GhosttyDist.zig").Resource;
 const gtk_helpers = @import("gtk.zig");
+const GObjectBindings = @import("GObjectBindings.zig");
 const translate_c = @import("translate_c");
 
 config: *const Config,
@@ -718,26 +719,12 @@ fn addGtk(
     const target = step.root_module.resolved_target.?;
     const optimize = step.root_module.optimize.?;
 
-    const gobject = b.lazyDependency("gobject", .{
-        .target = target,
-        .optimize = optimize,
-    }) orelse return;
-    const gobject_imports = .{
-        .{ "adw", "adw1" },
-        .{ "gdk", "gdk4" },
-        .{ "gio", "gio2" },
-        .{ "glib", "glib2" },
-        .{ "glibunix", "glibunix2" },
-        .{ "gobject", "gobject2" },
-        .{ "graphene", "graphene1" },
-        .{ "gsk", "gsk4" },
-        .{ "gtk", "gtk4" },
-        .{ "xlib", "xlib2" },
-    };
-    inline for (gobject_imports) |import| {
-        const name, const module = import;
-        step.root_module.addImport(name, gobject.module(module));
-    }
+    const gobject_bindings = GObjectBindings.init(b) orelse return;
+    const gobject = gobject_bindings.createModules(b, target, optimize);
+    gobject.addImports(step.root_module, .{
+        .x11 = self.config.x11,
+        .wayland = self.config.wayland,
+    });
 
     // GTK C translation
     try translate_c.addImportToModule(b, "gtk_c", step.root_module, .{
@@ -767,11 +754,6 @@ fn addGtk(
             .optimize = optimize,
             .link_system_libs = &.{"X11"},
         });
-
-        step.root_module.addImport(
-            "gdk_x11",
-            gobject.module("gdkx114"),
-        );
     }
 
     if (self.config.wayland) wayland: {
@@ -833,18 +815,14 @@ fn addGtk(
         step.root_module.addImport("wayland", b.createModule(.{
             .root_source_file = scanner.result,
         }));
-        step.root_module.addImport(
-            "gdk_wayland",
-            gobject.module("gdkwayland4"),
-        );
 
         if (b.lazyDependency("gtk4_layer_shell", .{
             .target = target,
             .optimize = optimize,
         })) |gtk4_layer_shell| {
             const layer_shell_module = gtk4_layer_shell.module("gtk4-layer-shell");
-            layer_shell_module.addImport("gtk", gobject.module("gtk4"));
-            layer_shell_module.addImport("gdk", gobject.module("gdk4"));
+            layer_shell_module.addImport("gtk", gobject.get("gtk"));
+            layer_shell_module.addImport("gdk", gobject.get("gdk"));
             step.root_module.addImport(
                 "gtk4-layer-shell",
                 layer_shell_module,

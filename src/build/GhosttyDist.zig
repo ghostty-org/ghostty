@@ -4,6 +4,7 @@ const std = @import("std");
 const Config = @import("Config.zig");
 const SharedDeps = @import("SharedDeps.zig");
 const GhosttyFrameData = @import("GhosttyFrameData.zig");
+const GObjectBindings = @import("GObjectBindings.zig");
 
 /// The final source tarball.
 archive: std.Build.LazyPath,
@@ -50,6 +51,11 @@ pub fn init(b: *std.Build, cfg: *const Config) !GhosttyDist {
             const gtk = SharedDeps.gtkDistResources(b);
             try resources.append(alloc, gtk.resources_c);
             try resources.append(alloc, gtk.resources_h);
+        }
+        // Null until zig-gobject has been fetched, after which the build
+        // runner configures again.
+        if (GObjectBindings.init(b)) |gobject| {
+            try resources.appendSlice(alloc, gobject.gir_resources);
         }
         {
             const framedata = GhosttyFrameData.distResources(b);
