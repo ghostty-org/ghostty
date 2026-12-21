@@ -49,6 +49,11 @@ device: *const Device,
 
 egl_context: *gl.egl.Context,
 
+/// The private draw target shared across all swap chain slots.
+/// Frame.complete waits for the export blit to finish before
+/// the next frame can reuse this target.
+draw_target: ?Target.DrawTarget = null,
+
 pub fn init(
     alloc: Allocator,
     device: *const Device,
@@ -277,12 +282,13 @@ pub fn initTarget(self: *const OpenGL, width: usize, height: usize) !Target {
 pub fn present(
     self: *OpenGL,
     target: Target,
+    draw_framebuffer: gl.Framebuffer,
     presentation_health: rendererpkg.Health,
 ) !ExportedFrame {
     // We only export DMABUFs when the apprt can present them.
     // Otherwise, use CPU buffers.
     if (presentation_health == .healthy) {
-        if (target.exportDmabuf(self.device.display, self.egl_context)) |dmabuf| {
+        if (target.exportDmabuf(self.device.display, self.egl_context, draw_framebuffer)) |dmabuf| {
             return .{ .dmabuf = dmabuf };
         } else |err| {
             log.warn(
@@ -295,7 +301,7 @@ pub fn present(
     return .{ .memory = .{
         .width = @intCast(target.width),
         .height = @intCast(target.height),
-        .pixels = try target.readPixelsAlloc(self.alloc),
+        .pixels = try target.readPixelsAlloc(self.alloc, draw_framebuffer),
         .alloc = self.alloc,
     } };
 }
@@ -442,15 +448,40 @@ pub fn initAtlasTexture(
     );
 }
 
+fn ensureDrawTarget(self: *OpenGL, width: usize, height: usize) !void {
+    if (self.draw_target) |draw| {
+        // Currently the private draw texture in OpenGL always uses
+        // sRGBA so only changing the targets dimensions recreates the
+        // target buffer, if the texture format changes or is dynamic
+        // then this will need updating.
+        if (draw.width == width and draw.height == height) return;
+    }
+
+    const new = try Target.DrawTarget.init(.{
+        .width = width,
+        .height = height,
+    });
+    if (self.draw_target) |*old| old.deinit();
+    self.draw_target = new;
+}
+
+pub fn releaseDrawTarget(self: *OpenGL) void {
+    if (self.draw_target) |*old| old.deinit();
+    self.draw_target = null;
+}
+
 /// Begin a frame.
 pub inline fn beginFrame(
-    self: *const OpenGL,
+    self: *OpenGL,
     /// Once the frame has been completed, the `frameCompleted` method
     /// on the renderer is called with the health status of the frame.
     renderer: *Renderer,
     /// The target is presented via the provided renderer's API when completed.
     target: *Target,
 ) !Frame {
-    _ = self;
-    return try Frame.begin(.{}, renderer, target);
+    try self.ensureDrawTarget(target.width, target.height);
+
+    return try Frame.begin(.{
+        .draw_framebuffer = self.draw_target.?.framebuffer,
+    }, renderer, target);
 }
