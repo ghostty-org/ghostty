@@ -3077,6 +3077,11 @@ pub const Surface = extern struct {
 
         if (button == .left and priv.suppress_left_mouse_release) {
             priv.suppress_left_mouse_release = false;
+
+            // The click only moved focus to this surface, so it isn't
+            // reported to the terminal, but a tap that focuses a terminal
+            // is still a request to type into it.
+            self.maybeShowOnScreenKeyboard(surface, event);
             return;
         }
 
@@ -3088,7 +3093,7 @@ pub const Surface = extern struct {
         }
 
         const mods = gtk_key.translateMods(gtk_mods);
-        const consumed = surface.mouseButtonCallback(
+        _ = surface.mouseButtonCallback(
             .release,
             button,
             mods,
@@ -3097,15 +3102,32 @@ pub const Surface = extern struct {
             return;
         };
 
-        // Trigger the on-screen keyboard if we have no selection,
-        // and that the mouse event hasn't been intercepted by the callback.
-        //
-        // It's better to do this here rather than within the core callback
-        // since we have direct access to the underlying gdk.Event here.
-        if (!consumed and button == .left and !surface.hasSelection()) {
-            if (!self.showOnScreenKeyboard(event)) {
-                log.warn("failed to activate the on-screen keyboard", .{});
-            }
+        if (button == .left) self.maybeShowOnScreenKeyboard(surface, event);
+    }
+
+    /// Ask for the on-screen keyboard after a left click (or a tap) that
+    /// didn't end with a selection.
+    ///
+    /// This deliberately ignores whether the core consumed the click.
+    /// With shell integration, a click at or below the prompt is consumed
+    /// to move the cursor there, and with mouse reporting every click is
+    /// consumed by the running program, and both are clicks where the user
+    /// wants to type. VTE makes the same request on any left release that
+    /// doesn't end a selection.
+    ///
+    /// It's better to do this here rather than within the core callback
+    /// since we have direct access to the underlying gdk.Event here.
+    fn maybeShowOnScreenKeyboard(
+        self: *Self,
+        surface: *CoreSurface,
+        event: *gdk.Event,
+    ) void {
+        if (surface.hasSelection()) return;
+
+        // This returns false whenever the input method has no way to ask
+        // for one, such as on X11, so it isn't worth more than a debug log.
+        if (!self.showOnScreenKeyboard(event)) {
+            log.debug("unable to request the on-screen keyboard", .{});
         }
     }
 
