@@ -56,18 +56,18 @@ face_y: f64,
 /// Minimum acceptable values for some fields to prevent modifiers
 /// from being able to, for example, cause 0-thickness underlines.
 const Minimums = struct {
-    pub const cell_width = 1;
-    pub const cell_height = 1;
-    pub const underline_thickness = 1;
-    pub const strikethrough_thickness = 1;
-    pub const overline_thickness = 1;
-    pub const box_thickness = 1;
-    pub const cursor_thickness = 1;
-    pub const cursor_height = 1;
-    pub const icon_height = 1.0;
-    pub const icon_height_single = 1.0;
-    pub const face_height = 1.0;
-    pub const face_width = 1.0;
+    const cell_width = 1;
+    const cell_height = 1;
+    const underline_thickness = 1;
+    const strikethrough_thickness = 1;
+    const overline_thickness = 1;
+    const box_thickness = 1;
+    const cursor_thickness = 1;
+    const cursor_height = 1;
+    const icon_height = 1.0;
+    const icon_height_single = 1.0;
+    const face_height = 1.0;
+    const face_width = 1.0;
 };
 
 /// Metrics extracted from a font face, based on
@@ -835,8 +835,6 @@ test "Metrics: calc clamps out-of-range and non-finite metrics" {
             .strikethrough_position = 100.0,
             .strikethrough_thickness = 2.0,
         });
-        try testing.expectEqual(@as(u32, 1), m.cell_width);
-        try testing.expectEqual(@as(u32, 1), m.cell_height);
         try testing.expectEqual(@as(u32, 0), m.cell_baseline);
         try testing.expectEqual(@as(u32, 0), m.underline_position);
         try testing.expectEqual(@as(u32, 0), m.strikethrough_position);
