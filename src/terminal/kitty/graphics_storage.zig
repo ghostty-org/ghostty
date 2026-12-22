@@ -136,6 +136,11 @@ pub const ImageStorage = struct {
     /// passes.
     animation_idle_generation: ?u64 = null,
 
+    /// The `garbage_generation` of the screen's PageList when garbage
+    /// placements were last reaped. While it is unchanged no pin has become
+    /// garbage, so reapGarbagePlacements doesn't check every placement.
+    reaped_garbage_generation: u64 = 0,
+
     /// This is the next automatically assigned image ID for images
     /// transmitted without an ID or number. We start mid-way through
     /// the u32 range to stay clear of the low IDs client programs
@@ -748,6 +753,12 @@ pub const ImageStorage = struct {
         io: std.Io,
         s: *terminal.Screen,
     ) void {
+        // This is called for every placement command, so don't check every
+        // placement if there can't be anything to reap.
+        const generation = s.pages.garbage_generation;
+        if (self.reaped_garbage_generation == generation) return;
+        self.reaped_garbage_generation = generation;
+
         var removed = false;
         var it = self.placements.iterator();
         while (it.next()) |entry| {
@@ -2485,7 +2496,7 @@ test "storage: reap reclaims garbage placements" {
     try s.addPlacement(io, alloc, t.screens.active, 1, 0, .{
         .location = .{ .pin = old_pin },
     });
-    old_pin.garbage = true;
+    t.screens.active.pages.markGarbage(old_pin);
     s.reapGarbagePlacements(io, t.screens.active);
 
     const new_pin = try trackPin(&t, .{ .x = 1, .y = 1 });
@@ -2528,7 +2539,7 @@ test "storage: reaping a pruned placement frees its anonymous image" {
         try s.addPlacement(io, alloc, t.screens.active, id, 0, .{
             .location = .{ .pin = pin },
         });
-        pin.garbage = true;
+        t.screens.active.pages.markGarbage(pin);
     }
 
     s.reapGarbagePlacements(io, t.screens.active);
@@ -2566,7 +2577,7 @@ test "storage: reaping a pruned parent frees anonymous child images" {
             } } },
         });
     }
-    pin.garbage = true;
+    t.screens.active.pages.markGarbage(pin);
 
     s.reapGarbagePlacements(io, t.screens.active);
     try testing.expectEqual(@as(usize, 0), s.placements.count());
@@ -3737,7 +3748,7 @@ test "storage: placement geometry handles untrusted dimensions" {
 
     // A garbage pin represents content that has been pruned from retained
     // history. Its fallback location must not make the placement visible.
-    pin.garbage = true;
+    t.screens.active.pages.markGarbage(pin);
     {
         const placement: ImageStorage.Placement = .{
             .location = .{ .pin = pin },
