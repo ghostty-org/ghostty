@@ -9573,12 +9573,14 @@ pub const MacAppIcon = union(enum) {
 
             if (std.mem.eql(u8, name, "custom-style")) {
                 if (value.len == 0) return error.ValueRequired;
-                self.* = .{ .@"custom-style" = try cli.args.parseAutoStruct(
+                // Parse before assigning to avoid an undefined payload.
+                const style = try cli.args.parseAutoStruct(
                     Style,
                     alloc,
                     value,
                     null,
-                ) };
+                );
+                self.* = .{ .@"custom-style" = style };
                 return;
             }
 
@@ -9593,7 +9595,8 @@ pub const MacAppIcon = union(enum) {
             }
             if (path.len == 0) return error.ValueRequired;
 
-            self.* = .{ .custom = try alloc.dupeSentinel(u8, path, 0) };
+            const path_copy = try alloc.dupeSentinel(u8, path, 0);
+            self.* = .{ .custom = path_copy };
             return;
         }
 
@@ -12184,6 +12187,38 @@ test "compatibility: legacy macos-icon settings propagate allocation failure" {
             entry[0],
             entry[1],
         ));
+    }
+}
+
+test "macos-icon: invalid custom-style keeps the previous value" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Unquoted screen colors are split into invalid entries
+    const invalid = "--macos-icon=custom-style=screen-color:#fff000,#000fff,ghost-color:#ffffff";
+
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{invalid} };
+        try cfg.loadIter(alloc, &it);
+        try testing.expectEqual(.official, std.meta.activeTag(cfg.@"macos-icon"));
+        try cfg.finalize();
+        try testExpectDiagnostics(&cfg, &.{.{ "macos-icon", "invalid value" }});
+
+        var cloned = try cfg.clone(alloc);
+        defer cloned.deinit();
+        try testing.expect(!cfg.changed(&cloned, .@"macos-icon"));
+    }
+
+    {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{ "--macos-icon=custom=/tmp/icon.icns", invalid } };
+        try cfg.loadIter(alloc, &it);
+        try testing.expectEqual(.custom, std.meta.activeTag(cfg.@"macos-icon"));
+        try cfg.finalize();
+        try testing.expectEqualStrings("/tmp/icon.icns", cfg.@"macos-icon".custom.?);
     }
 }
 
