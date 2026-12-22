@@ -47,6 +47,14 @@ pub const State = struct {
     /// Overlays
     overlay_placements: std.ArrayList(Placement),
 
+    /// The vertex data for all placements: the Kitty placements followed
+    /// by the overlay placements. This is only used by `syncVertices` and
+    /// is kept to reuse its memory.
+    vertices: std.ArrayList(GraphicsAPI.shaders.Image),
+
+    /// GPU buffer that holds the vertex data for all placements.
+    pub const VertexBuffer = GraphicsAPI.Buffer(GraphicsAPI.shaders.Image);
+
     pub const empty: State = .{
         .images = .empty,
         .kitty_placements = .empty,
@@ -55,6 +63,7 @@ pub const State = struct {
         .kitty_placements_generation = 0,
         .kitty_storage_generation = 0,
         .overlay_placements = .empty,
+        .vertices = .empty,
     };
 
     pub fn deinit(self: *State, alloc: Allocator) void {
@@ -65,6 +74,7 @@ pub const State = struct {
         }
         self.kitty_placements.deinit(alloc);
         self.overlay_placements.deinit(alloc);
+        self.vertices.deinit(alloc);
     }
 
     /// Upload any images to the GPU that need to be uploaded,
@@ -102,6 +112,26 @@ pub const State = struct {
         return success;
     }
 
+    /// Write the vertex data for all placements to the given buffer.
+    ///
+    /// This must be called before `draw`, once per frame, and again if the
+    /// placements change. The GPU must not be using the buffer.
+    pub fn syncVertices(
+        self: *State,
+        alloc: Allocator,
+        buffer: *VertexBuffer,
+    ) !void {
+        const kitty = self.kitty_placements.items;
+        const overlay = self.overlay_placements.items;
+        if (kitty.len + overlay.len == 0) return;
+
+        self.vertices.clearRetainingCapacity();
+        try self.vertices.ensureTotalCapacity(alloc, kitty.len + overlay.len);
+        for (kitty) |p| self.vertices.appendAssumeCapacity(p.vertex());
+        for (overlay) |p| self.vertices.appendAssumeCapacity(p.vertex());
+        try buffer.sync(self.vertices.items);
+    }
+
     pub const DrawPlacements = enum {
         kitty_below_bg,
         kitty_below_text,
@@ -111,15 +141,20 @@ pub const State = struct {
 
     /// Draw the given named set of placements.
     ///
+    /// The vertices must have been written by `syncVertices`. If they are
+    /// null then nothing is drawn.
+    ///
     /// Any placements that have non-uploaded images are ignored. Any
     /// graphics API errors during drawing are also ignored.
     pub fn draw(
         self: *State,
-        api: *GraphicsAPI,
+        vertices_: ?*const VertexBuffer,
         pipeline: GraphicsAPI.Pipeline,
         pass: *GraphicsAPI.RenderPass,
         placement_type: DrawPlacements,
     ) void {
+        const vertices = vertices_ orelse return;
+
         const placements: []const Placement = switch (placement_type) {
             .kitty_below_bg => self.kitty_placements.items[0..self.kitty_bg_end],
             .kitty_below_text => self.kitty_placements.items[self.kitty_bg_end..self.kitty_text_end],
@@ -127,11 +162,19 @@ pub const State = struct {
             .overlay => self.overlay_placements.items,
         };
 
-        // The vertex data for a single batch.
-        var instances: [BatchIterator.max_len]GraphicsAPI.shaders.Image = undefined;
+        // The index in the vertex buffer of the next batch.
+        var index: usize = switch (placement_type) {
+            .kitty_below_bg => 0,
+            .kitty_below_text => self.kitty_bg_end,
+            .kitty_above_text => self.kitty_text_end,
+            .overlay => self.kitty_placements.items.len,
+        };
 
         var it: BatchIterator = .{ .placements = placements };
         while (it.next()) |batch| {
+            const batch_index = index;
+            index += batch.len;
+
             // Every placement in a batch has the same image.
             const image_id = batch[0].image_id;
 
@@ -152,43 +195,10 @@ pub const State = struct {
                 },
             };
 
-            for (batch, instances[0..batch.len]) |p, *instance| instance.* = .{
-                .grid_pos = .{
-                    @as(f32, @floatFromInt(p.x)),
-                    @as(f32, @floatFromInt(p.y)),
-                },
-
-                .cell_offset = .{
-                    @as(f32, @floatFromInt(p.cell_offset_x)),
-                    @as(f32, @floatFromInt(p.cell_offset_y)),
-                },
-
-                .source_rect = .{
-                    @as(f32, @floatFromInt(p.source_x)),
-                    @as(f32, @floatFromInt(p.source_y)),
-                    @as(f32, @floatFromInt(p.source_width)),
-                    @as(f32, @floatFromInt(p.source_height)),
-                },
-
-                .dest_size = .{
-                    @as(f32, @floatFromInt(p.width)),
-                    @as(f32, @floatFromInt(p.height)),
-                },
-            };
-
-            // Create our vertex buffer, with one item per placement.
-            var buf = GraphicsAPI.Buffer(GraphicsAPI.shaders.Image).initFill(
-                api.imageBufferOptions(),
-                instances[0..batch.len],
-            ) catch |err| {
-                log.warn("error creating image vertex buffer err={}", .{err});
-                continue;
-            };
-            defer buf.deinit();
-
             pass.step(.{
                 .pipeline = pipeline,
-                .buffers = &.{buf.buffer},
+                .buffers = &.{vertices.buffer},
+                .vertex_offset = batch_index * @sizeOf(GraphicsAPI.shaders.Image),
                 .textures = &.{texture},
                 .draw = .{
                     .type = .triangle_strip,
@@ -504,6 +514,33 @@ pub const Placement = struct {
     source_y: u32,
     source_width: u32,
     source_height: u32,
+
+    /// The vertex data to draw this placement.
+    fn vertex(self: Placement) GraphicsAPI.shaders.Image {
+        return .{
+            .grid_pos = .{
+                @floatFromInt(self.x),
+                @floatFromInt(self.y),
+            },
+
+            .cell_offset = .{
+                @floatFromInt(self.cell_offset_x),
+                @floatFromInt(self.cell_offset_y),
+            },
+
+            .source_rect = .{
+                @floatFromInt(self.source_x),
+                @floatFromInt(self.source_y),
+                @floatFromInt(self.source_width),
+                @floatFromInt(self.source_height),
+            },
+
+            .dest_size = .{
+                @floatFromInt(self.width),
+                @floatFromInt(self.height),
+            },
+        };
+    }
 };
 
 /// Splits placements into batches that can each be drawn with a single
@@ -516,19 +553,14 @@ const BatchIterator = struct {
     /// The placements that have not been returned yet.
     placements: []const Placement,
 
-    /// The most placements in a batch. Longer runs are split. This bounds
-    /// the vertex data so that drawing doesn't need to allocate it.
-    const max_len = 256;
-
     /// Returns the next batch, which is never empty, or null at the end.
     fn next(self: *BatchIterator) ?[]const Placement {
         if (self.placements.len == 0) return null;
 
         const id = self.placements[0].image_id;
-        const limit = @min(self.placements.len, max_len);
-        const len = for (self.placements[1..limit], 1..) |p, i| {
+        const len = for (self.placements[1..], 1..) |p, i| {
             if (!std.meta.eql(p.image_id, id)) break i;
-        } else limit;
+        } else self.placements.len;
 
         defer self.placements = self.placements[len..];
         return self.placements[0..len];
@@ -1507,7 +1539,6 @@ test "kitty renderer cancels unload without copying or replacing a texture" {
 
 test "placement batches" {
     const testing = std.testing;
-    const max_len = BatchIterator.max_len;
 
     const Run = struct { id: Id, len: usize };
     const kitty1: Id = .{ .kitty = 1 };
@@ -1530,19 +1561,6 @@ test "placement batches" {
                 .{ .id = .overlay, .len = 1 },
             },
             .expected = &.{ 3, 1, 2, 1 },
-        },
-
-        // Runs are split at the maximum length.
-        .{
-            .runs = &.{.{ .id = kitty1, .len = max_len }},
-            .expected = &.{max_len},
-        },
-        .{
-            .runs = &.{
-                .{ .id = kitty1, .len = max_len + 1 },
-                .{ .id = kitty2, .len = 2 },
-            },
-            .expected = &.{ max_len, 1, 2 },
         },
     };
 
