@@ -2183,6 +2183,7 @@ pub fn print(self: *Terminal, c: u21) !void {
             if (!emoji) return;
         }
 
+        self.screens.active.cursorMarkDirty();
         try self.screens.active.appendGrapheme(prev, c);
         return;
     }
