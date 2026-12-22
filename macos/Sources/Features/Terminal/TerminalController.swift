@@ -16,6 +16,13 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     /// the handoff on update skip it.
     var sessionsSpare = false
 
+    /// Switchboard: the window stayed open when its last session closed (`keepWindowEmpty`).
+    var sessionsKeptEmpty = false
+    /// Switchboard: while `keepWindowEmpty` empties the tree (the window must not close).
+    private var keepingEmpty = false
+    /// Switchboard: Close All Windows is closing every window, the empty one too.
+    static var closingAll = false
+
     /// Switchboard: tabs opening in the background (`newTab(select: false)`), and the tab to go
     /// back to after them (two at once must not leave the first one in front).
     static var backgroundOpening = 0
@@ -203,7 +210,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         }
 
         // If our surface tree is now nil then we close our window.
-        if to.isEmpty {
+        // Switchboard: not while the window is kept open with no session (`keepWindowEmpty`).
+        if to.isEmpty && !keepingEmpty {
             self.window?.close()
         }
     }
@@ -559,6 +567,8 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
                 if Self.backgroundOpening == 0 { Self.backgroundReturn = nil }
                 // You clicked another session meanwhile: stay there.
                 guard (window.tabGroup?.selectedWindow ?? window) === window else { return }
+                // The tab before was the window with no session: it closed (closeEmptyWindows).
+                guard (previousSelected.windowController as? TerminalController)?.sessionsKeptEmpty != true else { return }
                 previousSelected.tabGroup?.selectedWindow = previousSelected
                 previousSelected.makeKeyAndOrderFront(nil)
             }
@@ -566,6 +576,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             Self.backgroundOpening -= 1
             if Self.backgroundOpening == 0 { Self.backgroundReturn = nil }
         }
+
+        // Switchboard: a session opened while the window had none: it takes the empty one's place.
+        Self.closeEmptyWindows()
 
         // Windows with `macos-titlebar-style = hidden` create new windows when the
         // new tab binding is pressed, we should cascade those windows as well.
@@ -920,6 +933,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     func closeWindowImmediately() {
         guard let window = window else { return }
 
+        // Switchboard: the last session on this Mac closed; the window stays.
+        if keepWindowEmpty() { return }
+
         cancelPendingInitialPresentation()
 
         registerUndoForCloseWindow()
@@ -1081,10 +1097,56 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         })
     }
 
+    /// Switchboard: the last session on this Mac closed (it ended, you closed or archived it, ⌘W).
+    /// The window stays open, with the sidebar and the panel and no terminal, so you can still
+    /// open another machine's session or start a new one (Calvin, 2026-12-21: "The window can
+    /// still be open even when there are no local sessions."). The next session that opens takes
+    /// its place (`closeEmptyWindows`). Closing the empty window, Close All Windows and Quit still
+    /// close it. Not when another window still has a session.
+    private func keepWindowEmpty() -> Bool {
+        guard !Self.closingAll, !sessionsSpare, !surfaceTree.isEmpty, let window else { return false }
+        // This session's other tabs close with it (Close Window on a session with a shell tab).
+        let others = (window.tabGroup?.windows ?? []).filter { $0 !== window }
+        guard others.allSatisfy({ ($0.windowController as? TerminalController)?.sessionsWorkspace == sessionsWorkspace }),
+              !Self.all.contains(where: { c in
+                  c !== self && !others.contains { $0 === c.window } && (!c.surfaceTree.isEmpty || c.sessionsKeptEmpty)
+              }) else { return false }
+        for w in others {
+            if let c = w.windowController as? TerminalController {
+                c.cancelPendingInitialPresentation()
+                c.surfaceTree = .init()
+            }
+            w.close()
+        }
+        cancelPendingInitialPresentation()
+        keepingEmpty = true
+        surfaceTree = .init()
+        keepingEmpty = false
+        sessionsKeptEmpty = true
+        sessionsWorkspace = UUID().uuidString
+        window.isRestorable = false
+        window.title = "Switchboard"
+        SessionSwitchLog.did("the last session closed: the window stays, with no session")
+        return true
+    }
+
+    /// Switchboard: a session opened (or a window with one came to the front): the window kept
+    /// open with no session closes, so it is not a tab of its own behind the session.
+    static func closeEmptyWindows() {
+        guard all.contains(where: { !$0.surfaceTree.isEmpty }) else { return }
+        for c in NSApp.windows.compactMap({ $0.windowController as? TerminalController })
+        where c.sessionsKeptEmpty && c.surfaceTree.isEmpty {
+            if backgroundReturn === c.window { backgroundReturn = nil }
+            c.window?.close()
+        }
+    }
+
     static private func closeAllWindowsImmediately() {
         let undoManager = (NSApp.delegate as? AppDelegate)?.undoManager
         undoManager?.beginUndoGrouping()
+        closingAll = true
         all.forEach { $0.closeWindowImmediately() }
+        closingAll = false
         undoManager?.setActionName("Close All Windows")
         undoManager?.endUndoGrouping()
     }
@@ -1346,6 +1408,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
         super.windowDidBecomeKey(notification)
         self.relabelTabs()
         self.fixTabBar()
+        // Switchboard: a session came to the front (a spare taken, a window joined): the window
+        // kept open with no session closes.
+        if !surfaceTree.isEmpty && !sessionsSpare { Self.closeEmptyWindows() }
     }
 
     override func windowDidMove(_ notification: Notification) {

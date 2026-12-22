@@ -2112,6 +2112,7 @@ final class SessionsAPI {
         controller.showWindowSafely(nil)
         if window.frame != frame { window.setFrame(frame, display: true) }
         controller.focusSurface(view)
+        TerminalController.closeEmptyWindows()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { controller.relabelTabs() }
         return (view.id.uuidString, ScriptTab.stableID(controller: controller), controller.sessionsWorkspace)
     }
