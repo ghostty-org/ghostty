@@ -16,6 +16,7 @@ pub const PageCompression = @import("PageCompression.zig");
 pub const ScrollbackCompression = @import("ScrollbackCompression.zig");
 pub const ScrollbackSearch = @import("ScrollbackSearch.zig");
 pub const ShaperRows = @import("ShaperRows.zig");
+pub const BitmapAllocator = @import("BitmapAllocator.zig");
 
 test {
     @import("std").testing.refAllDecls(@This());
