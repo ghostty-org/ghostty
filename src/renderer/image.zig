@@ -127,10 +127,17 @@ pub const State = struct {
             .overlay => self.overlay_placements.items,
         };
 
-        for (placements) |p| {
+        // The vertex data for a single batch.
+        var instances: [BatchIterator.max_len]GraphicsAPI.shaders.Image = undefined;
+
+        var it: BatchIterator = .{ .placements = placements };
+        while (it.next()) |batch| {
+            // Every placement in a batch has the same image.
+            const image_id = batch[0].image_id;
+
             // Look up the image
-            const image = self.images.get(p.image_id) orelse {
-                log.warn("image not found for placement image_id={}", .{p.image_id});
+            const image = self.images.get(image_id) orelse {
+                log.warn("image not found for placement image_id={}", .{image_id});
                 continue;
             };
 
@@ -140,38 +147,39 @@ pub const State = struct {
                 .unload_ready,
                 => |t| t,
                 else => {
-                    log.warn("image not ready for placement image_id={}", .{p.image_id});
+                    log.warn("image not ready for placement image_id={}", .{image_id});
                     continue;
                 },
             };
 
-            // Create our vertex buffer, which is always exactly one item.
-            // future(mitchellh): we can group rendering multiple instances of a single image
+            for (batch, instances[0..batch.len]) |p, *instance| instance.* = .{
+                .grid_pos = .{
+                    @as(f32, @floatFromInt(p.x)),
+                    @as(f32, @floatFromInt(p.y)),
+                },
+
+                .cell_offset = .{
+                    @as(f32, @floatFromInt(p.cell_offset_x)),
+                    @as(f32, @floatFromInt(p.cell_offset_y)),
+                },
+
+                .source_rect = .{
+                    @as(f32, @floatFromInt(p.source_x)),
+                    @as(f32, @floatFromInt(p.source_y)),
+                    @as(f32, @floatFromInt(p.source_width)),
+                    @as(f32, @floatFromInt(p.source_height)),
+                },
+
+                .dest_size = .{
+                    @as(f32, @floatFromInt(p.width)),
+                    @as(f32, @floatFromInt(p.height)),
+                },
+            };
+
+            // Create our vertex buffer, with one item per placement.
             var buf = GraphicsAPI.Buffer(GraphicsAPI.shaders.Image).initFill(
                 api.imageBufferOptions(),
-                &.{.{
-                    .grid_pos = .{
-                        @as(f32, @floatFromInt(p.x)),
-                        @as(f32, @floatFromInt(p.y)),
-                    },
-
-                    .cell_offset = .{
-                        @as(f32, @floatFromInt(p.cell_offset_x)),
-                        @as(f32, @floatFromInt(p.cell_offset_y)),
-                    },
-
-                    .source_rect = .{
-                        @as(f32, @floatFromInt(p.source_x)),
-                        @as(f32, @floatFromInt(p.source_y)),
-                        @as(f32, @floatFromInt(p.source_width)),
-                        @as(f32, @floatFromInt(p.source_height)),
-                    },
-
-                    .dest_size = .{
-                        @as(f32, @floatFromInt(p.width)),
-                        @as(f32, @floatFromInt(p.height)),
-                    },
-                }},
+                instances[0..batch.len],
             ) catch |err| {
                 log.warn("error creating image vertex buffer err={}", .{err});
                 continue;
@@ -185,6 +193,7 @@ pub const State = struct {
                 .draw = .{
                     .type = .triangle_strip,
                     .vertex_count = 4,
+                    .instance_count = batch.len,
                 },
             });
         }
@@ -495,6 +504,35 @@ pub const Placement = struct {
     source_y: u32,
     source_width: u32,
     source_height: u32,
+};
+
+/// Splits placements into batches that can each be drawn with a single
+/// instanced draw call. A batch is a run of adjacent placements that all
+/// show the same image.
+///
+/// Only adjacent placements are batched because placements can overlap, so
+/// they must be drawn in order. Instances are drawn in order, too.
+const BatchIterator = struct {
+    /// The placements that have not been returned yet.
+    placements: []const Placement,
+
+    /// The most placements in a batch. Longer runs are split. This bounds
+    /// the vertex data so that drawing doesn't need to allocate it.
+    const max_len = 256;
+
+    /// Returns the next batch, which is never empty, or null at the end.
+    fn next(self: *BatchIterator) ?[]const Placement {
+        if (self.placements.len == 0) return null;
+
+        const id = self.placements[0].image_id;
+        const limit = @min(self.placements.len, max_len);
+        const len = for (self.placements[1..limit], 1..) |p, i| {
+            if (!std.meta.eql(p.image_id, id)) break i;
+        } else limit;
+
+        defer self.placements = self.placements[len..];
+        return self.placements[0..len];
+    }
 };
 
 /// Image identifier used to store and lookup images.
@@ -1465,4 +1503,70 @@ test "kitty renderer cancels unload without copying or replacing a texture" {
     try testing.expect(entry.image == .replace);
     try testing.expectEqual(42, entry.image.replace.texture.width);
     try testing.expectEqual(pending.data, entry.image.replace.pending.data);
+}
+
+test "placement batches" {
+    const testing = std.testing;
+    const max_len = BatchIterator.max_len;
+
+    const Run = struct { id: Id, len: usize };
+    const kitty1: Id = .{ .kitty = 1 };
+    const kitty2: Id = .{ .kitty = 2 };
+
+    const cases: []const struct {
+        runs: []const Run,
+        expected: []const usize,
+    } = &.{
+        .{ .runs = &.{}, .expected = &.{} },
+        .{ .runs = &.{.{ .id = kitty1, .len = 1 }}, .expected = &.{1} },
+
+        // Placements of the same image that aren't adjacent stay separate,
+        // so that the drawing order doesn't change.
+        .{
+            .runs = &.{
+                .{ .id = kitty1, .len = 3 },
+                .{ .id = kitty2, .len = 1 },
+                .{ .id = kitty1, .len = 2 },
+                .{ .id = .overlay, .len = 1 },
+            },
+            .expected = &.{ 3, 1, 2, 1 },
+        },
+
+        // Runs are split at the maximum length.
+        .{
+            .runs = &.{.{ .id = kitty1, .len = max_len }},
+            .expected = &.{max_len},
+        },
+        .{
+            .runs = &.{
+                .{ .id = kitty1, .len = max_len + 1 },
+                .{ .id = kitty2, .len = 2 },
+            },
+            .expected = &.{ max_len, 1, 2 },
+        },
+    };
+
+    for (cases) |case| {
+        var placements: std.ArrayList(Placement) = .empty;
+        defer placements.deinit(testing.allocator);
+        for (case.runs) |run| {
+            // Only the image ID matters for batching.
+            var p: Placement = undefined;
+            p.image_id = run.id;
+            try placements.appendNTimes(testing.allocator, p, run.len);
+        }
+
+        // The batches must cover every placement once and in order.
+        var it: BatchIterator = .{ .placements = placements.items };
+        var start: usize = 0;
+        for (case.expected) |len| {
+            const batch = it.next().?;
+            try testing.expectEqual(placements.items[start..].ptr, batch.ptr);
+            try testing.expectEqual(len, batch.len);
+            for (batch) |p| try testing.expectEqual(batch[0].image_id, p.image_id);
+            start += len;
+        }
+        try testing.expectEqual(null, it.next());
+        try testing.expectEqual(placements.items.len, start);
+    }
 }
