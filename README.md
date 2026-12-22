@@ -40,6 +40,9 @@ For more details, see [About Ghostty](https://ghostty.org/docs/about).
 
 ## Download
 
+This fork includes an experimental [native Windows app](dist/windows/README.md)
+using Win32, ConPTY and the bundled libghostty-vt.
+
 See the [download page](https://ghostty.org/download) on the Ghostty website.
 
 ## Documentation

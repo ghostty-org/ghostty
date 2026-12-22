@@ -82,6 +82,11 @@ is_dep: bool = false,
 /// Environmental properties
 env: *const std.process.Environ.Map,
 
+/// The native Windows executable embeds libghostty-vt directly.
+pub fn win32App(self: *const Config) bool {
+    return self.target.result.os.tag == .windows and self.app_runtime == .none and self.emit_exe;
+}
+
 /// libghostty-vt releases are tagged `vt-X.Y.Z`. App releases are `vX.Y.Z`.
 const lib_tag_prefix = "vt-";
 
@@ -118,6 +123,11 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
     ) orelse (is_dep or
         // A libghostty-vt source tarball has LIB_VERSION but no VERSION.
         (versions.lib_file != null and versions.app_file == null));
+    const emit_exe = b.option(
+        bool,
+        "emit-exe",
+        "Build and install main executables with 'build'",
+    ) orelse !emit_lib_vt;
     const target = target: {
         var result = b.standardTargetOptions(.{});
 
@@ -133,7 +143,8 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
             );
         }
 
-        // On Windows, default to the MSVC ABI so that produced COFF
+        // Build the standalone Win32 app with Zig's bundled GNU toolchain.
+        // For libraries default to the MSVC ABI so that produced COFF
         // objects (including compiler_rt) are compatible with the MSVC
         // linker. Zig defaults to the GNU ABI which produces objects
         // with invalid COMDAT sections that MSVC rejects (LNK1143).
@@ -142,7 +153,7 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
             result.query.abi == null)
         {
             var query = result.query;
-            query.abi = .msvc;
+            query.abi = if (emit_exe and !emit_lib_vt) .gnu else .msvc;
             result = b.resolveTargetQuery(query);
         }
 
@@ -531,11 +542,7 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
         };
     };
 
-    config.emit_exe = b.option(
-        bool,
-        "emit-exe",
-        "Build and install main executables with 'build'",
-    ) orelse !config.emit_lib_vt;
+    config.emit_exe = emit_exe;
 
     config.emit_test_exe = b.option(
         bool,
@@ -610,8 +617,8 @@ pub fn init(b: *std.Build, versions: Versions) !Config {
         "emit-themes",
         "Install bundled iTerm2-Color-Schemes Ghostty themes",
     ) orelse switch (target.result.os.tag) {
-        // There is no Windows app to install themes for, and asking for the
-        // themes package downloads and unpacks it on every build, whichever
+        // The Win32 frontend doesn't load bundled themes. Asking for the
+        // package downloads and unpacks it on every build, whichever
         // steps were requested. Some theme names (e.g. ones with a colon)
         // aren't valid Windows file names, so unpacking it there fails and
         // takes builds that never use the themes, such as

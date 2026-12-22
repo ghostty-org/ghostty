@@ -1,6 +1,21 @@
 # Windows Tests
 
-Manual test programs for Windows-specific functionality.
+Run the [Win32 integration test](../../dist/windows/README.md#test) with
+`zig build test-win32` on Windows. The following checks can be run manually.
+
+## test_ghostty.cpp
+
+Open Ghostty and run these commands from the repository root with MinGW
+G++ on PATH.
+
+```powershell
+g++ -std=c++17 -finput-charset=UTF-8 -fexec-charset=UTF-8 test/windows/test_ghostty.cpp -o test/windows/test_ghostty.exe
+.\test\windows\test_ghostty.exe
+```
+
+Check that the green greeting reads “Xin chào Việt Nam!” and enter
+`12 30`. The result should read “Tổng = 42” in cyan. Run it again with
+`abc` to check the red error message and exit code 1.
 
 ## test_dll_init.c
 

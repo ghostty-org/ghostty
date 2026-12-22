@@ -116,11 +116,10 @@ pub fn build(b: *std.Build) !void {
 
     // Ghostty resources like terminfo, shell integration, themes, etc.
     // Only the app uses them, so a libghostty-vt build skips them, which
-    // also keeps it from downloading the themes package. This is null only
-    // when emit_lib_vt is set without emit_exe, and every use below is in
-    // an app-only branch.
-    const resources: ?buildpkg.GhosttyResources = if (config.emit_lib_vt and
-        !config.emit_exe)
+    // also keeps it from downloading the themes package. Win32 embeds
+    // the VT library and has no external resources to install.
+    const resources: ?buildpkg.GhosttyResources = if (config.win32App() or
+        (config.emit_lib_vt and !config.emit_exe))
         null
     else
         try buildpkg.GhosttyResources.init(b, &config, &deps);
@@ -277,8 +276,10 @@ pub fn build(b: *std.Build) !void {
     // Helpgen
     if (config.emit_helpgen) deps.help_strings.install();
 
-    // Runtime "none" is libghostty, anything else is an executable.
-    if (config.app_runtime != .none) {
+    // Win32 hosts the VT library directly, without the Zig app runtime.
+    const win32 = config.win32App();
+    if (win32) exe.exe.root_module.addObjectFile(libghostty_vt_static.output);
+    if (config.app_runtime != .none or win32) {
         if (config.emit_exe) {
             exe.install();
             if (resources) |v| v.install();
@@ -346,7 +347,7 @@ pub fn build(b: *std.Build) !void {
 
     // Run step
     run: {
-        if (config.app_runtime != .none) {
+        if (config.app_runtime != .none or win32) {
             const run_cmd = b.addRunArtifact(exe.exe);
             run_cmd.addPassthruArgs();
 
@@ -536,8 +537,15 @@ pub fn build(b: *std.Build) !void {
         }
     }
 
-    // Tests (skip when building libghostty-vt)
-    if (!config.emit_lib_vt) {
+    // The Win32 frontend uses the VT core, not src/main.zig.
+    if (win32) {
+        test_step.dependOn(test_lib_vt_step);
+        const smoke = b.addSystemCommand(&.{"python"});
+        smoke.addFileArg(b.path("test/windows/test_app.py"));
+        smoke.addArtifactArg(exe.exe);
+        b.step("test-win32", "Exercise the Win32 frontend with real ConPTY shells")
+            .dependOn(&smoke.step);
+    } else if (!config.emit_lib_vt) {
         // Full unit tests, built twice.
         //
         // ghostty-test is the normal test binary. It is built with Zig's

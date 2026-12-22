@@ -11,15 +11,17 @@ exe: *std.Build.Step.Compile,
 install_step: *std.Build.Step.InstallArtifact,
 
 pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty {
+    const win32 = cfg.win32App();
     const exe: *std.Build.Step.Compile = b.addExecutable(.{
         .name = "ghostty",
         .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
+            .root_source_file = if (win32) null else b.path("src/main.zig"),
             .target = cfg.target,
             .optimize = cfg.optimize,
             .strip = cfg.strip,
             .omit_frame_pointer = cfg.omitFramePointer(),
-            .unwind_tables = if (cfg.strip) .none else .sync,
+            // The Windows CRT needs unwind info for SEH even when stripped.
+            .unwind_tables = if (cfg.strip and !win32) .none else .sync,
         }),
         // Crashes on x86_64 self-hosted on 0.15.1
         .use_llvm = true,
@@ -32,7 +34,23 @@ pub fn init(b: *std.Build, cfg: *const Config, deps: *const SharedDeps) !Ghostty
     // Add the shared dependencies. When building only lib-vt we skip
     // heavy deps so cross-compilation doesn't pull in GTK, etc. An
     // explicit -Demit-exe builds the app alongside lib-vt, so it needs them.
-    if (!cfg.emit_lib_vt or cfg.emit_exe) _ = try deps.add(exe);
+    if (win32) {
+        // The native frontend consumes the libghostty-vt C API. build.zig
+        // adds the static archive once it has been created.
+        const mod = exe.root_module;
+        mod.link_libc = true;
+        mod.addIncludePath(b.path("include"));
+        mod.addCMacro("GHOSTTY_STATIC", "");
+        mod.addCSourceFiles(.{
+            .root = b.path("src/apprt/win32"),
+            .files = &.{ "main.c", "pty.c", "render.c", "input.c" },
+            .flags = &.{ "-std=c11", "-Wall", "-Wextra" },
+        });
+        for ([_][]const u8{ "user32", "gdi32", "ntdll" }) |lib|
+            mod.linkSystemLibrary(lib, .{});
+    } else if (!cfg.emit_lib_vt or cfg.emit_exe) {
+        _ = try deps.add(exe);
+    }
 
     // Check for possible issues
     try checkNixShell(exe, cfg);
