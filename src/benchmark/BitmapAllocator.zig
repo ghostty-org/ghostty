@@ -1,12 +1,12 @@
 //! Benchmark BitmapAllocator allocation and probing.
 //!
-//! The `sequential` mode models repeatedly allocating same sized chunks
+//! `sequential` mode models repeatedly allocating same sized chunks
 //! without calling free.
-//! The `fragmented` mode models probing for space when there is exactly one
+//! `fragmented` mode models probing for space when there is exactly one
 //! free chunk at the very end. This is useful for measuring probing speed.
-//! The `mixed` mode models a initial random state of the bitmap with at least
-//! room for one chunk. Then allocates and frees up to a fixed sized chunk.
-//! This is more realistic for a long lived bitmap.
+//! `sustained` mode models a sequence of allocs and frees that keep the occupancy
+//! for the bitmap allocator close to the desired occupancy range. This is more
+//! realistic for a long lived bitmap.
 const BitmapAllocator = @This();
 
 const std = @import("std");
@@ -26,23 +26,35 @@ opts: Options,
 buf: []align(BitmapAlloc.base_align.toByteUnits()) u8,
 bitmap_alloc: BitmapAlloc,
 
-pub const Options = struct {
-    mode: Mode = .fragmented,
+operations: []Operation,
+live_slots: [][]u8,
 
-    /// Allocation size in chunks. Maximum allocation size in mixed.
+pub const Options = struct {
+    mode: Mode = .noop,
+
+    /// Allocation size in chunks. Maximum allocation size in sustained mode.
     chunks: usize = 7,
 
     /// Number of u64 bitmap words.
     words: usize = 64,
 
     /// Number of operations per benchmark step.
-    loops: u16 = 10_000,
+    loops: u32 = 100_000,
 
-    /// Prng seed used for mixed mode.
+    /// Prng seed used for sustained mode.
     seed: u64 = 789,
+
+    /// Minimum occupancy percentage before forcing alloc.
+    @"min-occupancy": u8 = 0,
+
+    /// Maximum occupancy percentage before forcing free.
+    @"max-occupancy": u8 = 100,
 };
 
 pub const Mode = enum {
+    /// Measure baseline setup costs.
+    noop,
+
     /// Allocate sequentially fixed chunks until OOM.
     sequential,
 
@@ -50,30 +62,49 @@ pub const Mode = enum {
     /// at the end.
     fragmented,
 
-    /// Randomly fill the bitmap and leave at least one allocation spot
-    /// at the end.
-    mixed,
+    /// Create a sequence of allocs and frees that hovers in and around the
+    /// desired occupancy range.
+    sustained,
+};
+
+pub const Operation = union(enum) {
+    // Size to allocate.
+    alloc: usize,
+    // Index of live_slots to free.
+    free: usize,
 };
 
 pub fn create(alloc: Allocator, opts: Options) !*BitmapAllocator {
     if (opts.words == 0) {
-        log.err("words must be greater than 0", .{});
+        log.err("words must be > 0", .{});
         return error.InvalidWords;
     }
     if (opts.chunks == 0 or opts.chunks > opts.words * 64) {
         log.err("chunks must be in 1..{}", .{opts.words * 64});
         return error.InvalidChunks;
     }
+    if (opts.@"max-occupancy" > 100) {
+        log.err("max-occupancy must be in 0..100", .{});
+        return error.InvalidOccupancy;
+    }
+    if (opts.@"min-occupancy" > 100) {
+        log.err("min-occupancy must be in 0..100", .{});
+        return error.InvalidOccupancy;
+    }
+    if (opts.@"max-occupancy" < opts.@"min-occupancy") {
+        log.err("min-occupancy must be <= max-occupancy", .{});
+        return error.InvalidOccupancy;
+    }
     if (opts.mode == .fragmented) {
         if (opts.chunks < 2) {
-            log.err("fragment mode requires chunks greater than 1", .{});
+            log.err("fragment mode requires chunks > 1", .{});
             return error.InvalidChunks;
         }
     }
     // Fragmented expects to be able to place a blocker every opts.chunks - 1 bits.
     // If placing that blocker is not possible or placing that blocker
     // would cause allocation to fail, we error.
-    if (opts.mode == .fragmented or opts.mode == .mixed) {
+    if (opts.mode == .fragmented) {
         const tail_words = @divCeil(opts.chunks, 64);
         if (opts.words <= tail_words) {
             log.err("insufficient words to fragment expected_at_least={} actual={}", .{ tail_words + 1, opts.words });
@@ -88,10 +119,14 @@ pub fn create(alloc: Allocator, opts: Options) !*BitmapAllocator {
     const buf = try alloc.alignedAlloc(u8, BitmapAlloc.base_align, layout.total_size);
     errdefer alloc.free(buf);
 
-    const bitmap_alloc: BitmapAlloc = .init(.init(buf), layout);
+    var bitmap_alloc: BitmapAlloc = .init(.init(buf), layout);
     const bitmaps = bitmap_alloc.bitmap.ptr(buf);
+
+    var operations: []Operation = &.{};
+    var live_slots: [][]u8 = &.{};
+
     switch (opts.mode) {
-        .sequential => {},
+        .noop, .sequential => {},
         .fragmented => {
             // Set blockers with opts.chunks - 1 gaps leaving only 1 spot to allocate.
             const blocker_limit = (opts.words - @divCeil(opts.chunks, 64)) * 64;
@@ -100,14 +135,55 @@ pub fn create(alloc: Allocator, opts: Options) !*BitmapAllocator {
                 bitmaps[pos / 64] |= @as(u64, 1) << @intCast(pos % 64);
             }
         },
-        .mixed => {
-            // Randomly set each bitmap leaving at least 1 spot to allocate at the back.
+        .sustained => {
+            // Randomly seed operations.
             var prng = std.Random.DefaultPrng.init(opts.seed);
             const rand = prng.random();
-            const random_limit = opts.words - @divCeil(opts.chunks, 64);
-            for (bitmaps[0..random_limit]) |*w| {
-                w.* = rand.int(u64);
+
+            var live: std.ArrayList([]u8) = .empty;
+            defer live.deinit(alloc);
+            var ops: std.ArrayList(Operation) = .empty;
+            errdefer ops.deinit(alloc);
+
+            var used: usize = 0;
+            var max_live: usize = 0;
+
+            const total_chunks = opts.words * 64;
+            const min_occupied = opts.@"min-occupancy" * total_chunks / 100;
+            const max_occupied = opts.@"max-occupancy" * total_chunks / 100;
+
+            for (0..opts.loops) |_| {
+                const want_alloc = live.items.len == 0 or used < min_occupied or
+                    (used < max_occupied and rand.boolean());
+
+                if (want_alloc) {
+                    const size = rand.intRangeAtMost(usize, 1, opts.chunks);
+                    if (bitmap_alloc.alloc(u8, buf, size)) |s| {
+                        try live.append(alloc, s);
+                        max_live = @max(max_live, live.items.len);
+                        used += size;
+                        try ops.append(alloc, .{ .alloc = size });
+                        continue;
+                    } else |_| {
+                        // Failed alloc, fall through to free.
+                    }
+                }
+
+                const idx = rand.uintLessThan(usize, live.items.len);
+                const s = live.swapRemove(idx);
+                bitmap_alloc.free(buf, s);
+                used -= s.len;
+                try ops.append(alloc, .{ .free = idx });
             }
+
+            while (live.pop()) |s| {
+                bitmap_alloc.free(buf, s);
+                try ops.append(alloc, .{ .free = live.items.len });
+            }
+            operations = try ops.toOwnedSlice(alloc);
+            errdefer alloc.free(operations);
+
+            live_slots = try alloc.alloc([]u8, max_live);
         },
     }
 
@@ -115,23 +191,36 @@ pub fn create(alloc: Allocator, opts: Options) !*BitmapAllocator {
         .opts = opts,
         .buf = buf,
         .bitmap_alloc = bitmap_alloc,
+        .operations = operations,
+        .live_slots = live_slots,
     };
     return ptr;
 }
 
 pub fn destroy(self: *BitmapAllocator, alloc: Allocator) void {
     alloc.free(self.buf);
+    alloc.free(self.live_slots);
+    alloc.free(self.operations);
     alloc.destroy(self);
 }
 
 pub fn benchmark(self: *BitmapAllocator) Benchmark {
     return .init(self, .{
         .stepFn = switch (self.opts.mode) {
+            .noop => stepNoop,
             .sequential => stepSequential,
             .fragmented => stepFragmented,
-            .mixed => stepMixed,
+            .sustained => stepSustained,
         },
     });
+}
+
+fn stepNoop(ptr: *anyopaque) Benchmark.Error!void {
+    const self: *BitmapAllocator = @ptrCast(@alignCast(ptr));
+    const layout = BitmapAlloc.layout(self.opts.words * 64);
+    for (0..self.opts.loops) |_| {
+        self.bitmap_alloc = .init(.init(self.buf), layout);
+    }
 }
 
 // Calls alloc until OOM, so need to init each loop.
@@ -157,16 +246,26 @@ fn stepFragmented(ptr: *anyopaque) Benchmark.Error!void {
     }
 }
 
-// Calls alloc and then free. The alloc will succeed at the last possible bitmap,
-// but by randomness may happen earlier instead.
-fn stepMixed(ptr: *anyopaque) Benchmark.Error!void {
+// Calls alloc and free in predefined sequence. This is done to have bitmap_alloc
+// hover between min and max occupancy options.
+fn stepSustained(ptr: *anyopaque) Benchmark.Error!void {
     const self: *BitmapAllocator = @ptrCast(@alignCast(ptr));
-    for (0..self.opts.loops) |_| {
-        for (1..self.opts.chunks + 1) |n| {
-            const s = self.bitmap_alloc.alloc(u8, self.buf, n) catch
-                return error.BenchmarkFailed;
-            std.mem.doNotOptimizeAway(s);
-            self.bitmap_alloc.free(self.buf, s);
+    var live_len: usize = 0;
+    for (self.operations) |op| {
+        switch (op) {
+            .alloc => |size| {
+                const s = self.bitmap_alloc.alloc(u8, self.buf, size) catch
+                    return error.BenchmarkFailed;
+                std.mem.doNotOptimizeAway(s);
+                self.live_slots[live_len] = s;
+                live_len += 1;
+            },
+            .free => |idx| {
+                live_len -= 1;
+                const s = self.live_slots[idx];
+                self.live_slots[idx] = self.live_slots[live_len];
+                self.bitmap_alloc.free(self.buf, s);
+            },
         }
     }
 }
@@ -174,12 +273,12 @@ fn stepMixed(ptr: *anyopaque) Benchmark.Error!void {
 test BitmapAllocator {
     const alloc = std.testing.allocator;
 
-    inline for (.{ Mode.fragmented, Mode.sequential, Mode.mixed }) |mode| {
+    inline for (.{ Mode.noop, Mode.fragmented, Mode.sequential, Mode.sustained }) |mode| {
         const impl = try BitmapAllocator.create(alloc, .{
             .mode = mode,
             .chunks = 7,
-            .words = 8,
-            .loops = 4,
+            .words = 16,
+            .loops = 1,
         });
         defer impl.destroy(alloc);
 
