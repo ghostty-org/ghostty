@@ -370,6 +370,7 @@ reo101
 rewdy
 rgehan
 rhodes-b
+-ridloabelian slop comment machine gun
 rightaditya
 -riskirills66 Demonstrated indefensibly poor taste, judgement and AI steering capabilities
 rjwittams
