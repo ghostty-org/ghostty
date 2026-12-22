@@ -83,7 +83,7 @@ const point = @import("point.zig");
 const freestanding_wasm = builtin.target.cpu.arch == .wasm32 and
     builtin.target.os.tag == .freestanding;
 
-/// The tracked pin of the initial left click along with the screen
+/// The tracked pin of the last left click along with the screen
 /// that the pin is part of.
 left_click_pin: ?*Pin,
 left_click_screen: ScreenSet.Key,
@@ -104,10 +104,17 @@ left_click_behavior: Behavior,
 left_click_xpos: f64,
 left_click_ypos: f64,
 
+/// The active area cell that was clicked, until a drag leaves it or the click
+/// is released. This is how we know that the pointer is where it was when
+/// output has scrolled the clicked text away from it. Null if the viewport
+/// wasn't following the active area, since then output doesn't move the text.
+left_click_cell: ?point.Coordinate,
+
 /// True once the active left-click gesture has moved away from the initially
-/// pressed cell. This is reset on every press that starts or continues a
-/// multi-click sequence, and is left available for callers to inspect while
-/// handling the corresponding release.
+/// pressed cell. Output that scrolls the text under the pointer doesn't count.
+/// This is reset on every press that starts or continues a multi-click
+/// sequence, and is left available for callers to inspect while handling the
+/// corresponding release.
 left_click_dragged: bool,
 
 /// The current autoscroll state for the active left-click drag gesture.
@@ -165,6 +172,7 @@ pub const init: SelectionGesture = .{
     .left_click_screen_generation = 0,
     .left_click_xpos = 0,
     .left_click_ypos = 0,
+    .left_click_cell = null,
     .left_click_dragged = false,
     .left_drag_autoscroll = .none,
 };
@@ -194,6 +202,7 @@ pub fn reset(self: *SelectionGesture, t: *Terminal) void {
     self.left_click_count = 0;
     self.left_click_time = null;
     self.left_click_behavior = .cell;
+    self.left_click_cell = null;
     self.left_click_dragged = false;
     self.left_drag_autoscroll = .none;
     self.untrackPin(t);
@@ -241,7 +250,7 @@ pub const Press = struct {
     xpos: f64,
     ypos: f64,
 
-    /// Maximum distance a click can be from the original click to register
+    /// Maximum distance a click can be from the previous click to register
     /// as a repeat. If uncertain, set this to cell width.
     max_distance: f64,
 
@@ -259,8 +268,8 @@ pub const Press = struct {
 /// Record a press event and return the standard selection for this click.
 ///
 /// If this press continues the existing click sequence, the click count is
-/// incremented up to three and the original anchor pin is kept. Otherwise, the
-/// previous gesture state is cleared and this press becomes the new anchor.
+/// incremented up to three. Otherwise, the previous gesture state is cleared
+/// and the count starts over. Either way this press becomes the new anchor.
 /// The returned selection is untracked and represents the standard terminal
 /// click behavior for the resulting click count. The caller is responsible for
 /// applying it to the screen, usually with `Screen.select`, and for arranging
@@ -365,7 +374,6 @@ pub fn drag(
     // screen changed out from under us then we aren't actually
     // clicking anymore.
     const click_pin = self.validatedLeftClickPin(&t.screens) orelse return null;
-    if (!d.pin.eql(click_pin.*)) self.left_click_dragged = true;
 
     // Determine if we should autoscroll. If our drag position is above
     // the top, we go up. If its below the bottom we go down. Easy.
@@ -377,10 +385,22 @@ pub fn drag(
     else
         .none;
 
+    // If the pointer hasn't left the cell it clicked then it's still on the
+    // clicked text, wherever that is now. If we're autoscrolling then it's
+    // outside of the screen and the pin is only the closest cell.
+    const drag_pin = if (self.left_drag_autoscroll == .none and
+        self.onClickCell(t.screens.active, d.pin))
+        click_pin.*
+    else drag_pin: {
+        self.left_click_cell = null;
+        break :drag_pin d.pin;
+    };
+    if (!drag_pin.eql(click_pin.*)) self.left_click_dragged = true;
+
     const selection = switch (self.left_click_behavior) {
         .cell => dragSelection(
             click_pin.*,
-            d.pin,
+            drag_pin,
             pixelFromFloat(self.left_click_xpos),
             pixelFromFloat(d.xpos),
             d.rectangle,
@@ -390,20 +410,20 @@ pub fn drag(
         .word => dragSelectionWord(
             t.screens.active,
             click_pin.*,
-            d.pin,
+            drag_pin,
             d.word_boundary_codepoints,
         ),
 
         .line => dragSelectionLine(
             t.screens.active,
             click_pin.*,
-            d.pin,
+            drag_pin,
         ),
 
         .output => dragSelectionOutput(
             t.screens.active,
             click_pin.*,
-            d.pin,
+            drag_pin,
         ),
     };
 
@@ -529,6 +549,7 @@ pub fn deepPress(
     self.left_click_count = 0;
     self.left_click_time = null;
     self.left_click_behavior = .cell;
+    self.left_click_cell = null;
     self.left_click_dragged = true;
     self.left_drag_autoscroll = .none;
     self.untrackPin(t);
@@ -567,7 +588,11 @@ pub fn release(
 
     if (r.pin) |release_pin| {
         if (self.validatedLeftClickPin(&t.screens)) |click_pin| {
-            if (!release_pin.eql(click_pin.*)) self.left_click_dragged = true;
+            if (!release_pin.eql(click_pin.*) and
+                !self.onClickCell(t.screens.active, release_pin))
+            {
+                self.left_click_dragged = true;
+            }
         } else {
             // If the original anchor is no longer valid, conservatively treat
             // this as a drag/cancelled click so callers don't perform click-only
@@ -577,6 +602,7 @@ pub fn release(
     } else {
         self.left_click_dragged = true;
     }
+    self.left_click_cell = null;
     self.left_drag_autoscroll = .none;
 }
 
@@ -604,6 +630,7 @@ fn pressInitial(
     self.left_click_behavior = p.behaviors[0];
     self.left_click_xpos = p.xpos;
     self.left_click_ypos = p.ypos;
+    self.left_click_cell = activeCell(t.screens.active, p.pin);
     self.left_click_time = p.time;
     self.left_click_dragged = false;
     self.left_drag_autoscroll = .none;
@@ -629,7 +656,7 @@ fn pressRepeat(
         if (since > p.repeat_interval) return error.PressRequiresReset;
     }
 
-    // If the click is too far away from the initial click we can't continue.
+    // If the click is too far away from the previous click we can't continue.
     const distance = @sqrt(
         std.math.pow(f64, p.xpos - self.left_click_xpos, 2) +
             std.math.pow(f64, p.ypos - self.left_click_ypos, 2),
@@ -649,6 +676,12 @@ fn pressRepeat(
         return error.PressRequiresReset;
     }
 
+    // The text that was clicked may have scrolled, so start from this click.
+    self.left_click_pin.?.* = p.pin;
+    self.left_click_xpos = p.xpos;
+    self.left_click_ypos = p.ypos;
+    self.left_click_cell = activeCell(screens.active, p.pin);
+
     self.left_click_time = time;
     self.left_click_dragged = false;
     self.left_drag_autoscroll = .none;
@@ -657,6 +690,22 @@ fn pressRepeat(
         3, // We only support triple clicks max
     );
     self.left_click_behavior = p.behaviors[self.left_click_count - 1];
+}
+
+/// True if the pin is in the active area cell that was clicked, the button is
+/// still held and the pointer hasn't been dragged out of that cell.
+fn onClickCell(self: *const SelectionGesture, screen: *const Screen, pin: Pin) bool {
+    const click_cell = self.left_click_cell orelse return false;
+    const cell = activeCell(screen, pin) orelse return false;
+    return cell.eql(click_cell);
+}
+
+/// The active area cell of a pin, or null if the viewport isn't following the
+/// active area.
+fn activeCell(screen: *const Screen, pin: Pin) ?point.Coordinate {
+    if (!screen.viewportIsBottom()) return null;
+    const pt = screen.pages.pointFromPin(.active, pin) orelse return null;
+    return pt.active;
 }
 
 fn timeSince(time: std.Io.Timestamp, prev_time: std.Io.Timestamp) ?u64 {
@@ -2155,4 +2204,160 @@ test "SelectionGesture deinit untracks pin" {
 
     gesture.deinit(&t);
     try testing.expectEqual(tracked, t.screens.active.pages.countTrackedPins());
+}
+
+/// The pin under a pointer at the given viewport cell.
+fn testPointer(t: *Terminal, x: u16, y: u32) Pin {
+    return t.screens.active.pages.pin(.{ .viewport = .{ .x = x, .y = y } }).?;
+}
+
+fn expectSelectionText(t: *Terminal, sel: ?Selection, expected: []const u8) !void {
+    const text = try t.screens.active.selectionString(
+        testing.allocator,
+        .{ .sel = sel orelse return error.NoSelection },
+    );
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings(expected, text);
+}
+
+test "SelectionGesture click isn't a drag when output scrolls" {
+    var t = try Terminal.init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    try t.printString("one\ntwo\nthree\nfour\nfive");
+
+    var gesture: SelectionGesture = .init;
+    defer gesture.deinit(&t);
+
+    _ = try gesture.press(&t, testPress(&t, 1, 2, null));
+    try t.printString("\nsix\nseven");
+
+    // Move within the cell and release.
+    try testing.expectEqual(null, gesture.drag(&t, testDrag(&t, 1, 2, 2, 50)));
+    gesture.release(&t, .{ .pin = testPointer(&t, 1, 2) });
+    try testing.expect(!gesture.left_click_dragged);
+}
+
+test "SelectionGesture double-click selects the word under the pointer when output scrolls" {
+    var t = try Terminal.init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    try t.printString("one\ntwo\nthree\nfour\nfive");
+
+    var gesture: SelectionGesture = .init;
+    defer gesture.deinit(&t);
+
+    const time = std.Io.Timestamp.now(testing.io, .awake);
+    _ = try gesture.press(&t, testPress(&t, 1, 2, time));
+    gesture.release(&t, .{ .pin = testPointer(&t, 1, 2) });
+    try t.printString("\nsix\nseven");
+    try expectSelectionText(&t, try gesture.press(&t, testPress(&t, 1, 2, time)), "five");
+
+    // Moving within the cell keeps the word, even if it scrolls away.
+    try t.printString("\neight");
+    try expectSelectionText(&t, gesture.drag(&t, testDrag(&t, 1, 2, 2, 50)), "five");
+}
+
+test "SelectionGesture double-click on the next cell when output scrolls" {
+    var t = try Terminal.init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    try t.printString("one\ntwo\nthree\nfour\nfive");
+
+    var gesture: SelectionGesture = .init;
+    defer gesture.deinit(&t);
+
+    const time = std.Io.Timestamp.now(testing.io, .awake);
+    _ = try gesture.press(&t, testPress(&t, 1, 2, time));
+    gesture.release(&t, .{ .pin = testPointer(&t, 1, 2) });
+    try expectSelectionText(&t, try gesture.press(&t, testPress(&t, 2, 2, time)), "three");
+    try t.printString("\nsix\nseven");
+    try expectSelectionText(&t, gesture.drag(&t, testDrag(&t, 2, 2, 22, 50)), "three");
+    try testing.expect(!gesture.left_click_dragged);
+}
+
+test "SelectionGesture repeated click on the next cell drags from there" {
+    var t = try Terminal.init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    try t.printString("abcde");
+
+    var gesture: SelectionGesture = .init;
+    defer gesture.deinit(&t);
+
+    // Press at the right edge of a cell and then the left edge of the next.
+    var press_event = testPress(&t, 1, 0, std.Io.Timestamp.now(testing.io, .awake));
+    press_event.behaviors = &.{ .cell, .cell, .cell };
+    press_event.max_distance = 10;
+    press_event.xpos = 19;
+    _ = try gesture.press(&t, press_event);
+    press_event.pin = testPin(&t, 2, 0);
+    press_event.xpos = 20;
+    _ = try gesture.press(&t, press_event);
+    try expectSelectionText(&t, gesture.drag(&t, testDrag(&t, 4, 0, 49, 50)), "cde");
+}
+
+test "SelectionGesture extends to the pointer after the release when output scrolls" {
+    var t = try Terminal.init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    try t.printString("one\ntwo\nthree\nfour\nfive");
+
+    var gesture: SelectionGesture = .init;
+    defer gesture.deinit(&t);
+
+    const time = std.Io.Timestamp.now(testing.io, .awake);
+    _ = try gesture.press(&t, testPress(&t, 1, 2, time));
+    _ = try gesture.press(&t, testPress(&t, 1, 2, time));
+    gesture.release(&t, .{ .pin = testPointer(&t, 1, 2) });
+    try t.printString("\nsix\nseven");
+    try expectSelectionText(&t, gesture.drag(&t, testDrag(&t, 1, 2, 15, 50)), "three\nfour\nfive");
+}
+
+test "SelectionGesture drag back over the clicked cell when output scrolls" {
+    var t = try Terminal.init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    try t.printString("one\ntwo\nthree\nfour\nfive");
+
+    var gesture: SelectionGesture = .init;
+    defer gesture.deinit(&t);
+
+    var press_event = testPress(&t, 0, 2, null);
+    press_event.xpos = 0;
+    _ = try gesture.press(&t, press_event);
+    try t.printString("\nsix");
+    try expectSelectionText(&t, gesture.drag(&t, testDrag(&t, 1, 2, 19, 50)), "three\nfo");
+    try expectSelectionText(&t, gesture.drag(&t, testDrag(&t, 0, 2, 9, 50)), "three\nf");
+}
+
+test "SelectionGesture drag below the clicked cell in the last row when output scrolls" {
+    var t = try Terminal.init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    try t.printString("one\ntwo\nthree\nfour\nfive");
+
+    var gesture: SelectionGesture = .init;
+    defer gesture.deinit(&t);
+
+    var press_event = testPress(&t, 0, 4, null);
+    press_event.xpos = 0;
+    _ = try gesture.press(&t, press_event);
+    try t.printString("\nsix");
+    try expectSelectionText(&t, gesture.drag(&t, testDrag(&t, 0, 4, 9, 140)), "five\ns");
+    try testing.expectEqual(.down, gesture.left_drag_autoscroll);
+}
+
+test "SelectionGesture drag after scrolling the viewport back when output scrolls" {
+    var t = try Terminal.init(testing.io, testing.allocator, .{ .cols = 5, .rows = 5 });
+    defer t.deinit(testing.allocator);
+    try t.printString("one\ntwo\nthree\nfour\nfive\nsix\nseven");
+
+    var gesture: SelectionGesture = .init;
+    defer gesture.deinit(&t);
+
+    var press_event = testPress(&t, 0, 2, null);
+    press_event.xpos = 0;
+    _ = try gesture.press(&t, press_event);
+    t.scrollViewport(.{ .delta = -1 });
+    try t.printString("\neight");
+
+    // This row is now where the clicked row was in the active area.
+    var drag_event = testDrag(&t, 0, 4, 9, 50);
+    drag_event.pin = testPointer(&t, 0, 4);
+    try expectSelectionText(&t, gesture.drag(&t, drag_event), "five\ns");
+    try testing.expect(gesture.left_click_dragged);
 }
