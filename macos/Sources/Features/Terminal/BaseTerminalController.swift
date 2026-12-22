@@ -282,6 +282,7 @@ class BaseTerminalController: NSWindowController,
     func newSplit(
         at oldView: Ghostty.SurfaceView,
         direction: SplitTree<Ghostty.SurfaceView>.NewDirection,
+        ratio: Double = 0.5,
         baseConfig config: Ghostty.SurfaceConfiguration? = nil
     ) -> Ghostty.SurfaceView? {
         // We can only create new splits for surfaces in our tree.
@@ -297,7 +298,8 @@ class BaseTerminalController: NSWindowController,
             newTree = try surfaceTree.inserting(
                 view: newView,
                 at: oldView,
-                direction: direction)
+                direction: direction,
+                ratio: ratio)
         } catch {
             // If splitting fails for any reason (it should not), then we just log
             // and return. The new view we created will be deinitialized and its
@@ -684,7 +686,9 @@ class BaseTerminalController: NSWindowController,
         default: return
         }
 
-        newSplit(at: oldView, direction: splitDirection, baseConfig: config)
+        let ratio = (notification.userInfo?[Ghostty.Notification.NewSplitRatioKey] as? Double) ?? 0.5
+
+        newSplit(at: oldView, direction: splitDirection, ratio: ratio, baseConfig: config)
     }
 
     @objc private func ghosttyDidEqualizeSplits(_ notification: Notification) {

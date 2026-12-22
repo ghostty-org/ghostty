@@ -2534,7 +2534,7 @@ const Action = struct {
 
     pub fn newSplit(
         target: apprt.Target,
-        direction: apprt.action.SplitDirection,
+        value: apprt.action.NewSplit,
     ) bool {
         switch (target) {
             .app => {
@@ -2544,12 +2544,29 @@ const Action = struct {
 
             .surface => |core| {
                 const surface = core.rt_surface.surface;
+                const tree = ext.getAncestor(
+                    SplitTree,
+                    surface.as(gtk.Widget),
+                ) orelse {
+                    log.warn("surface is not in a split tree, ignoring new_split", .{});
+                    return false;
+                };
 
-                return surface.as(gtk.Widget).activateAction(
-                    "split-tree.new-split",
-                    "&s",
-                    @tagName(direction).ptr,
-                ) != 0;
+                tree.newSplit(
+                    switch (value.direction) {
+                        .up => .up,
+                        .down => .down,
+                        .left => .left,
+                        .right => .right,
+                    },
+                    @floatCast(value.ratio),
+                    surface,
+                    .none,
+                ) catch |err| {
+                    log.warn("new split failed error={}", .{err});
+                    return false;
+                };
+                return true;
             },
         }
     }

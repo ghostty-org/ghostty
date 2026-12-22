@@ -5553,15 +5553,18 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         .new_split => |split| return try self.rt_app.performAction(
             .{ .surface = self },
             .new_split,
-            switch (split.direction) {
-                .right => .right,
-                .left => .left,
-                .down => .down,
-                .up => .up,
-                .auto => if (self.size.screen.width > self.size.screen.height)
-                    .right
-                else
-                    .down,
+            .{
+                .direction = switch (split.direction) {
+                    .right => .right,
+                    .left => .left,
+                    .down => .down,
+                    .up => .up,
+                    .auto => if (self.size.screen.width > self.size.screen.height)
+                        .right
+                    else
+                        .down,
+                },
+                .ratio = 0.5,
             },
         ),
 

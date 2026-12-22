@@ -137,11 +137,12 @@ extension SplitTree {
     }
 
     /// Insert a new view at the given view point by creating a split in the given direction.
+    /// `ratio` is the fraction of the target view allocated to the newly inserted view.
     /// This will always reset the zoomed state of the tree.
-    func inserting(view: ViewType, at: ViewType, direction: NewDirection) throws -> Self {
+    func inserting(view: ViewType, at: ViewType, direction: NewDirection, ratio: Double = 0.5) throws -> Self {
         guard let root else { throw SplitError.viewNotFound }
         return .init(
-            root: try root.inserting(view: view, at: at, direction: direction),
+            root: try root.inserting(view: view, at: at, direction: direction, ratio: ratio),
             zoomed: nil)
     }
     /// Find a node containing a view with the specified ID.
@@ -525,7 +526,7 @@ extension SplitTree.Node {
     ///
     /// - Note: If the existing view (`at`) is not found in the tree, this method does nothing. We should
     /// maybe throw instead but at the moment we just do nothing.
-    func inserting(view: ViewType, at: ViewType, direction: NewDirection) throws -> Self {
+    func inserting(view: ViewType, at: ViewType, direction: NewDirection, ratio: Double = 0.5) throws -> Self {
         // Get the path to our insertion point. If it doesn't exist we do
         // nothing.
         guard let path = path(to: .leaf(view: at)) else {
@@ -550,12 +551,13 @@ extension SplitTree.Node {
             newViewOnLeft = false
         }
 
-        // Create the new split node
+        // Create the new split node. SplitTree stores ratio as the left/top
+        // child's share, whereas `ratio` is the share allocated to the new view.
         let newNode: Node = .leaf(view: view)
         let existingNode: Node = .leaf(view: at)
         let newSplit: Node = .split(.init(
             direction: splitDirection,
-            ratio: 0.5,
+            ratio: newViewOnLeft ? ratio : 1.0 - ratio,
             left: newViewOnLeft ? newNode : existingNode,
             right: newViewOnLeft ? existingNode : newNode
         ))
