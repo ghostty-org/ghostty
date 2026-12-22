@@ -643,7 +643,7 @@ pub const Action = union(enum) {
     ///     For example, if the parent split is currently wider than it is tall,
     ///     then a left-right split would be created, and vice versa.
     ///
-    new_split: SplitDirection,
+    new_split: NewSplit,
 
     /// Focus on a split either in the specified direction (`right`, `down`,
     /// `left` and `up`), or in the adjacent split in the order of creation
@@ -1064,23 +1064,15 @@ pub const Action = union(enum) {
         end_of_line,
     };
 
-    pub const SplitDirection = enum {
-        right,
-        down,
-        left,
-        up,
-        auto, // splits along the larger direction
-
-        pub const default: SplitDirection = .auto;
-    };
-
     pub const NewSplit = struct {
-        direction: NewSplit.Direction,
-        size: ?Size = null,
+        direction: Direction,
 
-        /// Contains the different size units supported when creating a new split.
-        pub const Size = union(enum) {
-            percentage: f32,
+        pub const Direction = enum {
+            right,
+            down,
+            left,
+            up,
+            auto, // splits along the larger direction
         };
 
         pub const right: NewSplit = .{ .direction = .right };
@@ -1091,28 +1083,12 @@ pub const Action = union(enum) {
 
         pub const default: NewSplit = .auto;
 
-        pub const Direction = enum {
-            right,
-            down,
-            left,
-            up,
-            auto, // splits along the larger direction
-        };
-
-        pub fn parse(input: []const u8) !NewSplit {
-            const idx = std.mem.indexOfScalar(u8, input, ',') orelse return .{
-                .direction = try Binding.Action.parseEnum(
-                    NewSplit.Direction,
-                    input,
-                ),
-            };
-            const direction = try Binding.Action.parseEnum(
-                NewSplit.Direction,
-                input[0..idx],
-            );
-
+        pub fn parse(param: []const u8) !NewSplit {
             return .{
-                .direction = direction,
+                .direction = try Binding.Action.parseEnum(
+                    Direction,
+                    param,
+                ),
             };
         }
 
@@ -1125,14 +1101,7 @@ pub const Action = union(enum) {
         }
 
         pub fn format(self: NewSplit, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-            if (self.size) |size| switch (size) {
-                .percentage => |v| try writer.print("{t},{d}%", .{
-                    self.direction,
-                    v,
-                }),
-            } else {
-                try writer.print("{t}", .{self.direction});
-            }
+            try writer.print("{t}", .{self.direction});
         }
     };
 
@@ -3483,7 +3452,7 @@ test "parse: action with enum" {
     {
         const binding = try parseSingle("a=new_split:right");
         try testing.expect(binding.action == .new_split);
-        try testing.expectEqual(Action.SplitDirection.right, binding.action.new_split);
+        try testing.expectEqual(Action.NewSplit.right, binding.action.new_split);
     }
 }
 
@@ -3494,7 +3463,7 @@ test "parse: action with enum with default" {
     {
         const binding = try parseSingle("a=new_split");
         try testing.expect(binding.action == .new_split);
-        try testing.expectEqual(Action.SplitDirection.auto, binding.action.new_split);
+        try testing.expectEqual(Action.NewSplit.auto, binding.action.new_split);
     }
 }
 
