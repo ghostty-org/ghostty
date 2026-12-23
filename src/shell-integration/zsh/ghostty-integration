@@ -95,9 +95,10 @@ _ghostty_deferred_init() {
 
     # The marks we add to PS1 and PS2. Adding and removing them both use
     # these, so the two can't drift apart.
-    builtin typeset -g _ghostty_mark1=$'%{\e]133;A;cl=line\a%}'
-    builtin typeset -g _ghostty_mark2=$'%{\e]133;P;k=s\a%}'
-    builtin typeset -g _ghostty_markB=$'%{\e]133;B\a%}'
+    builtin typeset -g _ghostty_markA=$'\e]133;A;cl=line\a'
+    builtin typeset -g _ghostty_mark1="%{%{${_ghostty_markA}%}%}"
+    builtin typeset -g _ghostty_mark2=$'%{%{\e]133;P;k=s\a%}%}'
+    builtin typeset -g _ghostty_markB=$'%{%{\e]133;B\a%}%}'
 
     # Remove our marks from PS1 and PS2. If nothing has changed them since
     # we added the marks, put back exactly what they were. Otherwise a
@@ -223,7 +224,7 @@ _ghostty_deferred_init() {
                 # already have a mark, so the following reset-prompt will write
                 # it. If it doesn't, there is nothing we can do.
                 if ! builtin zle; then
-                    builtin print -rnu $_ghostty_fd -- $_ghostty_mark1[3,-3]
+                    builtin print -rnu $_ghostty_fd -- "$_ghostty_markA"
                     (( _ghostty_state = 2 ))
                 fi
             fi
@@ -231,7 +232,7 @@ _ghostty_deferred_init() {
             # Without prompt_percent we cannot patch prompt. Just print the
             # mark, except when we are invoked from zle. In the latter case we
             # cannot do anything.
-            builtin print -rnu $_ghostty_fd -- $_ghostty_mark1[3,-3]
+            builtin print -rnu $_ghostty_fd -- "$_ghostty_markA"
             (( _ghostty_state = 2 ))
         fi
     }
