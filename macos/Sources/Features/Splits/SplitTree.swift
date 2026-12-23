@@ -136,8 +136,7 @@ extension SplitTree {
         return root.path(to: node) != nil
     }
 
-    /// Insert a new view at the given view point by creating a split in the given direction.
-    /// `ratio` is the fraction of the target view allocated to the newly inserted view.
+    /// Insert a new view at the given view point by creating a split in the given direction and ratio.
     /// This will always reset the zoomed state of the tree.
     func inserting(view: ViewType, at: ViewType, direction: NewDirection, ratio: Double = 0.5) throws -> Self {
         guard let root else { throw SplitError.viewNotFound }
@@ -523,6 +522,7 @@ extension SplitTree.Node {
     ///   - view: The new view to insert into the tree
     ///   - at: The existing view at whose location the split should be created
     ///   - direction: The direction relative to the existing view where the new view should be placed
+    ///   - ratio: The ratio relative to the existing view that the new view should have
     ///
     /// - Note: If the existing view (`at`) is not found in the tree, this method does nothing. We should
     /// maybe throw instead but at the moment we just do nothing.
@@ -551,8 +551,7 @@ extension SplitTree.Node {
             newViewOnLeft = false
         }
 
-        // Create the new split node. SplitTree stores ratio as the left/top
-        // child's share, whereas `ratio` is the share allocated to the new view.
+        // Create the new split node.
         let newNode: Node = .leaf(view: view)
         let existingNode: Node = .leaf(view: at)
         let newSplit: Node = .split(.init(
