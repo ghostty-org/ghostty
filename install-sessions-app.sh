@@ -32,7 +32,7 @@ echo "Build b$BUILD ($COMMIT)"
 /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" -c "Add :CFBundleURLTypes:0 dict" \
   -c "Add :CFBundleURLTypes:0:CFBundleURLName string com.simplero.switchboard.signin" \
   -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string simpleroswitchboard" "$P"
-# Helpers sessions run (merge-pr: switchboard-close-when-away).
+# Helpers sessions run (Park: switchboard-close-when-away --park).
 mkdir -p "$HOME/.local/bin" && install -m 755 "$(dirname "$0")/scripts/switchboard-close-when-away" "$HOME/.local/bin/"
 # The switchboard command (sessions list, show, send into, start other sessions): here, and in the app,
 # which puts it on the other machines (machines.json) with the helper.

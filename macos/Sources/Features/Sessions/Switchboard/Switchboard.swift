@@ -4415,9 +4415,10 @@ final class Switchboard {
     /// conversation file last changed 20 s later (after their last answer).
     private var pendingClose: [String: (at: Double, mtime: Double?, park: Bool, branch: String?)] = [:]
 
-    /// A session that has nothing left to do asks to go (merge-pr runs
-    /// `switchboard-close-when-away`): it moves to the Archive (Done) once it is not the session
-    /// in front, and not before 30 s, so you can read its last answer. The Claude session is
+    /// A session asks to go. Only Park uses it now (`switchboard-close-when-away --park`): the script
+    /// no longer sends the plain close, so sessions do not archive themselves after merge-pr
+    /// (Calvin, 2026-12-23). A plain close still moves it to the Archive (Done) once it is not the
+    /// session in front, and not before 30 s, so you can read its last answer. The Claude session is
     /// found by its key, else by its process id (after /clear the key may be another one).
     func closeWhenAway(_ k: String, pid: Int?, park: Bool = false, branch: String? = nil) -> (Bool, String) {
         let key = reg.sessions[k]?.isOpen == true ? k

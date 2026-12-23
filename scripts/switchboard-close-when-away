@@ -1,14 +1,15 @@
 #!/bin/sh
-# Ask Switchboard to close this Claude session (move it to the Archive) once you leave it.
-# merge-pr runs it when nothing is left to do. Without Switchboard it does nothing.
-#   switchboard-close-when-away --park [branch]   park it instead, now (Switchboard's Park asks
-#   for this after the session saved its work on that branch).
+# Switchboard's Park calls this, after a session saved its work on a branch:
+#   switchboard-close-when-away --park [branch]   park the session now.
+# Without --park it does nothing: sessions are no longer moved to the Archive by themselves
+# (Calvin, 2026-12-23: "let's drop the auto-archive thing, at least for ongoing threads, like
+# ios-coach2"). Old merge-pr copies still call it that way.
 # SWITCHBOARD_API_INFO points a test copy's API file (default: the app's own).
+if [ "$1" != "--park" ]; then exit 0; fi
 I="${SWITCHBOARD_API_INFO:-$HOME/.config/session-inbox/ghostty-api.json}"
-if [ -z "$CLAUDE_CODE_SESSION_ID" ] || [ ! -f "$I" ]; then echo "Not a Claude session in Switchboard: nothing to close."; exit 0; fi
+if [ -z "$CLAUDE_CODE_SESSION_ID" ] || [ ! -f "$I" ]; then echo "Not a Claude session in Switchboard: nothing to park."; exit 0; fi
 T=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['token'])" "$I")
 P=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['port'])" "$I")
-PARK=false; BRANCH=""
-if [ "$1" = "--park" ]; then PARK=true; BRANCH="$2"; fi
-B=$(python3 -c "import json,sys,os;print(json.dumps({'op':'close_when_away','k':'claude:'+sys.argv[1],'pid':int(os.environ.get('CLAUDE_PID') or 0) or None,'focus':False,'park':sys.argv[2]=='true','branch':sys.argv[3]}))" "$CLAUDE_CODE_SESSION_ID" "$PARK" "$BRANCH")
+BRANCH="$2"
+B=$(python3 -c "import json,sys,os;print(json.dumps({'op':'close_when_away','k':'claude:'+sys.argv[1],'pid':int(os.environ.get('CLAUDE_PID') or 0) or None,'focus':False,'park':True,'branch':sys.argv[2]}))" "$CLAUDE_CODE_SESSION_ID" "$BRANCH")
 curl -s -m 5 -H "x-token: $T" -H "Content-Type: application/json" -d "$B" "http://127.0.0.1:$P/sb/op" | python3 -c "import json,sys;print(json.load(sys.stdin).get('message',''))" 2>/dev/null || echo "Switchboard did not answer."
