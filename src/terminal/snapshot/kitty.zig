@@ -466,7 +466,8 @@ fn imageLen(width: u32, height: u32, format: Format) ?usize {
     if (width == 0 or height == 0) return null;
     if (format == .png) return null;
     const bpp = graphics_command.Transmission.formatBpp(format);
-    return std.math.mul(usize, @as(usize, width) * height, bpp) catch null;
+    const pixels = std.math.mul(usize, width, height) catch return null;
+    return std.math.mul(usize, pixels, bpp) catch null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1410,19 +1411,21 @@ const DecodedImage = struct {
 
         // Frames are always full-size RGBA. Every frame entry is read even
         // for an invalid image so the payload stays aligned.
-        const frame_len: ?usize = std.math.mul(
-            usize,
-            @as(usize, width) * height,
-            4,
-        ) catch null;
+        const frame_len = imageLen(width, height, .rgba);
+        var total_len = result.image.data.len();
         for (0..frame_count) |_| {
             const gap_ms = try io.readInt(reader, u32);
             const len = try io.readInt(reader, u64);
             if (!valid) continue;
-            if (frame_len == null or frame_len.? == 0 or len != frame_len.?) {
+            if (frame_len == null or len != frame_len.?) {
                 valid = false;
                 continue;
             }
+            // `restore` adds up the image and its frames, so the sum has to fit.
+            total_len = std.math.add(usize, total_len, frame_len.?) catch {
+                valid = false;
+                continue;
+            };
             try anim.frames.append(alloc, .{
                 .data = &.{},
                 .gap_ms = gap_ms,
@@ -3135,4 +3138,109 @@ test "history placements skip an image replaced after READY" {
     const storage = &restored.screens.active.kitty_images;
     try testing.expectEqualSlices(u8, &live, storage.imageById(4).?.data.bytes().?);
     try testing.expectEqual(0, storage.placements.count());
+}
+
+/// Put an image in storage that claims to hold `width` by `height` pixels
+/// and `frames` animation frames of that size, without having any pixels.
+fn testClaimImage(
+    t: *Terminal,
+    id: u32,
+    width: u32,
+    height: u32,
+    format: Format,
+    frames: usize,
+) !void {
+    const alloc = testing.allocator;
+    const pixels = @as(usize, width) *% height;
+    var img: Image = .{
+        .id = id,
+        .width = width,
+        .height = height,
+        .format = format,
+        .data = .{ .pending = pixels *% graphics_command.Transmission.formatBpp(format) },
+    };
+    errdefer img.deinit(alloc);
+    if (frames > 0) {
+        const anim = try alloc.create(Animation);
+        anim.* = .{};
+        img.animation = anim;
+        for (0..frames) |_| try anim.frames.append(alloc, .{
+            .data = &.{},
+            .gap_ms = 40,
+            .pending_len = pixels *% 4,
+        });
+    }
+    try t.screens.active.kitty_images.images.put(alloc, id, img);
+}
+
+test "images whose sizes overflow are skipped" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    // An RGBA image of this size takes half of the address space.
+    const half = 1 << (@bitSizeOf(usize) / 2);
+    for ([_]struct { u32, u32, Format, usize }{
+        // The frames overflow when added up.
+        .{ half / 2, half / 4, .gray, 2 },
+        // The image and its frame overflow when added up.
+        .{ half / 2, half / 4, .rgba, 1 },
+        // The number of pixels overflows if usize has 32 bits.
+        .{ 65536, 65536, .gray, 0 },
+        .{ 65536, 65536, .gray, 1 },
+        .{ std.math.maxInt(u32), std.math.maxInt(u32), .rgba, 1 },
+    }) |claim| for ([_]?usize{ null, std.math.maxInt(usize) }) |limit| {
+        // With the largest limit, only sizes that overflow are skipped, and
+        // 65536x65536 fits in 64 bits.
+        const width, const height, const format, const frames = claim;
+        if (limit != null and @bitSizeOf(usize) > 32 and width == 65536) continue;
+
+        var t = try testTerminal(5, 2);
+        defer t.deinit(testing.allocator);
+        try t.printString("hello");
+        try testCommand(&t, "a=t,f=24,i=1,s=1,v=1,q=2", &.{ 255, 0, 0 });
+        try testClaimImage(&t, 2, width, height, format, frames);
+        const encoded = try testEncode(&t);
+        defer testing.allocator.free(encoded);
+
+        var options = test_decode_options;
+        options.kitty_image_storage_limit = limit;
+        var restored = try testDecode(encoded, options);
+        defer restored.deinit(testing.allocator);
+        const text = try restored.plainString(testing.allocator);
+        defer testing.allocator.free(text);
+        try testing.expectEqualStrings("hello", text);
+        const storage = &restored.screens.active.kitty_images;
+        try testing.expectEqual(1, storage.images.count());
+        try testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, storage.imageById(1).?.data.bytes().?);
+        try testing.expectEqual(3, storage.total_bytes);
+    };
+}
+
+test "images that overflow together evict the oldest" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    const half = 1 << (@bitSizeOf(usize) / 2);
+    // Each image fits in the largest limit on its own. The second one makes
+    // room either for itself or for its frame.
+    for ([_]struct { Format, usize }{ .{ .rgba, 0 }, .{ .gray, 1 } }) |claim| {
+        const format, const frames = claim;
+        var t = try testTerminal(4, 2);
+        defer t.deinit(testing.allocator);
+        try testClaimImage(&t, 2, half / 2, half / 4, .rgba, 0);
+        try testClaimImage(&t, 1, half / 2, half / 4, format, frames);
+        // Images are restored from the oldest generation to the newest.
+        t.screens.active.kitty_images.images.getPtr(2).?.generation = 1;
+        t.screens.active.kitty_images.images.getPtr(1).?.generation = 2;
+        const encoded = try testEncode(&t);
+        defer testing.allocator.free(encoded);
+
+        var options = test_decode_options;
+        options.kitty_image_storage_limit = std.math.maxInt(usize);
+        var source: std.Io.Reader = .fixed(encoded);
+        var decoder: snapshot.Decoder = .init(&source);
+        var decoded = try decoder.ready(testing.allocator, testing.io, options);
+        defer decoded.deinit(testing.allocator);
+        const storage = &decoded.terminal.?.screens.active.kitty_images;
+        try testing.expectEqual(1, storage.images.count());
+        const img = storage.images.getPtr(1).?;
+        try testing.expectEqual(frames, if (img.animation) |a| a.frames.items.len else 0);
+        try testing.expectEqual(img.storageSize(), storage.total_bytes);
+    }
 }
