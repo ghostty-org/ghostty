@@ -743,6 +743,7 @@ fn actionCommands(action: Action.Key) []const Command {
         .set_surface_title,
         .set_tab_title,
         .set_window_title,
+        .colorize_tab,
         .search,
         .scroll_to_row,
         .scroll_page_fractional,
