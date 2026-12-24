@@ -2383,6 +2383,34 @@ test "indexed format queries reply without storing images" {
     try testing.expect(image_get_handle(graphics, 2) == null);
 }
 
+test "indexed image opt-in survives other image options and reset" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t: terminal_c.Terminal = null;
+    try testing.expectEqual(Result.success, terminal_c.new(&lib.alloc.test_allocator, &t, 80, 24));
+    defer terminal_c.free(t);
+    const on = true;
+    const zero: u64 = 0;
+    const dir: lib.String = .{ .ptr = "/tmp", .len = 4 };
+    try testing.expectEqual(Result.success, terminal_c.set(t, .kitty_image_indexed, &on));
+    try testing.expectEqual(Result.success, terminal_c.set(t, .kitty_image_medium_file, &on));
+    try testing.expectEqual(Result.success, terminal_c.set(t, .kitty_image_medium_shared_mem, &on));
+    try testing.expectEqual(Result.success, terminal_c.set(t, .kitty_image_medium_temp_file, &dir));
+    try testing.expectEqual(Result.success, terminal_c.set(t, .kitty_image_storage_limit, &zero));
+    inline for (.{
+        .kitty_image_medium_file,
+        .kitty_image_medium_shared_mem,
+        .kitty_image_medium_temp_file,
+        .kitty_image_storage_limit,
+    }) |option| try testing.expectEqual(Result.success, terminal_c.set(t, option, null));
+    terminal_c.reset(t);
+    var actual = false;
+    try testing.expectEqual(Result.success, terminal_c.get(t, .kitty_image_indexed, &actual));
+    try testing.expect(actual);
+    const input = "\x1b[?1049h\x1b_Ga=t,f=8,i=1,s=1,v=1,q=2;AQ==\x1b\\";
+    terminal_c.vt_write(t, input.ptr, input.len);
+    try testing.expect(t.?.terminal.screens.active.kitty_images.imageById(1) != null);
+}
+
 test "indexed image opt-in applies to both screens and cancels partial images" {
     var t: terminal_c.Terminal = null;
     try testing.expectEqual(Result.success, terminal_c.new(&lib.alloc.test_allocator, &t, 80, 24));

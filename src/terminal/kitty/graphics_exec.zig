@@ -179,6 +179,10 @@ fn query(
     // changing image storage.
     // https://sw.kovidgoyal.net/kitty/graphics-protocol/#querying-support-and-available-transmission-mediums
     const storage = &terminal.screens.active.kitty_images;
+    checkFormat(storage, t) catch |err| {
+        encodeError(&result, err);
+        return result;
+    };
     var loading = LoadingImage.init(io, alloc, cmd, storage.image_limits, storage.total_limit) catch |err| {
         encodeError(&result, err);
         return result;
@@ -1081,6 +1085,15 @@ fn checkLoadLimit(
     return error.OutOfMemory;
 }
 
+/// Reject indexed pixels unless the embedder opted in to them. Animation
+/// frames don't need this because they can never be indexed.
+fn checkFormat(
+    storage: *const ImageStorage,
+    t: command.Transmission,
+) error{UnsupportedFormat}!void {
+    if (!storage.indexed and command.Transmission.isIndexed(t.format)) return error.UnsupportedFormat;
+}
+
 /// Load the image that `cmd` transmits and add it to storage. A chunked
 /// transmission (m=1) is only added to storage on its final chunk
 /// (m=0). Until then, the result has `more` set.
@@ -1150,6 +1163,7 @@ fn loadAndAddImage(
             deleteReplacedImage(io, alloc, terminal, t.image_id);
         };
 
+        try checkFormat(storage, t);
         break :loading try .init(io, alloc, cmd, storage.image_limits, storage.total_limit);
     };
 
@@ -4175,7 +4189,7 @@ test "kittygfx indexed queries validate dimensions and length without storing pi
     const alloc = testing.allocator;
     var t = try Terminal.init(testing.io, alloc, .{ .rows = 5, .cols = 5 });
     defer t.deinit(alloc);
-    t.screens.active.kitty_images.image_limits.indexed = true;
+    t.screens.active.kitty_images.indexed = true;
 
     for ([_]struct { []const u8, ?[]const u8 }{
         .{ "a=q,i=1,f=8,s=1,v=1;AQ==", null },
@@ -4200,7 +4214,7 @@ test "kittygfx indexed images ignore playback and reject frames and composition"
     const alloc = testing.allocator;
     var t = try Terminal.init(testing.io, alloc, .{ .rows = 5, .cols = 5 });
     defer t.deinit(alloc);
-    t.screens.active.kitty_images.image_limits.indexed = true;
+    t.screens.active.kitty_images.indexed = true;
     const storage = &t.screens.active.kitty_images;
     for ([_][]const u8{
         "a=t,i=1,f=8,s=1,v=1;AQ==",
@@ -4270,7 +4284,7 @@ test "kittygfx disabling indexed images frees anonymous images and orphaned chil
     try testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, storage.imageById(2).?.data.bytes().?);
 }
 
-test "kittygfx loading limits revoke indexed images and abandon replacements" {
+test "kittygfx loading limits keep indexed images and partial loads" {
     const testing = std.testing;
     const alloc = testing.allocator;
     var t = try Terminal.init(testing.io, alloc, .{ .rows = 3, .cols = 5 });
@@ -4285,7 +4299,11 @@ test "kittygfx loading limits revoke indexed images and abandon replacements" {
     try testing.expectEqual(2, storage.images.count());
     try testing.expect(storage.loading != null);
     t.setKittyGraphicsLoadingLimits(.direct);
-    try testing.expect(!storage.image_limits.indexed);
+    try testing.expectEqual(2, storage.images.count());
+    try testing.expect(storage.loading != null);
+
+    // Only the explicit opt-out removes them.
+    t.setKittyGraphicsIndexed(false);
     try testing.expectEqual(0, storage.images.count());
     try testing.expect(storage.loading == null);
 }

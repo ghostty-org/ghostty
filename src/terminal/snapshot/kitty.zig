@@ -1467,7 +1467,7 @@ const DecodedImage = struct {
         if (!self.valid) return;
         const storage = &screen.kitty_images;
 
-        if (!storage.image_limits.indexed and self.image.isIndexed()) return;
+        if (!storage.indexed and self.image.isIndexed()) return;
 
         // An image that cannot fit even in an empty storage is dropped
         // rather than evicting everything else for nothing.
@@ -1797,7 +1797,7 @@ fn decodeLoading(
             .cmd = f,
             .image_generation = if (target) |img| img.generation else 0,
         };
-    } else if (loading.image.isIndexed() and !storage.image_limits.indexed) {
+    } else if (loading.image.isIndexed() and !storage.indexed) {
         storage.abandonReplacement(screen, &loading);
         return;
     }
@@ -2258,7 +2258,7 @@ fn testGolden(
     );
 
     var options = test_decode_options;
-    options.kitty_image_indexed = t.screens.active.kitty_images.image_limits.indexed;
+    options.kitty_image_indexed = t.screens.active.kitty_images.indexed;
     var restored = try testDecode(fixture, options);
     defer restored.deinit(testing.allocator);
     for (std.enums.values(TerminalScreenKey)) |key| {
@@ -2301,7 +2301,7 @@ test "golden snapshot with indexed and indexed alpha images" {
     var disabled = try testDecode(&test_indexed_fixture, test_decode_options);
     defer disabled.deinit(testing.allocator);
     try testing.expectEqual(0, disabled.screens.active.kitty_images.images.count());
-    t.screens.active.kitty_images.image_limits.indexed = true;
+    t.screens.active.kitty_images.indexed = true;
     try testCommand(&t, "a=t,f=8,s=2,v=1,i=1,q=2", &.{ 1, 248 });
     try testCommand(&t, "a=t,f=16,s=2,v=1,i=2,q=2", &.{ 255, 0, 2, 127 });
     try testing.expectEqual(2, t.screens.active.kitty_images.images.count());
@@ -2385,6 +2385,34 @@ test "indexed opt-in controls history placements and relative children" {
         try testing.expectEqual(enabled, storage.imageById(1) != null);
         try testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, storage.imageById(2).?.data.bytes().?);
     }
+}
+
+test "indexed opt-in survives loading limits after restore" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try testTerminal(4, 2);
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+    try testCommand(&t, "a=T,f=8,i=1,p=1,s=1,v=1,q=2", &.{1});
+    try testCommand(&t, "a=t,f=16,i=2,s=2,v=1,m=1,q=2", &.{ 1, 255, 2 });
+    const encoded = try testEncode(&t);
+    defer testing.allocator.free(encoded);
+    var options = test_decode_options;
+    options.kitty_image_indexed = true;
+    var restored = try testDecode(encoded, options);
+    defer restored.deinit(testing.allocator);
+
+    // The snapshot has no loading limits, so the caller applies its own.
+    restored.setKittyGraphicsLoadingLimits(.allWithTempDir("/tmp"));
+    const primary = &restored.screens.active.kitty_images;
+    try testing.expect(primary.imageById(1) != null);
+    try testing.expectEqual(1, primary.placements.count());
+    try testCommand(&restored, "m=0,q=2", &.{127});
+    try testing.expectEqualSlices(u8, &.{ 1, 255, 2, 127 }, primary.imageById(2).?.data.bytes().?);
+
+    // A screen created after the restore inherits the option too.
+    _ = try restored.switchScreen(.alternate);
+    try testCommand(&restored, "a=t,f=8,i=1,s=1,v=1,q=2", &.{1});
+    try testing.expect(restored.screens.active.kitty_images.imageById(1) != null);
 }
 
 test "indexed snapshot dimensions match image loading limits" {

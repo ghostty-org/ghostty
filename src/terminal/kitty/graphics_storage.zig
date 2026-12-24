@@ -165,6 +165,10 @@ pub const ImageStorage = struct {
     /// The limits of what medium types are allowed for image loading.
     image_limits: LoadingImage.Limits = .direct,
 
+    /// Whether the renderer supports both indexed pixel formats. Change this
+    /// with `setIndexed`, which also removes images that lost their support.
+    indexed: bool = false,
+
     /// The total bytes of image data that have been loaded and the limit.
     /// If the limit is reached, the oldest images will be evicted to make
     /// space. Unused images take priority.
@@ -346,8 +350,9 @@ pub const ImageStorage = struct {
         // Special case disabling by quickly deleting all
         if (limit == 0) {
             const image_limits = self.image_limits;
+            const indexed = self.indexed;
             self.deinit(alloc, s);
-            self.* = .{ .image_limits = image_limits };
+            self.* = .{ .image_limits = image_limits, .indexed = indexed };
             self.markMutated(io);
         }
 
@@ -1813,8 +1818,8 @@ pub const ImageStorage = struct {
     /// Disabling indexed formats also removes existing images and partial
     /// transmissions, so the renderer cannot see unsupported pixels later.
     pub fn setIndexed(self: *ImageStorage, screen: *terminal.Screen, enabled_: bool) void {
-        if (self.image_limits.indexed == enabled_) return;
-        self.image_limits.indexed = enabled_;
+        if (self.indexed == enabled_) return;
+        self.indexed = enabled_;
         if (enabled_) return;
         if (self.loading) |loading| {
             if (loading.image.isIndexed()) {

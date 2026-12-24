@@ -80,8 +80,6 @@ pub const LoadingImage = struct {
     /// on how libghostty is compiled, some of these may be fully unsupported
     /// and ignored (e.g. "file" on wasm32-freestanding).
     pub const Limits = struct {
-        /// The renderer supports both indexed pixel formats.
-        indexed: bool = false,
         file: bool,
         temporary_file: union(enum) {
             enabled: struct {
@@ -112,7 +110,8 @@ pub const LoadingImage = struct {
 
     /// Initialize a chunked immage from the first image transmission.
     /// If this is a multi-chunk image, this should only be the FIRST
-    /// chunk.
+    /// chunk. The caller checks whether indexed formats are enabled, see
+    /// `ImageStorage.indexed`.
     pub fn init(
         io: std.Io,
         alloc: Allocator,
@@ -127,7 +126,7 @@ pub const LoadingImage = struct {
 
         // Validated here rather than while parsing so the response can
         // carry the image id, matching Kitty's initialize_load_data.
-        if (t.format_unknown or (!limits.indexed and command.Transmission.isIndexed(t.format))) return error.UnsupportedFormat;
+        if (t.format_unknown) return error.UnsupportedFormat;
         var result: LoadingImage = .{
             .image = .{
                 .id = t.image_id,

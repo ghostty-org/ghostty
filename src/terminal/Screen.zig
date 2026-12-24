@@ -295,6 +295,9 @@ pub const Options = struct {
     else
         void = if (build_options.kitty_graphics) .direct else {},
 
+    /// Whether the renderer supports the indexed Kitty image formats.
+    kitty_image_indexed: bool = false,
+
     /// A simple, default terminal. If you rely on specific dimensions or
     /// scrollback (or lack of) then do not use this directly. This is just
     /// for callers that need some defaults.
@@ -353,6 +356,7 @@ pub fn init(
             opts.kitty_image_storage_limit,
         );
         result.kitty_images.image_limits = opts.kitty_image_loading_limits;
+        result.kitty_images.indexed = opts.kitty_image_indexed;
     }
 
     return result;
@@ -464,6 +468,7 @@ pub fn reset(self: *Screen) void {
     if (comptime build_options.kitty_graphics) {
         // Reset kitty graphics storage
         const image_limits = self.kitty_images.image_limits;
+        const indexed = self.kitty_images.indexed;
         const total_limit = self.kitty_images.total_limit;
         const dirty = self.kitty_images.dirty;
         self.kitty_images.deinit(self.alloc, self);
@@ -474,6 +479,7 @@ pub fn reset(self: *Screen) void {
             // happen to match it.
             .dirty = dirty,
             .image_limits = image_limits,
+            .indexed = indexed,
             .total_limit = total_limit,
         };
         self.kitty_images.markDirty();

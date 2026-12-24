@@ -2138,7 +2138,7 @@ fn getTyped(
         },
         .kitty_image_indexed => {
             if (comptime !lib.feature(.kitty_graphics)) return .unsupported;
-            out.* = t.screens.active.kitty_images.image_limits.indexed;
+            out.* = t.screens.active.kitty_images.indexed;
         },
         .kitty_image_medium_file => {
             if (comptime !lib.feature(.kitty_graphics)) return .unsupported;

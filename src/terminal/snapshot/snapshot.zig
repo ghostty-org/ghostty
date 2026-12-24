@@ -477,7 +477,7 @@ pub const Decoder = struct {
             };
         };
         if (comptime build_options.kitty_graphics) {
-            screen_options.kitty_image_loading_limits.indexed = options.kitty_image_indexed;
+            screen_options.kitty_image_indexed = options.kitty_image_indexed;
         }
         if (options.kitty_image_storage_limit) |limit| {
             screen_options.kitty_image_storage_limit = limit;

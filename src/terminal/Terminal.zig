@@ -329,6 +329,11 @@ pub const Options = struct {
         kitty.graphics.LoadingImage.Limits
     else
         void = if (build_options.kitty_graphics) .direct else {},
+
+    /// Whether the renderer supports the indexed Kitty image formats (f=8
+    /// and f=16). Has no effect if kitty images are disabled at build-time.
+    /// Change this later with `setKittyGraphicsIndexed`.
+    kitty_image_indexed: bool = false,
 };
 
 /// Initialize a new terminal with the given options.
@@ -364,6 +369,7 @@ pub fn init(
         .max_scrollback_lines = opts.max_scrollback_lines,
         .kitty_image_storage_limit = opts.kitty_image_storage_limit,
         .kitty_image_loading_limits = opts.kitty_image_loading_limits,
+        .kitty_image_indexed = opts.kitty_image_indexed,
     });
     errdefer screen_set.deinit(alloc);
 
@@ -4826,7 +4832,7 @@ pub fn setKittyGraphicsIndexed(self: *Terminal, enabled: bool) void {
     }
 }
 
-/// Set the allowed formats and media for Kitty graphics image loading
+/// Set the allowed medium types for Kitty graphics image loading
 /// across all screens.
 pub fn setKittyGraphicsLoadingLimits(
     self: *Terminal,
@@ -4836,7 +4842,6 @@ pub fn setKittyGraphicsLoadingLimits(
     var it = self.screens.all.iterator();
     while (it.next()) |entry| {
         const screen: *Screen = entry.value.*;
-        screen.kitty_images.setIndexed(screen, limits.indexed);
         screen.kitty_images.image_limits = limits;
     }
 }
@@ -5173,6 +5178,10 @@ pub fn resize(
                 .kitty_image_loading_limits = if (comptime build_options.kitty_graphics)
                     primary.kitty_images.image_limits
                 else {},
+                .kitty_image_indexed = if (comptime build_options.kitty_graphics)
+                    primary.kitty_images.indexed
+                else
+                    false,
             },
         ) catch |init_err| {
             log.warn(
@@ -5850,6 +5859,10 @@ pub fn switchScreen(self: *Terminal, key: ScreenSet.Key) !?*Screen {
                 .kitty_image_loading_limits = if (comptime build_options.kitty_graphics)
                     primary.kitty_images.image_limits
                 else {},
+                .kitty_image_indexed = if (comptime build_options.kitty_graphics)
+                    primary.kitty_images.indexed
+                else
+                    false,
             },
         );
     };
@@ -18652,6 +18665,143 @@ test "Terminal: fullReset preserves kitty graphics limits" {
             .disabled => return error.TestUnexpectedResult,
         }
     }
+}
+
+/// Require every initialized screen to answer an indexed image query with
+/// `enabled`. This goes through the protocol so that it tests what a client
+/// sees instead of how the option is stored.
+fn testExpectKittyIndexed(t: *Terminal, enabled: bool) !void {
+    const active = t.screens.active_key;
+    defer t.screens.switchTo(active);
+    var it = t.screens.all.iterator();
+    while (it.next()) |entry| {
+        t.screens.switchTo(entry.key);
+        const cmd = try kitty.graphics.CommandParser.parseString(
+            testing.allocator,
+            "a=q,i=1,f=8,s=1,v=1;AQ==",
+        );
+        defer cmd.deinit(testing.allocator);
+        const resp = kitty.graphics.execute(testing.io, testing.allocator, t, &cmd).?;
+        try testing.expectEqual(enabled, resp.ok());
+    }
+}
+
+test "Terminal: indexed kitty images survive loading limits" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try init(testing.io, testing.allocator, .{ .cols = 10, .rows = 10 });
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+
+    // Reapply the limits like a config reload, both before and after the
+    // alternate screen exists.
+    for (0..2) |_| {
+        for (0..2) |_| {
+            t.setKittyGraphicsSizeLimit(testing.allocator, 1234);
+            t.setKittyGraphicsLoadingLimits(.allWithTempDir("/tmp"));
+            try testing.expect(t.screens.active.kitty_images.image_limits.file);
+            try testExpectKittyIndexed(&t, true);
+        }
+        t.setKittyGraphicsLoadingLimits(.direct);
+        try testing.expect(!t.screens.active.kitty_images.image_limits.file);
+        try testExpectKittyIndexed(&t, true);
+        _ = try t.switchScreen(.alternate);
+    }
+    try testing.expectEqual(2, t.screens.all.count());
+}
+
+test "Terminal: indexed kitty images enabled at init survive loading limits" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try init(testing.io, testing.allocator, .{
+        .cols = 10,
+        .rows = 10,
+        .kitty_image_indexed = true,
+    });
+    defer t.deinit(testing.allocator);
+    _ = try t.switchScreen(.alternate);
+    try testExpectKittyIndexed(&t, true);
+    t.setKittyGraphicsLoadingLimits(.allWithTempDir("/tmp"));
+    try testExpectKittyIndexed(&t, true);
+}
+
+test "Terminal: indexed kitty images survive storage limit and resets" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 10 });
+    defer t.deinit(alloc);
+
+    // The alternate screen exists before indexed images are enabled.
+    _ = try t.switchScreen(.alternate);
+    try testExpectKittyIndexed(&t, false);
+    t.setKittyGraphicsIndexed(true);
+    try testExpectKittyIndexed(&t, true);
+
+    t.setKittyGraphicsSizeLimit(alloc, 0);
+    t.setKittyGraphicsSizeLimit(alloc, 1234);
+    try testExpectKittyIndexed(&t, true);
+
+    var it = t.screens.all.iterator();
+    while (it.next()) |entry| entry.value.*.reset();
+    try testExpectKittyIndexed(&t, true);
+
+    // A full reset removes the alternate screen. The next one inherits.
+    t.fullReset();
+    try testing.expectEqual(1, t.screens.all.count());
+    try testExpectKittyIndexed(&t, true);
+    _ = try t.switchScreen(.alternate);
+    try testExpectKittyIndexed(&t, true);
+}
+
+test "Terminal: indexed kitty images survive alternate screen replacement" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    const tw = resize_tw;
+    defer tw.end(.reset) catch unreachable;
+    var t = try init(testing.io, testing.allocator, .{ .cols = 10, .rows = 3 });
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+    _ = try t.switchScreen(.alternate);
+    const generation = t.screens.generation(.alternate);
+    tw.errorAlways(.alternate_screen, error.OutOfMemory);
+    try t.resize(testing.allocator, .{ .cols = 20, .rows = 4 });
+    try testing.expect(generation != t.screens.generation(.alternate));
+    try testExpectKittyIndexed(&t, true);
+}
+
+test "Terminal: indexed kitty opt-out purges after loading limits" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try init(testing.io, testing.allocator, .{ .cols = 10, .rows = 10 });
+    defer t.deinit(testing.allocator);
+    t.setKittyGraphicsIndexed(true);
+    t.setKittyGraphicsLoadingLimits(.allWithTempDir("/tmp"));
+    var stream = t.vtStream();
+    defer stream.deinit();
+    const input = "\x1b_Ga=T,f=8,i=1,p=1,s=1,v=1,q=2;AQ==\x1b\\" ++
+        "\x1b_Ga=t,f=24,i=2,s=1,v=1,q=2;/wAA\x1b\\" ++
+        "\x1b_Ga=t,f=16,i=3,s=2,v=1,m=1,q=2;Af8C\x1b\\";
+    stream.nextSlice(input);
+    _ = try t.switchScreen(.alternate);
+    stream.nextSlice(input);
+
+    var it = t.screens.all.iterator();
+    while (it.next()) |entry| {
+        const storage = &entry.value.*.kitty_images;
+        try testing.expectEqual(2, storage.images.count());
+        try testing.expectEqual(1, storage.placements.count());
+        try testing.expect(storage.loading != null);
+    }
+    t.setKittyGraphicsIndexed(false);
+    it = t.screens.all.iterator();
+    while (it.next()) |entry| {
+        const storage = &entry.value.*.kitty_images;
+        try testing.expectEqual(1, storage.images.count());
+        try testing.expect(storage.imageById(2) != null);
+        try testing.expectEqual(0, storage.placements.count());
+        try testing.expect(storage.loading == null);
+    }
+    try testExpectKittyIndexed(&t, false);
+
+    // Reapplying the limits must not turn it back on.
+    t.setKittyGraphicsLoadingLimits(.allWithTempDir("/tmp"));
+    try testExpectKittyIndexed(&t, false);
 }
 
 test "Terminal: kitty dirty changes on scrollback erase and limits" {
