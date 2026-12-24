@@ -697,7 +697,8 @@ pub const Decoder = struct {
     ///
     ///   * their screen was removed, or removed and recreated, since READY;
     ///   * live input deleted the image, or sent a new image with the same
-    ///     ID, since READY.
+    ///     ID, since READY;
+    ///   * the image is indexed and `kitty_image_indexed` is off.
     pub fn next(
         self: *Decoder,
         alloc: Allocator,
@@ -739,16 +740,6 @@ pub const Decoder = struct {
             // trailing transport bytes unread.
             if (state.pending == 0) {
                 try checkpoint.decode(.finish, self.source, header);
-                // Skipping an indexed parent can leave an anonymous child
-                // without a placement. Wait until all history placements
-                // have arrived and leave images sent after READY alone.
-                if (comptime build_options.kitty_graphics) {
-                    var it = state.kitty_generations.iterator();
-                    while (it.next()) |entry| {
-                        const restored = self.restoredScreen(t, entry.key) orelse continue;
-                        kitty.finishRestore(restored, entry.value.*);
-                    }
-                }
                 if (comptime build_options.slow_runtime_safety) {
                     var it = state.generations.iterator();
                     while (it.next()) |entry| {

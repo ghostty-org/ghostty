@@ -1802,8 +1802,8 @@ pub const ImageStorage = struct {
     }
 
     /// Match the uppercase ID delete used when a live transfer is abandoned.
-    /// A snapshot or option change can affect an inactive screen.
-    pub fn abandonReplacement(
+    /// An option change can affect an inactive screen.
+    fn abandonReplacement(
         self: *ImageStorage,
         screen: *terminal.Screen,
         loading: *const LoadingImage,

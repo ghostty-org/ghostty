@@ -1273,8 +1273,9 @@ pub const Counts = struct {
 /// Images are restored with their pixels pending, oldest first, under the
 /// screen's current storage limit. An image that does not fit evicts older
 /// images, exactly as a live transmission would, so the newest images are
-/// kept. Invalid images and placements, and placements whose image or
-/// parent was dropped, are left out rather than failing the snapshot.
+/// kept. Invalid images and placements, indexed images if the screen hasn't
+/// enabled them, and placements whose image or parent was dropped, are left
+/// out rather than failing the snapshot.
 ///
 /// ```zig
 /// // Right after restoring the primary screen from its SCREEN records:
@@ -1796,7 +1797,8 @@ fn decodeLoading(
             .image_generation = if (target) |img| img.generation else 0,
         };
     } else if (loading.image.isIndexed() and !storage.indexed) {
-        storage.abandonReplacement(screen, &loading);
+        // Drop only the partial data, as for a format we don't know. The
+        // image it would have replaced stays.
         return;
     }
 
@@ -2027,19 +2029,6 @@ pub fn decodePagePlacements(
         );
     }
     try record_reader.finish();
-}
-
-/// Reclaim anonymous images whose placements couldn't be restored.
-pub fn finishRestore(screen: *TerminalScreen, ready_generation: u64) void {
-    const storage = &screen.kitty_images;
-    const before = storage.images.count();
-    var it = storage.images.iterator();
-    while (it.next()) |entry| {
-        const image = entry.value_ptr;
-        if (image.transmission > ready_generation or image.metadata.placement_count > 0) continue;
-        storage.deleteIfUnusedAnonymous(screen.alloc, entry.key_ptr.*);
-    }
-    if (storage.images.count() != before) storage.markMutated(screen.io);
 }
 
 // ---------------------------------------------------------------------------
@@ -2306,7 +2295,7 @@ test "golden snapshot with indexed and indexed alpha images" {
     try testGolden(&t, "kitty-indexed", &test_indexed_fixture);
 }
 
-test "indexed opt-out abandons an explicit replacement live and on restore" {
+test "indexed opt-out drops a partial replacement live and on restore" {
     if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
     var t = try testTerminal(4, 2);
     defer t.deinit(testing.allocator);
@@ -2314,23 +2303,34 @@ test "indexed opt-out abandons an explicit replacement live and on restore" {
     try testCommand(&t, "a=T,f=24,i=1,p=1,s=1,v=1,q=2", &.{ 255, 0, 0 });
     try testCommand(&t, "a=T,f=24,i=2,p=2,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 255, 0 });
     try testCommand(&t, "a=t,f=16,i=1,s=2,v=1,m=1,q=2", &.{ 1, 255, 2 });
-    try testing.expectEqual(2, t.screens.active.kitty_images.placements.count());
-    try testing.expect(t.screens.active.kitty_images.loading != null);
+    const storage = &t.screens.active.kitty_images;
+    try testing.expectEqual(2, storage.placements.count());
+    try testing.expect(storage.loading != null);
     const encoded = try testEncode(&t);
     defer testing.allocator.free(encoded);
 
-    t.setKittyGraphicsIndexed(false);
-    var restored = try testDecode(encoded, test_decode_options);
-    defer restored.deinit(testing.allocator);
-    // Cancelling the replacement deletes the old image and the child
-    // whose only placement depended on it, as with a=d,d=I.
-    for ([_]*Terminal{ &t, &restored }) |target| {
-        const storage = &target.screens.active.kitty_images;
-        try testing.expect(storage.loading == null);
-        try testing.expectEqual(0, storage.placements.count());
-        try testing.expectEqual(0, storage.images.count());
-        try testing.expectEqual(0, storage.total_bytes);
+    // A decoder that never opted in keeps the RGB images. Only the partial
+    // indexed data is dropped.
+    {
+        var restored = try testDecode(encoded, test_decode_options);
+        defer restored.deinit(testing.allocator);
+        const restored_storage = &restored.screens.active.kitty_images;
+        try testing.expect(restored_storage.loading == null);
+        try testing.expectEqual(2, restored_storage.placements.count());
+        try testing.expectEqualSlices(u8, &.{ 255, 0, 0 }, restored_storage.imageById(1).?.data.bytes().?);
+        try testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, restored_storage.imageById(2).?.data.bytes().?);
     }
+
+    // Cancelling the live replacement deletes the old image and the child
+    // whose only placement depended on it, as with a=d,d=I. Renderers cache
+    // on the generation, so it has to change.
+    const generation = storage.generation;
+    t.setKittyGraphicsIndexed(false);
+    try testing.expect(storage.generation != generation);
+    try testing.expect(storage.loading == null);
+    try testing.expectEqual(0, storage.placements.count());
+    try testing.expectEqual(0, storage.images.count());
+    try testing.expectEqual(0, storage.total_bytes);
 }
 
 test "indexed snapshot drops impossible partial animation frames" {
@@ -2368,7 +2368,7 @@ test "indexed opt-in controls history placements and relative children" {
     try testCommand(&t, "a=t,f=8,i=1,s=1,v=1,q=2", &.{1});
     try testPlace(&t, t.screens.active.pages.pages.first.?, 1, 1, 1, 1);
     try testCommand(&t, "a=T,f=24,i=2,p=2,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 255, 0 });
-    // An anonymous child cannot be placed again if its parent is skipped.
+    // Without its parent, an anonymous child is kept but not placed.
     try testCommand(&t, "a=T,f=24,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 0, 255 });
     const encoded = try testEncode(&t);
     defer testing.allocator.free(encoded);
@@ -2379,10 +2379,38 @@ test "indexed opt-in controls history placements and relative children" {
         defer restored.deinit(testing.allocator);
         const storage = &restored.screens.active.kitty_images;
         try testing.expectEqual(@as(usize, if (enabled) 3 else 0), storage.placements.count());
-        try testing.expectEqual(@as(usize, if (enabled) 3 else 1), storage.images.count());
+        try testing.expectEqual(@as(usize, if (enabled) 3 else 2), storage.images.count());
         try testing.expectEqual(enabled, storage.imageById(1) != null);
         try testing.expectEqualSlices(u8, &.{ 0, 255, 0 }, storage.imageById(2).?.data.bytes().?);
     }
+}
+
+test "restore without indexed images keeps unplaced anonymous images" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    var t = try testTerminal(4, 2);
+    defer t.deinit(testing.allocator);
+    try testCommand(&t, "a=T,f=24,i=1,p=1,s=2,v=1,q=2", &.{ 1, 2, 3, 4, 5, 6 });
+    try testCommand(&t, "a=T,f=24,P=1,Q=1,s=1,v=1,q=2", &.{ 0, 0, 255 });
+    const encoded = try testEncode(&t);
+    defer testing.allocator.free(encoded);
+
+    // The parent doesn't fit, so its child has no placement either.
+    var options = test_decode_options;
+    options.kitty_image_storage_limit = 3;
+    var source: std.Io.Reader = .fixed(encoded);
+    var decoder: snapshot.Decoder = .init(&source);
+    var decoded = try decoder.ready(testing.allocator, testing.io, options);
+    defer decoded.deinit(testing.allocator);
+    const restored = &decoded.terminal.?;
+    const storage = &restored.screens.active.kitty_images;
+    var received: usize = 0;
+    for (0..2) |_| received += (try decoder.next(testing.allocator, restored)).?.image.bytes;
+    try testing.expectEqual(3, received);
+    const generation = storage.generation;
+    try testing.expect(try decoder.next(testing.allocator, restored) == null);
+    try testing.expectEqual(0, storage.placements.count());
+    try testing.expectEqual(1, storage.images.count());
+    try testing.expectEqual(generation, storage.generation);
 }
 
 test "indexed opt-in survives loading limits after restore" {

@@ -4277,7 +4277,9 @@ test "kittygfx disabling indexed images frees anonymous images and orphaned chil
     try testing.expectEqual(4, storage.placements.count());
     try testing.expectEqual(9, storage.total_bytes);
 
+    const generation = storage.generation;
     t.setKittyGraphicsIndexed(false);
+    try testing.expect(storage.generation != generation);
     try testing.expectEqual(0, storage.placements.count());
     try testing.expectEqual(1, storage.images.count());
     try testing.expectEqual(3, storage.total_bytes);
