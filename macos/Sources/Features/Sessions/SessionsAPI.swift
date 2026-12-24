@@ -1030,6 +1030,13 @@ final class SessionsAPI {
             SessionsLinkOpener.lastOpened = []
             guard let link = req.json["link"] as? String else { return (400, ["error": "no link"]) }
             let osc8 = req.json["osc8"] as? Bool == true
+            // A link Claude Code cut with "…": {"screen": the terminal's text, "conversation": its
+            // transcript} → the whole URL Switchboard opens (null: none).
+            if let screen = req.json["screen"] as? String {
+                let sides = SBTermLinks.cutSides(link, in: screen)
+                let whole = sides.flatMap { SBTermLinks.wholeURL(link, sides: $0, in: req.json["conversation"] as? String ?? "") }
+                return (200, ["cut": sides.map { [$0.start, $0.end] } as Any? ?? NSNull(), "whole": whole as Any? ?? NSNull()])
+            }
             var opened = false
             if let folder = req.json["folder"] as? String {
                 let place = SBTermLinks.Place(machine: (req.json["machine"] as? String).map { SBMachines.named($0) ?? SBMachines.Machine(name: $0) }, folders: [folder], key: nil)

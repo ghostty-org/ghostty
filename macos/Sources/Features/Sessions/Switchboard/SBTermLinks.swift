@@ -32,6 +32,15 @@ enum SBTermLinks {
     /// (Ghostty opens it as before).
     static func open(_ value: String, osc8: Bool, surface: Ghostty.SurfaceView?) -> Bool {
         let place = place(of: surface)
+        // A link Claude Code cut with "…": the whole one from the conversation.
+        if !osc8, let view = surface, let sides = cutSides(value, in: view.cachedVisibleContents.get()) {
+            openCut(value, sides: sides, place: place, surface: view)
+            return true
+        }
+        return openWhole(value, osc8: osc8, surface: surface, place: place)
+    }
+
+    private static func openWhole(_ value: String, osc8: Bool, surface: Ghostty.SurfaceView?, place: Place) -> Bool {
         if !osc8 {
             if let n = prNumber(value) { openPR(n, place); return true }
             if let key = linearKey(value) {
@@ -58,6 +67,72 @@ enum SBTermLinks {
         if place.machine == nil, !shownHere(ref, place) { return false }
         SessionsDocPanes.shared.openFile(ref, place)
         return true
+    }
+
+    // MARK: Links Claude Code cut
+
+    /// Claude Code shows a line too long for the terminal on one line that scrolls sideways, and
+    /// cuts it with "…" at the start, the end or both ("…bers.simplerosites.22.test/forum/posts/…").
+    /// Ghostty finds only the part on the screen: a URL without its start opened as a file, one
+    /// without its end opened a page without `?autologin_user=true` (Calvin, 2026-12-23). The
+    /// whole URL is in the session's conversation: open that one.
+    private static func openCut(_ value: String, sides: (start: Bool, end: Bool), place: Place, surface: Ghostty.SurfaceView) {
+        let sid = place.key.flatMap { Switchboard.shared.reg.sessions[$0]?.session_id }
+        let machine = place.machine
+        weak var weakView = surface
+        Task.detached {
+            var conversation = ""
+            if let sid {
+                if let m = machine {
+                    if let t = await SBMachines.transcript(m, sid: sid) { conversation = String(decoding: t.data.suffix(8_000_000), as: UTF8.self) }
+                } else if let f = SBBackground.transcriptPath(sid), let h = FileHandle(forReadingAtPath: f) {
+                    let size = (try? h.seekToEnd()) ?? 0
+                    try? h.seek(toOffset: size > 8_000_000 ? size - 8_000_000 : 0)
+                    conversation = String(decoding: h.readDataToEndOfFile(), as: UTF8.self)
+                    try? h.close()
+                }
+            }
+            let whole = wholeURL(value, sides: sides, in: conversation)
+            await MainActor.run {
+                if let whole, let u = URL(string: whole) {
+                    if SBPaths.quiet { SessionsLinkOpener.lastOpened.append("cut " + whole) }
+                    SessionsLinkOpener.open(u)
+                    return
+                }
+                // Not in the conversation: what is on the screen, as before.
+                if openWhole(value, osc8: false, surface: weakView, place: place) { return }
+                let v = value.trimmingCharacters(in: CharacterSet(charactersIn: "\u{2026}").union(.whitespacesAndNewlines))
+                if let u = URL(string: v), ["http", "https"].contains(u.scheme?.lowercased() ?? "") { SessionsLinkOpener.open(u) }
+            }
+        }
+    }
+
+    /// Where the screen shows the match cut with "…": at its start, its end, or both. Nil: not cut.
+    nonisolated static func cutSides(_ value: String, in screen: String) -> (start: Bool, end: Bool)? {
+        let ell = "\u{2026}"
+        let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let core = v.trimmingCharacters(in: CharacterSet(charactersIn: ell))
+        guard core.count >= 8 else { return nil }
+        let start = v.hasPrefix(ell) || screen.contains(ell + core)
+        let end = v.hasSuffix(ell) || screen.contains(core + ell)
+        return start || end ? (start, end) : nil
+    }
+
+    /// The newest URL in the conversation that the cut match is part of: one that starts with it
+    /// (cut at the end only) or has it inside (cut at the start). Nil: none.
+    nonisolated static func wholeURL(_ value: String, sides: (start: Bool, end: Bool), in conversation: String) -> String? {
+        let core = value.trimmingCharacters(in: CharacterSet(charactersIn: "\u{2026}").union(.whitespacesAndNewlines))
+        guard core.count >= 8, !conversation.isEmpty,
+              let re = try? NSRegularExpression(pattern: #"https?://[^\s"'<>`\\\])]+"#) else { return nil }
+        var best: String?
+        for m in re.matches(in: conversation, range: NSRange(conversation.startIndex..., in: conversation)) {
+            guard let r = Range(m.range, in: conversation) else { continue }
+            var u = String(conversation[r])
+            while let l = u.last, ".,;:".contains(l) { u.removeLast() }
+            guard u.count > core.count else { continue }
+            if sides.start ? u.contains(core) : u.hasPrefix(core) { best = u }
+        }
+        return best
     }
 
     /// The whole path a cut match stands for: the match found in the terminal's text, then the
