@@ -345,16 +345,19 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     ///   - tree: The split tree to use for the new window.
     ///   - position: Optional screen position (top-left corner) for the new window.
     ///               If nil, the window will cascade from the last cascade point.
+    ///   - matchTreeSize: Size the window to fit the tree's current bounds. If false,
+    ///               the window gets the same size as any other new window.
     static func newWindow(
         _ ghostty: Ghostty.App,
         tree: SplitTree<Ghostty.SurfaceView>,
         position: NSPoint? = nil,
+        matchTreeSize: Bool = true,
         confirmUndo: Bool = true,
         inheritBackgroundOpacity: Bool? = nil
     ) -> TerminalController {
         // Calculate the target frame based on the tree's view bounds
         // before moving into the new window
-        let treeSize: CGSize? = tree.root?.viewBounds()
+        let treeSize: CGSize? = matchTreeSize ? tree.root?.viewBounds() : nil
 
         let c = TerminalController.init(ghostty, withSurfaceTree: tree)
         if let inheritBackgroundOpacity {
@@ -407,6 +410,7 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
                     _ = TerminalController.newWindow(
                         ghostty,
                         tree: tree,
+                        matchTreeSize: matchTreeSize,
                         inheritBackgroundOpacity: inheritBackgroundOpacity
                     )
                 }
