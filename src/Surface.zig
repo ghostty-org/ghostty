@@ -316,7 +316,7 @@ const DerivedConfig = struct {
     copy_on_select: configpkg.CopyOnSelect,
     right_click_action: configpkg.RightClickAction,
     middle_click_action: configpkg.MiddleClickAction,
-    confirm_close_surface: configpkg.ConfirmCloseSurface,
+    confirm_close_surface: ?configpkg.ConfirmCloseSurface,
     cursor_click_to_move: bool,
     desktop_notifications: bool,
     font: font.SharedGridSet.DerivedConfig,
@@ -1000,16 +1000,22 @@ pub fn needsConfirmQuit(self: *Surface) bool {
     // We check this first to avoid the locking overhead below.
     if (self.child_exited) return false;
 
-    // Check the configuration for confirming close behavior.
-    return switch (self.config.confirm_close_surface) {
-        .always => true,
-        .false => false,
-        .true => true: {
-            self.renderer_state.mutex.lockUncancelable(global.io());
-            defer self.renderer_state.mutex.unlock(global.io());
-            break :true !self.io.terminal.cursorIsAtPrompt();
-        },
+    // Explicit values other than `true` don't depend on terminal state.
+    if (self.config.confirm_close_surface) |mode| switch (mode) {
+        .always => return true,
+        .false => return false,
+        .true => {},
     };
+
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+
+    // When unset, don't confirm if a prompt has never been detected.
+    if (self.config.confirm_close_surface == null and
+        !self.io.terminal.screens.get(.primary).?.semantic_prompt.seen)
+        return false;
+
+    return !self.io.terminal.cursorIsAtPrompt();
 }
 
 /// Called from the app thread to handle mailbox messages to our specific
