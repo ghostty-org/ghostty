@@ -376,7 +376,6 @@ const io = @import("io.zig");
 const record = @import("record.zig");
 const terminal_kitty = @import("../kitty.zig");
 const graphics_command = @import("../kitty/graphics_command.zig");
-const max_dimension = @import("../kitty/graphics_image.zig").max_dimension;
 const TerminalPageList = @import("../PageList.zig");
 const TerminalScreen = @import("../Screen.zig");
 const TerminalScreenKey = @import("../ScreenSet.zig").Key;
@@ -469,7 +468,6 @@ fn imageFlags(img: *const Image) ImageFlags {
 /// format cannot describe stored pixels.
 fn imageLen(width: u32, height: u32, format: Format) ?usize {
     if (width == 0 or height == 0) return null;
-    if (width > max_dimension or height > max_dimension) return null;
     if (format == .png) return null;
     const bpp = graphics_command.Transmission.formatBpp(format);
     const pixels = std.math.mul(usize, width, height) catch return null;
@@ -2415,11 +2413,57 @@ test "indexed opt-in survives loading limits after restore" {
     try testing.expect(restored.screens.active.kitty_images.imageById(1) != null);
 }
 
-test "indexed snapshot dimensions match image loading limits" {
+test "restored images may exceed the live dimension limit" {
     if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
-    try testing.expectEqual(max_dimension * 2, imageLen(max_dimension, 1, .indexed_alpha).?);
-    try testing.expect(imageLen(1, max_dimension + 1, .indexed) == null);
-    try testing.expect(imageLen(65536, 65536, .indexed) == null);
+    const alloc = testing.allocator;
+    // Live loads reject these dimensions, but `ImageStorage.addImage` and
+    // other encoders don't, so the decoder must accept them.
+    for ([_][2]u32{ .{ 10_001, 1 }, .{ 1, 10_001 } }) |size| {
+        for ([_]Format{ .rgb, .rgba, .gray, .gray_alpha, .indexed, .indexed_alpha }) |format| {
+            var t = try testTerminal(4, 2);
+            defer t.deinit(alloc);
+            const screen = t.screens.active;
+            const pixels = try alloc.alloc(
+                u8,
+                @as(usize, size[0]) * size[1] *
+                    graphics_command.Transmission.formatBpp(format),
+            );
+            @memset(pixels, 7);
+            screen.kitty_images.addImage(testing.io, alloc, screen, .{
+                .id = 1,
+                .width = size[0],
+                .height = size[1],
+                .format = format,
+                .data = .{ .complete = pixels },
+            }) catch |err| {
+                alloc.free(pixels);
+                return err;
+            };
+            try testCommand(&t, "a=p,i=1,c=1,r=1,q=2", "");
+            if (format == .rgba) {
+                try testCommand(&t, "a=f,i=1,f=32,s=1,v=1,q=2", &.{ 1, 2, 3, 255 });
+            }
+
+            const encoded = try testEncode(&t);
+            defer alloc.free(encoded);
+            var options = test_decode_options;
+            options.kitty_image_indexed = true;
+            var restored = try testDecode(encoded, options);
+            defer restored.deinit(alloc);
+            try testing.expectEqual(1, restored.screens.active.kitty_images.images.count());
+            try expectStorageEqual(&t, &restored, .primary);
+        }
+    }
+}
+
+test "image lengths that overflow are invalid" {
+    if (comptime !build_options.kitty_graphics) return error.SkipZigTest;
+    try testing.expectEqual(20_002, imageLen(10_001, 1, .indexed_alpha).?);
+    try testing.expect(imageLen(std.math.maxInt(u32), std.math.maxInt(u32), .rgba) == null);
+    // The pixel count alone overflows a 32-bit usize.
+    if (@bitSizeOf(usize) == 32) {
+        try testing.expect(imageLen(65536, 65536, .gray) == null);
+    }
 }
 
 test "indexed images skip animation metadata" {
