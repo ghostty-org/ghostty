@@ -215,6 +215,32 @@ typedef struct GhosttySnapshotDecoderImpl* GhosttySnapshotDecoder;
 typedef struct GhosttyTrackedGridRefImpl* GhosttyTrackedGridRef;
 
 /**
+ * Opaque handle to a clipboard read whose reply is given later.
+ *
+ * Obtained with ghostty_clipboard_read_defer() during the clipboard_read
+ * callback. It is owned by you: answer it with
+ * ghostty_terminal_clipboard_read_reply(), which frees it, or drop it with
+ * ghostty_clipboard_read_deferred_free(). It may outlive the terminal it
+ * came from, and then can only be freed.
+ *
+ * @ingroup effects
+ */
+typedef struct GhosttyClipboardReadDeferredImpl* GhosttyClipboardReadDeferred;
+
+/**
+ * Opaque handle to a clipboard write whose reply is given later.
+ *
+ * Obtained with ghostty_clipboard_write_defer() during the clipboard_write
+ * callback. It is owned by you: answer it with
+ * ghostty_terminal_clipboard_write_reply(), which frees it, or drop it with
+ * ghostty_clipboard_write_deferred_free(). It may outlive the terminal it
+ * came from, and then can only be freed.
+ *
+ * @ingroup effects
+ */
+typedef struct GhosttyClipboardWriteDeferredImpl* GhosttyClipboardWriteDeferred;
+
+/**
  * Opaque handle to a Kitty graphics image storage.
  *
  * Obtained via ghostty_terminal_get() with
