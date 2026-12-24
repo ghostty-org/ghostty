@@ -109,8 +109,10 @@ pub const Message = union(enum) {
     /// Show a desktop notification.
     desktop_notification: DesktopNotification,
 
-    /// Health status change for the renderer.
-    renderer_health: renderer.Health,
+    /// The renderer's health changed. The surface reads the current value
+    /// from the renderer, since a later change may have happened by the
+    /// time this is handled.
+    renderer_health: void,
 
     /// Tell the surface to present itself to the user. This may require raising
     /// a window and switching tabs.
