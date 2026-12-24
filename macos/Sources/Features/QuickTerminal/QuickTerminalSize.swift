@@ -40,6 +40,9 @@ struct QuickTerminalSize {
 
         func toPixels(parentDimension: CGFloat) -> CGFloat {
             switch self {
+            // Unlike the Zig toPixels, this keeps the fractional part. That is
+            // intentional since the result is in points, not physical pixels, so
+            // don't "fix" it by truncating.
             case .percentage(let value):
                 return parentDimension * CGFloat(value) / 100.0
             case .pixels(let value):
