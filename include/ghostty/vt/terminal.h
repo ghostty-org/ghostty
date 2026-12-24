@@ -2663,6 +2663,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * default. Passing NULL or false disables both, discards indexed images
    * and placements, and cancels partial indexed transmissions. Cancelling
    * a replacement also removes the image whose ID was explicitly reused.
+   * Placements relative to a removed image go with it. If a cancelled
+   * replacement leaves their images unplaced, those are removed too.
    * Returns GHOSTTY_UNSUPPORTED when Kitty graphics are built out.
    *
    * Input type: bool*

@@ -202,6 +202,10 @@ the selection, cursor text and link colors. See the
 [Kitty protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/#indexed-color-data)
 for the full mapping and the defaults for cell-relative colors.
 
+Look the colors up again on every update. A program can change the default
+background, foreground or cursor color without the render state becoming
+dirty.
+
 This example reads a list and prints what it would draw, including the pixels:
 
 @snippet c-vt-kitty-graphics/src/main.c kitty-graphics-draw

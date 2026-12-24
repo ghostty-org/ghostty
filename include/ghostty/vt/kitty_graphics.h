@@ -255,8 +255,13 @@ typedef enum GHOSTTY_ENUM_TYPED {
   GHOSTTY_KITTY_IMAGE_FORMAT_PNG = 2,
   GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA = 3,
   GHOSTTY_KITTY_IMAGE_FORMAT_GRAY = 4,
+
+  /** One palette index per pixel. */
   GHOSTTY_KITTY_IMAGE_FORMAT_INDEXED = 5,
+
+  /** One palette index followed by one byte of straight alpha per pixel. */
   GHOSTTY_KITTY_IMAGE_FORMAT_INDEXED_ALPHA = 6,
+
   GHOSTTY_KITTY_IMAGE_FORMAT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyKittyImageFormat;
 
