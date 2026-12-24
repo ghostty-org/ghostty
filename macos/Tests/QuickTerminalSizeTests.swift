@@ -4,7 +4,8 @@ import Testing
 @testable import Ghostty
 
 /// The `calculate` tests are ports of the "calculate QuickTerminalSize" test
-/// in `src/config/Config.zig`, using the same screens, sizes and positions.
+/// in `src/config/Config.zig`, using the same screens, sizes and positions,
+/// plus `bottom` and `right`, which the Zig test doesn't cover.
 struct QuickTerminalSizeTests {
     private static let landscape = CGSize(width: 2560, height: 1600)
     private static let portrait = CGSize(width: 1600, height: 2560)
@@ -47,7 +48,9 @@ struct QuickTerminalSizeTests {
 
     @Test(arguments: [
         (QuickTerminalPosition.top, landscape, CGSize(width: 2560, height: 400)),
+        (QuickTerminalPosition.bottom, landscape, CGSize(width: 2560, height: 400)),
         (QuickTerminalPosition.left, landscape, CGSize(width: 400, height: 1600)),
+        (QuickTerminalPosition.right, landscape, CGSize(width: 400, height: 1600)),
         (QuickTerminalPosition.center, landscape, CGSize(width: 800, height: 400)),
         (QuickTerminalPosition.center, portrait, CGSize(width: 400, height: 800)),
     ])
@@ -60,7 +63,9 @@ struct QuickTerminalSizeTests {
 
     @Test(arguments: [
         (QuickTerminalPosition.top, landscape, CGSize(width: 2560, height: 320)),
+        (QuickTerminalPosition.bottom, landscape, CGSize(width: 2560, height: 320)),
         (QuickTerminalPosition.left, landscape, CGSize(width: 512, height: 1600)),
+        (QuickTerminalPosition.right, landscape, CGSize(width: 512, height: 1600)),
         (QuickTerminalPosition.center, landscape, CGSize(width: 512, height: 400)),
         (QuickTerminalPosition.center, portrait, CGSize(width: 400, height: 512)),
     ])
@@ -75,7 +80,9 @@ struct QuickTerminalSizeTests {
 
     @Test(arguments: [
         (QuickTerminalPosition.top, landscape, CGSize(width: 2560, height: 600)),
+        (QuickTerminalPosition.bottom, landscape, CGSize(width: 2560, height: 600)),
         (QuickTerminalPosition.left, landscape, CGSize(width: 600, height: 1600)),
+        (QuickTerminalPosition.right, landscape, CGSize(width: 600, height: 1600)),
         (QuickTerminalPosition.center, landscape, CGSize(width: 600, height: 400)),
         (QuickTerminalPosition.center, portrait, CGSize(width: 400, height: 600)),
     ])
@@ -88,7 +95,9 @@ struct QuickTerminalSizeTests {
 
     @Test(arguments: [
         (QuickTerminalPosition.top, landscape, CGSize(width: 420, height: 1104)),
+        (QuickTerminalPosition.bottom, landscape, CGSize(width: 420, height: 1104)),
         (QuickTerminalPosition.left, landscape, CGSize(width: 1766.4, height: 420)),
+        (QuickTerminalPosition.right, landscape, CGSize(width: 1766.4, height: 420)),
         (QuickTerminalPosition.center, landscape, CGSize(width: 1766.4, height: 420)),
         (QuickTerminalPosition.center, portrait, CGSize(width: 420, height: 1766.4)),
     ])
