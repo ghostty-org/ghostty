@@ -2984,6 +2984,17 @@ pub const Surface = extern struct {
         };
     }
 
+    /// Whether to drop a middle click before it reaches the core surface,
+    /// because GTK's `gtk-enable-primary-paste` setting is off and the click
+    /// would only paste the primary selection. A click that a program asked
+    /// to be reported, or that `middle-click-action` turns into something
+    /// other than a primary paste, still goes through.
+    fn ignoreMiddleClick(self: *Self, core_surface: *CoreSurface) bool {
+        if (self.private().gtk_enable_primary_paste) return false;
+        if (core_surface.config.middle_click_action != .@"primary-paste") return false;
+        return !core_surface.mouseReportingActive();
+    }
+
     fn gcMouseDown(
         gesture: *gtk.GestureClick,
         _: c_int,
@@ -3017,12 +3028,7 @@ pub const Surface = extern struct {
             return;
         }
 
-        if (button == .middle and
-            !priv.gtk_enable_primary_paste and
-            !core_surface.mouseReportingActive())
-        {
-            return;
-        }
+        if (button == .middle and self.ignoreMiddleClick(core_surface)) return;
 
         const consumed = consumed: {
             const gtk_mods = event.getModifierState();
@@ -3080,12 +3086,7 @@ pub const Surface = extern struct {
             return;
         }
 
-        if (button == .middle and
-            !priv.gtk_enable_primary_paste and
-            !surface.mouseReportingActive())
-        {
-            return;
-        }
+        if (button == .middle and self.ignoreMiddleClick(surface)) return;
 
         const mods = gtk_key.translateMods(gtk_mods);
         const consumed = surface.mouseButtonCallback(
