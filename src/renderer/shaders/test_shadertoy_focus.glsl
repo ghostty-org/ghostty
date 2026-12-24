@@ -1,4 +1,4 @@
-// Test shader for iTimeFocus and iFocus
+// Test shader for iTimeSinceFocus and iFocus
 // Shows border when focused, green fade that restarts on each focus gain
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     vec2 uv = fragCoord / iResolution.xy;
@@ -11,7 +11,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         // FOCUSED: Add border and fading green overlay
 
         // Calculate time since focus was gained
-        float timeSinceFocus = iTime - iTimeFocus;
+        float timeSinceFocus = iTimeSinceFocus;
 
         // Green fade: starts at 1.0 (full green), fades to 0.0 over 3 seconds
         float fadeOut = max(0.0, 1.0 - (timeSinceFocus / 3.0));
