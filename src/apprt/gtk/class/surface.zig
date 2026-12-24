@@ -1411,11 +1411,15 @@ pub const Surface = extern struct {
 
         // Get the keyvals for this event.
         const keyval_unicode = gdk.keyvalToUnicode(keyval);
-        const keyval_unicode_unshifted: u21 = gtk_key.keyvalUnicodeUnshifted(
+        const keyval_unshifted = gtk_key.keyvalUnshifted(
             priv.render_surface.as(gtk.Widget),
             key_event,
             keycode,
         );
+        const keyval_unicode_unshifted: u21 = std.math.cast(
+            u21,
+            gdk.keyvalToUnicode(keyval_unshifted),
+        ) orelse 0;
 
         // We want to get the physical unmapped key to process physical keybinds.
         // (These are keybinds explicitly marked as requesting physical mapping).
@@ -1427,6 +1431,7 @@ pub const Surface = extern struct {
             break :keycode gtk_key.remapKey(
                 w3c_key,
                 keyval,
+                keyval_unshifted,
                 key_event.isModifier() != 0,
             );
         };
