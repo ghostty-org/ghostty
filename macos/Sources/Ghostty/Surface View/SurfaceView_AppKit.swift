@@ -1119,15 +1119,7 @@ extension Ghostty {
             quickLook(with: event)
         }
 
-        override func keyDown(with event: NSEvent) {
-            guard let surface = self.surface else {
-                self.interpretKeyEvents([event])
-                return
-            }
-
-            // On any keyDown event we unset our bell state
-            bell = false
-
+        private func keyTranslationEvent(for event: NSEvent, surface: ghostty_surface_t) -> NSEvent {
             // We need to translate the mods (maybe) to handle configs such as option-as-alt
             let translationModsGhostty = Ghostty.eventModifierFlags(
                 mods: ghostty_surface_key_translation_mods(
@@ -1153,24 +1145,31 @@ extension Ghostty {
             // old one. IMPORTANT: we MUST reuse the old event if they're equal because
             // this keeps things like Korean input working. There must be some object
             // equality happening in AppKit somewhere because this is required.
-            let translationEvent: NSEvent
-            if translationMods == event.modifierFlags {
-                translationEvent = event
-            } else {
-                translationEvent = NSEvent.keyEvent(
-                    with: event.type,
-                    location: event.locationInWindow,
-                    modifierFlags: translationMods,
-                    timestamp: event.timestamp,
-                    windowNumber: event.windowNumber,
-                    context: nil,
-                    characters: event.characters(byApplyingModifiers: translationMods) ?? "",
-                    charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "",
-                    isARepeat: event.isARepeat,
-                    keyCode: event.keyCode
-                ) ?? event
+            if translationMods == event.modifierFlags { return event }
+            return NSEvent.keyEvent(
+                with: event.type,
+                location: event.locationInWindow,
+                modifierFlags: translationMods,
+                timestamp: event.timestamp,
+                windowNumber: event.windowNumber,
+                context: nil,
+                characters: event.characters(byApplyingModifiers: translationMods) ?? "",
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers ?? "",
+                isARepeat: event.isARepeat,
+                keyCode: event.keyCode
+            ) ?? event
+        }
+
+        override func keyDown(with event: NSEvent) {
+            guard let surface = self.surface else {
+                self.interpretKeyEvents([event])
+                return
             }
 
+            // On any keyDown event we unset our bell state
+            bell = false
+
+            let translationEvent = keyTranslationEvent(for: event, surface: surface)
             let action = event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
 
             // By setting this to non-nil, we note that we're in a keyDown event. From here,
@@ -1291,7 +1290,17 @@ extension Ghostty {
         }
 
         override func keyUp(with event: NSEvent) {
-            _ = keyAction(GHOSTTY_ACTION_RELEASE, event: event)
+            guard event.modifierFlags.contains(.option), let surface else {
+                _ = keyAction(GHOSTTY_ACTION_RELEASE, event: event)
+                return
+            }
+            let translationEvent = keyTranslationEvent(for: event, surface: surface)
+            _ = keyAction(
+                GHOSTTY_ACTION_RELEASE,
+                event: event,
+                translationEvent: translationEvent,
+                text: translationEvent.ghosttyCharacters
+            )
         }
 
         /// Records the timestamp of the last event to performKeyEquivalent that we need to save.
