@@ -1504,6 +1504,7 @@ pub const Option = enum(c_int) {
     xt_checksum_extension = 46,
     program_status = 47,
     resize_window = 48,
+    ignore_cursor_blink_mode = 49,
 
     _,
 
@@ -1541,6 +1542,7 @@ pub const Option = enum(c_int) {
             .title_report,
             .xt_checksum_report,
             .resize_pull_scrollback,
+            .ignore_cursor_blink_mode,
             => ?*const bool,
             .kitty_image_medium_temp_file => ?*const lib.String,
             .apc_max_bytes,
@@ -1790,6 +1792,8 @@ fn setTyped(
             if (value) |ptr| ptr.* else kitty_clipboard.max_write_size,
         .resize_pull_scrollback => wrapper.terminal.flags.resize_pull_scrollback =
             if (value) |ptr| ptr.* else true,
+        .ignore_cursor_blink_mode => wrapper.terminal.cursor.ignore_blink_mode =
+            if (value) |ptr| ptr.* else false,
         .xt_checksum_extension => {
             const bits = if (value) |ptr| ptr.* else 0;
             const flags = std.math.cast(u5, bits) orelse return .invalid_value;
@@ -4676,6 +4680,53 @@ test "set default cursor style and blink" {
     vt_write(t, "\x1b[2 q", 5);
     reset(t);
     try testing.expectEqual(Screen.CursorStyle.underline, t.?.terminal.screens.active.cursor.cursor_style);
+    try testing.expect(t.?.terminal.modes.get(.cursor_blinking));
+}
+
+test "set ignore cursor blink mode" {
+    var t: Terminal = null;
+    try testing.expectEqual(Result.success, new(
+        &lib.alloc.test_allocator,
+        &t,
+        80,
+        24,
+    ));
+    defer free(t);
+
+    var default_blink = true;
+    try testing.expectEqual(Result.success, set(t, .default_cursor_blink, @ptrCast(&default_blink)));
+
+    // Off by default, so terminfo cnorm stops the blinking.
+    vt_write(t, "\x1b[?12l\x1b[?25h", 11);
+    try testing.expect(!t.?.terminal.modes.get(.cursor_blinking));
+
+    var ignore = true;
+    try testing.expectEqual(Result.success, set(t, .ignore_cursor_blink_mode, @ptrCast(&ignore)));
+
+    // Setting the default blink again restores it, and cnorm can no
+    // longer turn it off.
+    try testing.expectEqual(Result.success, set(t, .default_cursor_blink, @ptrCast(&default_blink)));
+    try testing.expect(t.?.terminal.modes.get(.cursor_blinking));
+    vt_write(t, "\x1b[?12l\x1b[?25h", 11);
+    try testing.expect(t.?.terminal.modes.get(.cursor_blinking));
+
+    // DECSCUSR still changes it.
+    vt_write(t, "\x1b[2 q", 5);
+    try testing.expect(!t.?.terminal.modes.get(.cursor_blinking));
+    vt_write(t, "\x1b[0 q", 5);
+    try testing.expect(t.?.terminal.modes.get(.cursor_blinking));
+
+    // Setting the mode directly still works.
+    const config: ModeConfig = .{
+        .mode = @bitCast(modes.ModeTag{ .value = 12, .ansi = false }),
+        .value = false,
+    };
+    try testing.expectEqual(Result.success, set(t, .mode, @ptrCast(&config)));
+    try testing.expect(!t.?.terminal.modes.get(.cursor_blinking));
+
+    // NULL turns it off again.
+    try testing.expectEqual(Result.success, set(t, .ignore_cursor_blink_mode, null));
+    vt_write(t, "\x1b[?12h", 6);
     try testing.expect(t.?.terminal.modes.get(.cursor_blinking));
 }
 

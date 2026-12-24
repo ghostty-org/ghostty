@@ -4598,6 +4598,7 @@
         "XT_CHECKSUM_EXTENSION": 46,
         "PROGRAM_STATUS": 47,
         "RESIZE_WINDOW": 48,
+        "IGNORE_CURSOR_BLINK_MODE": 49,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -4794,6 +4795,10 @@
         "RESIZE_WINDOW": {
           "direction": "in",
           "type": "GhosttyTerminalResizeWindowFn"
+        },
+        "IGNORE_CURSOR_BLINK_MODE": {
+          "direction": "in",
+          "type": "bool"
         }
       }
     },
