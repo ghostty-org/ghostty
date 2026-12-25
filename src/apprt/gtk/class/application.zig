@@ -520,15 +520,17 @@ pub const Application = extern struct {
             // Flush the session bus. On a remote instance, activate() only
             // queues an asynchronous D-Bus call, and the process can exit
             // before the call is sent. g_application_run flushes here too.
-            if (self.as(gio.Application).getDbusConnection()) |dbus| {
-                var flush_err: ?*glib.Error = null;
-                if (dbus.flushSync(null, &flush_err) == 0) {
-                    if (flush_err) |err| {
-                        defer err.free();
-                        log.debug(
-                            "error flushing D-Bus connection: {s}",
-                            .{err.f_message orelse "(unknown)"},
-                        );
+            if (self.as(gio.Application).getIsRegistered() != 0) {
+                if (self.as(gio.Application).getDbusConnection()) |dbus| {
+                    var flush_err: ?*glib.Error = null;
+                    if (dbus.flushSync(null, &flush_err) == 0) {
+                        if (flush_err) |err| {
+                            defer err.free();
+                            log.debug(
+                                "error flushing D-Bus connection: {s}",
+                                .{err.f_message orelse "(unknown)"},
+                            );
+                        }
                     }
                 }
             }
