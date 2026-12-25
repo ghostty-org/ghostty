@@ -47,10 +47,8 @@ extension Ghostty {
             // If we're hovering or actively dragging, always visible
             if isHovering || isDragging { return true }
 
-            // Require our mouse location to be within the top area of the
-            // surface.
-            guard let mouseLocation = surfaceView.mouseLocationInSurface else { return false }
-            return Self.isInHoverRegion(mouseLocation, in: surfaceView.bounds)
+            // Require our mouse location to be within the top area of the surface.
+            return surfaceView.isMouseInGrabHandleHoverRegion
         }
 
         var body: some View {

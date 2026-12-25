@@ -79,7 +79,7 @@ struct TerminalCommandPaletteView: View {
         // Sort the rest. We replace ":" with a character that sorts before space
         // so that "Foo:" sorts before "Foo Bar:". Use sortKey as a tie-breaker
         // for stable ordering when titles are equal.
-        options.append(contentsOf: sortedTerminalPaletteOptions(jumpOptions + terminalOptions))
+        options.append(contentsOf: sortedTerminalPaletteOptions(jumpOptions + sessionOptions + terminalOptions))
         return options
     }
 
@@ -139,6 +139,135 @@ struct TerminalCommandPaletteView: View {
                     onAction(c.action)
                 }
             }
+    }
+
+    /// Quick-connect options for Session Manager hosts, folders, and actions.
+    private var sessionOptions: [CommandOption] {
+        guard let appDelegate = NSApp.delegate as? AppDelegate else { return [] }
+        let store = SessionStore.shared
+        let coordinator = SessionSidebarCoordinator.shared
+        let controller = BaseTerminalController.controller(owning: surfaceView) as? TerminalController
+        let ghostty = appDelegate.ghostty
+
+        var options: [CommandOption] = []
+
+        for (hostNode, folderPath) in store.library.allHostsWithFolderPaths() {
+            guard case let .host(host) = hostNode.kind else { continue }
+            let userPrefix = (host.username?.isEmpty == false) ? "\(host.username!)@" : ""
+            let subtitle: String
+            let leadingIcon: String
+            if host.protocolType == .localShell {
+                leadingIcon = "apple.terminal"
+                if let dir = host.workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines), !dir.isEmpty {
+                    subtitle = "\(dir) · \(folderPath)"
+                } else {
+                    subtitle = folderPath
+                }
+            } else {
+                leadingIcon = "desktopcomputer"
+                subtitle = "\(userPrefix)\(host.hostname):\(host.port) · \(folderPath)"
+            }
+            options.append(CommandOption(
+                title: "Connect: \(hostNode.name)",
+                subtitle: subtitle,
+                leadingIcon: leadingIcon,
+                leadingColor: host.tabColor.displayColor.map { Color($0) }
+            ) {
+                SessionLauncher.connect(
+                    node: hostNode,
+                    mode: .newTab,
+                    from: controller,
+                    ghostty: ghostty,
+                    store: store
+                )
+            })
+            if host.protocolType == .ssh2 || host.protocolType == .ssh1 {
+                options.append(CommandOption(
+                    title: "SFTP: \(hostNode.name)",
+                    subtitle: "打开文件传输 · \(subtitle)",
+                    leadingIcon: "arrow.up.arrow.down.square",
+                    leadingColor: host.tabColor.displayColor.map { Color($0) }
+                ) {
+                    FileTransferWorkspaceManager.shared.openWindow(for: hostNode, store: store)
+                })
+            }
+        }
+
+        for folder in store.library.allFolders() {
+            guard let folderNode = store.library.node(id: folder.id),
+                  case let .folder(children) = folderNode.kind,
+                  children.contains(where: { !$0.isFolder || !($0.children ?? []).isEmpty }) else {
+                continue
+            }
+            options.append(CommandOption(
+                title: "Connect Folder: \(folder.path)",
+                subtitle: "批量在多个 Tab 中连接分组内全部主机",
+                leadingIcon: "folder.fill"
+            ) {
+                SessionLauncher.connectFolder(
+                    folderID: folder.id,
+                    from: controller,
+                    ghostty: ghostty,
+                    store: store
+                )
+            })
+        }
+
+        options.append(CommandOption(
+            title: "Sessions: Toggle Session Manager",
+            description: "显示或隐藏左侧主机树侧边栏 (⌘⌥S)",
+            leadingIcon: "sidebar.left"
+        ) {
+            coordinator.toggleSidebar()
+        })
+        options.append(CommandOption(
+            title: "Sessions: Toggle Broadcast Bar",
+            description: "显示或隐藏多 Tab 命令广播栏 (⌘⇧B)",
+            leadingIcon: "dot.radiowaves.left.and.right"
+        ) {
+            coordinator.toggleBroadcastBar()
+        })
+        options.append(CommandOption(
+            title: "Sessions: Toggle Quick Button Bar",
+            description: "显示或隐藏底部快捷命令按钮栏 (⌘⌥B)",
+            leadingIcon: "rectangle.grid.1x2"
+        ) {
+            coordinator.isButtonBarVisible.toggle()
+        })
+        options.append(CommandOption(
+            title: "Sessions: Toggle Session Logging",
+            description: "开启或停止当前终端实时日志录制 (⌘⇧L)",
+            leadingIcon: "record.circle"
+        ) {
+            if let controller {
+                SessionLogManager.shared.toggleLogging(for: controller, store: store)
+            }
+        })
+        options.append(CommandOption(
+            title: "Sessions: Import SecureCRT Sessions...",
+            description: "从 SecureCRT (.ini / .xml) 或 ~/.ssh/config 导入",
+            leadingIcon: "square.and.arrow.down"
+        ) {
+            coordinator.presentSecureCRTImport(on: controller)
+        })
+        options.append(CommandOption(
+            title: "Sessions: Open File Transfer (SFTP)...",
+            description: "打开独立双栏 SFTP 文件传输窗口 (⌘⌥F)",
+            leadingIcon: "arrow.up.arrow.down.square"
+        ) {
+            let targetNode: SessionNode? = {
+                guard let hostID = controller?.sessionHostID,
+                      let node = store.library.node(id: hostID),
+                      let cfg = node.hostConfig,
+                      cfg.protocolType == .ssh2 || cfg.protocolType == .ssh1 else {
+                    return nil
+                }
+                return node
+            }()
+            FileTransferWorkspaceManager.shared.openWindow(for: targetNode, store: store)
+        })
+
+        return options
     }
 
     /// Commands for jumping to other terminal surfaces.

@@ -16,6 +16,7 @@ const input = @import("../input.zig");
 const internal_os = @import("../os/main.zig");
 const renderer = @import("../renderer.zig");
 const terminal = @import("../terminal/main.zig");
+const termio = @import("../termio.zig");
 const CoreApp = @import("../App.zig");
 const CoreInspector = @import("../inspector/main.zig").Inspector;
 const CoreSurface = @import("../Surface.zig");
@@ -2239,6 +2240,15 @@ pub const CAPI = struct {
         ) orelse return false;
         if (c_flags) |ptr| ptr.* = flags.cval();
         return true;
+    }
+
+    /// Registers or clears a callback invoked with raw PTY output bytes.
+    export fn ghostty_surface_set_output_callback(
+        surface: *Surface,
+        cb: ?termio.Termio.OutputCallback,
+        userdata: ?*anyopaque,
+    ) void {
+        surface.core_surface.io.setOutputCallback(cb, userdata);
     }
 
     /// Send raw text to the terminal. This is treated like a paste

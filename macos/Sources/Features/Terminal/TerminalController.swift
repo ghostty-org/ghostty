@@ -61,6 +61,13 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     /// The notification cancellable for focused surface property changes.
     private var surfaceAppearanceCancellables: Set<AnyCancellable> = []
 
+    /// Identifier of the Session Manager host connected in this tab/window, if any.
+    var sessionHostID: UUID? {
+        didSet {
+            SessionSidebarCoordinator.shared.refreshConnectedHosts()
+        }
+    }
+
     init(_ ghostty: Ghostty.App,
          withBaseConfig base: Ghostty.SurfaceConfiguration? = nil,
          withSurfaceTree tree: SplitTree<Ghostty.SurfaceView>? = nil,
@@ -1144,7 +1151,9 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
 
         // Initialize our content view to the SwiftUI root
         let container = TerminalViewContainer {
-            TerminalView(ghostty: ghostty, viewModel: self, delegate: self)
+            SessionWorkspaceView(controller: self, ghostty: ghostty) {
+                TerminalView(ghostty: self.ghostty, viewModel: self, delegate: self)
+            }
         }
 
         // Set the initial content size on the container so that
@@ -1262,7 +1271,11 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
     override func windowWillClose(_ notification: Notification) {
         super.windowWillClose(notification)
         cancelPendingInitialPresentation()
+        SessionLogManager.shared.stopLoggingAll(in: surfaceTree)
         self.relabelTabs()
+        DispatchQueue.main.async {
+            SessionSidebarCoordinator.shared.refreshConnectedHosts()
+        }
 
         // If we remove a window, we reset the cascade point to the key window so that
         // the next window cascade's from that one.

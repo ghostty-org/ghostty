@@ -28,6 +28,9 @@ const log = std.log.scoped(.io_exec);
 /// Mutex state argument for queueMessage.
 pub const MutexState = enum { locked, unlocked };
 
+/// Optional C callback invoked with raw PTY output bytes (for session logging).
+pub const OutputCallback = *const fn (?*anyopaque, [*]const u8, usize) callconv(.c) void;
+
 /// Allocator
 alloc: Allocator,
 
@@ -68,6 +71,10 @@ terminal_stream: StreamHandler.Stream,
 /// Last time the cursor was reset. This is used to prevent message
 /// flooding with cursor resets.
 last_cursor_reset: ?std.Io.Timestamp = null,
+
+/// Optional output observer callback and opaque user pointer (protected by renderer_state.mutex).
+output_cb: ?OutputCallback = null,
+output_cb_userdata: ?*anyopaque = null,
 
 /// State we have for thread enter. This may be null if we don't need
 /// to keep track of any state or if its already been freed.
@@ -737,6 +744,10 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
     // process a byte at a time alternating between the inspector handler
     // and the termio handler. This is very slow compared to our optimizations
     // below but at least users only pay for it if they're using the inspector.
+    if (self.output_cb) |cb| {
+        cb(self.output_cb_userdata, buf.ptr, buf.len);
+    }
+
     if (self.renderer_state.inspector) |insp| {
         for (buf, 0..) |byte, i| {
             insp.recordPtyRead(
@@ -759,6 +770,18 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
         self.terminal_stream.handler.termio_messaged = false;
         self.mailbox.notify();
     }
+}
+
+/// Registers or clears a C output observer callback receiving raw PTY bytes.
+pub fn setOutputCallback(
+    self: *Termio,
+    cb: ?OutputCallback,
+    userdata: ?*anyopaque,
+) void {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    self.output_cb = cb;
+    self.output_cb_userdata = userdata;
 }
 
 /// Sends a DSR response for the current color scheme to the pty.

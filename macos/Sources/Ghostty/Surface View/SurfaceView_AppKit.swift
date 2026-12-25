@@ -83,12 +83,34 @@ extension Ghostty {
         // Whether the pointer should be visible or not
         @Published private(set) var pointerStyle: CursorStyle = .horizontalText
 
-        // Whether the mouse is currently over this surface
-        @Published private(set) var mouseOverSurface: Bool = false
+        // Whether the mouse is currently over this surface (not @Published to avoid unnecessary SwiftUI redraws).
+        private(set) var mouseOverSurface: Bool = false
 
-        // The last known mouse location in the surface's local coordinate space,
-        // used by overlays such as the split drag handle reveal region.
-        @Published private(set) var mouseLocationInSurface: CGPoint?
+        // The last known mouse location in the surface's local coordinate space.
+        // Not @Published so high-frequency mouse moves do not invalidate SurfaceWrapper.
+        private(set) var mouseLocationInSurface: CGPoint?
+
+        // Edge-triggered hover state for SurfaceGrabHandle (only publishes on crossing the band boundary).
+        @Published private(set) var isMouseInGrabHandleHoverRegion: Bool = false
+
+        static func isInGrabHandleHoverRegion(_ point: CGPoint, in bounds: CGRect) -> Bool {
+            guard !bounds.isEmpty else { return false }
+            let hoverHeight = min(bounds.height, max(12, bounds.height * 0.2))
+            let rect = CGRect(
+                x: bounds.minX,
+                y: bounds.maxY - hoverHeight,
+                width: bounds.width,
+                height: hoverHeight
+            )
+            return rect.contains(point)
+        }
+
+        private func updateGrabHandleHoverRegion(for point: CGPoint?) {
+            let inRegion = point.map { Self.isInGrabHandleHoverRegion($0, in: bounds) } ?? false
+            if inRegion != isMouseInGrabHandleHoverRegion {
+                isMouseInGrabHandleHoverRegion = inRegion
+            }
+        }
 
         // Whether the cursor is currently visible (not hidden by typing, etc.)
         @Published private(set) var cursorVisible: Bool = true
@@ -429,6 +451,22 @@ extension Ghostty {
             // Remove ourselves from secure input if we have to
             SecureInput.shared.removeScoped(ObjectIdentifier(self))
 
+            // Ensure any attached session logger callback is unregistered and flushed when a split closes.
+            let surfaceID = ObjectIdentifier(self)
+            let cSurface = self.surface
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    SessionLogManager.shared.stopLogging(surfaceID: surfaceID, cSurface: cSurface)
+                }
+            } else {
+                if let cSurface {
+                    ghostty_surface_set_output_callback(cSurface, nil, nil)
+                }
+                Task.detached { @MainActor in
+                    SessionLogManager.shared.stopLogging(surfaceID: surfaceID, cSurface: nil)
+                }
+            }
+
             // Remove any notifications associated with this surface
             let identifiers = Array(self.notificationIdentifiers)
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
@@ -488,6 +526,14 @@ extension Ghostty {
             setSurfaceSize(width: UInt32(scaledSize.width), height: UInt32(scaledSize.height))
             // Store this size so we can reuse it when backing properties change
             contentSize = size
+            if let pos = mouseLocationInSurface {
+                let inRegion = Self.isInGrabHandleHoverRegion(pos, in: CGRect(origin: .zero, size: size))
+                if inRegion != isMouseInGrabHandleHoverRegion {
+                    DispatchQueue.main.async {
+                        self.isMouseInGrabHandleHoverRegion = inRegion
+                    }
+                }
+            }
         }
 
         private func setSurfaceSize(width: UInt32, height: UInt32) {
@@ -1003,6 +1049,7 @@ extension Ghostty {
 
             let pos = self.convert(event.locationInWindow, from: nil)
             mouseLocationInSurface = pos
+            updateGrabHandleHoverRegion(for: pos)
 
             guard let surfaceModel else { return }
 
@@ -1021,6 +1068,7 @@ extension Ghostty {
         override func mouseExited(with event: NSEvent) {
             mouseOverSurface = false
             mouseLocationInSurface = nil
+            updateGrabHandleHoverRegion(for: nil)
             guard let surfaceModel else { return }
 
             // If the mouse is being dragged then we don't have to emit
@@ -1042,6 +1090,7 @@ extension Ghostty {
         override func mouseMoved(with event: NSEvent) {
             let pos = self.convert(event.locationInWindow, from: nil)
             mouseLocationInSurface = pos
+            updateGrabHandleHoverRegion(for: pos)
 
             guard let surfaceModel else { return }
 

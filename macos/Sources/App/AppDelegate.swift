@@ -355,6 +355,7 @@ class AppDelegate: NSObject,
 
         // Setup our menu
         setupMenuImages()
+        setupSessionManagerMenu()
 
         // Setup signal handlers
         setupSignals()
@@ -447,6 +448,15 @@ class AppDelegate: NSObject,
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // Flush and tear down Session Manager & File Transfer background resources cleanly.
+        SessionLogManager.shared.stopAllLoggingSynchronously()
+        FileTransferWorkspaceManager.shared.shutdownAllSessionsSynchronously()
+        TransferQueueManager.shared.shutdownAllWorkers()
+        AskpassBridge.shared.invalidateAllSessions()
+        SessionStore.shared.flushPendingSaveSynchronously()
+        FileTransferPreferencesStore.shared.flushPendingSaveSynchronously()
+        ButtonBarStore.shared.flushPendingSaveSynchronously()
+
         // We have no notifications we want to persist after death,
         // so remove them all now. In the future we may want to be
         // more selective and only remove surface-targeted notifications.
@@ -647,6 +657,26 @@ class AppDelegate: NSObject,
         }
     }
 
+    /// Maps standard macOS text-editing shortcuts (Cmd+C/V/X/A/Z, Cmd+Shift+Z) to responder selectors.
+    static func standardTextEditAction(key: String, modifiers: NSEvent.ModifierFlags) -> Selector? {
+        let mods = modifiers.intersection(.deviceIndependentFlagsMask)
+        let normalized = key.lowercased()
+        if mods == .command {
+            switch normalized {
+            case "v": return #selector(NSText.paste(_:))
+            case "c": return #selector(NSText.copy(_:))
+            case "x": return #selector(NSText.cut(_:))
+            case "a": return #selector(NSText.selectAll(_:))
+            case "z": return Selector(("undo:"))
+            default: return nil
+            }
+        }
+        if mods == [.command, .shift], normalized == "z" {
+            return Selector(("redo:"))
+        }
+        return nil
+    }
+
     private func localEventKeyDown(_ event: NSEvent) -> NSEvent? {
         // If the tab overview is visible and escape is pressed, close it.
         // This can't POSSIBLY be right and is probably a FirstResponder problem
@@ -658,6 +688,19 @@ class AppDelegate: NSObject,
            tabGroup.isOverviewVisible {
             window.toggleTabOverview(nil)
             return nil
+        }
+
+        // Route standard text-editing shortcuts directly to active NSText field editors
+        // (sheets, search fields, TextField/SecureField/TextEditor) since MainMenu.xib leaves
+        // Edit menu equivalents unset or terminal-bound.
+        if NSApp.keyWindow?.firstResponder is NSText {
+            if let key = event.charactersIgnoringModifiers,
+               let action = Self.standardTextEditAction(key: key, modifiers: event.modifierFlags) {
+                if NSApp.sendAction(action, to: nil, from: nil) {
+                    return nil
+                }
+            }
+            return event
         }
 
         // If we have a main window then we don't process any of the keys
@@ -1238,6 +1281,186 @@ extension AppDelegate {
         self.menuMoveSplitDividerRight?.setImageIfDesired(systemSymbolName: "arrow.right.to.line")
         self.menuFloatOnTop?.setImageIfDesired(systemSymbolName: "square.filled.on.square")
         self.menuFindParent?.setImageIfDesired(systemSymbolName: "text.page.badge.magnifyingglass")
+    }
+
+    private func setupSessionManagerMenu() {
+        guard let mainMenu = NSApp.mainMenu else { return }
+        if mainMenu.item(withTitle: "Sessions") != nil { return }
+
+        let sessionsMenu = NSMenu(title: "Sessions")
+
+        let toggleItem = NSMenuItem(
+            title: "Toggle Session Manager",
+            action: #selector(toggleSessionManager(_:)),
+            keyEquivalent: "s"
+        )
+        toggleItem.keyEquivalentModifierMask = [.command, .option]
+        toggleItem.target = self
+        toggleItem.setImageIfDesired(systemSymbolName: "sidebar.left")
+        sessionsMenu.addItem(toggleItem)
+
+        sessionsMenu.addItem(.separator())
+
+        let newHostItem = NSMenuItem(
+            title: "New Host Session...",
+            action: #selector(newHostSession(_:)),
+            keyEquivalent: "h"
+        )
+        newHostItem.keyEquivalentModifierMask = [.command, .shift]
+        newHostItem.target = self
+        newHostItem.setImageIfDesired(systemSymbolName: "desktopcomputer")
+        sessionsMenu.addItem(newHostItem)
+
+        let newFolderItem = NSMenuItem(
+            title: "New Session Folder...",
+            action: #selector(newSessionFolder(_:)),
+            keyEquivalent: ""
+        )
+        newFolderItem.target = self
+        newFolderItem.setImageIfDesired(systemSymbolName: "folder.badge.plus")
+        sessionsMenu.addItem(newFolderItem)
+
+        sessionsMenu.addItem(.separator())
+
+        let importItem = NSMenuItem(
+            title: "Import SecureCRT Sessions...",
+            action: #selector(importSecureCRTSessions(_:)),
+            keyEquivalent: "i"
+        )
+        importItem.keyEquivalentModifierMask = [.command, .shift]
+        importItem.target = self
+        importItem.setImageIfDesired(systemSymbolName: "square.and.arrow.down")
+        sessionsMenu.addItem(importItem)
+
+        sessionsMenu.addItem(.separator())
+
+        let broadcastItem = NSMenuItem(
+            title: "Toggle Broadcast Bar",
+            action: #selector(toggleBroadcastBar(_:)),
+            keyEquivalent: "b"
+        )
+        broadcastItem.keyEquivalentModifierMask = [.command, .shift]
+        broadcastItem.target = self
+        broadcastItem.setImageIfDesired(systemSymbolName: "dot.radiowaves.left.and.right")
+        sessionsMenu.addItem(broadcastItem)
+
+        let buttonBarItem = NSMenuItem(
+            title: "Toggle Quick Button Bar",
+            action: #selector(toggleQuickButtonBar(_:)),
+            keyEquivalent: "b"
+        )
+        buttonBarItem.keyEquivalentModifierMask = [.command, .option]
+        buttonBarItem.target = self
+        buttonBarItem.setImageIfDesired(systemSymbolName: "rectangle.grid.1x2")
+        sessionsMenu.addItem(buttonBarItem)
+
+        let loggingItem = NSMenuItem(
+            title: "Toggle Session Logging",
+            action: #selector(toggleSessionLogging(_:)),
+            keyEquivalent: "l"
+        )
+        loggingItem.keyEquivalentModifierMask = [.command, .shift]
+        loggingItem.target = self
+        loggingItem.setImageIfDesired(systemSymbolName: "record.circle")
+        sessionsMenu.addItem(loggingItem)
+
+        let reconnectItem = NSMenuItem(
+            title: "Reconnect Current Session",
+            action: #selector(reconnectCurrentSession(_:)),
+            keyEquivalent: "r"
+        )
+        reconnectItem.keyEquivalentModifierMask = [.command, .shift]
+        reconnectItem.target = self
+        reconnectItem.setImageIfDesired(systemSymbolName: "arrow.clockwise")
+        sessionsMenu.addItem(reconnectItem)
+
+        sessionsMenu.addItem(.separator())
+
+        let sftpItem = NSMenuItem(
+            title: "Open File Transfer (SFTP)...",
+            action: #selector(openFileTransfer(_:)),
+            keyEquivalent: "f"
+        )
+        sftpItem.keyEquivalentModifierMask = [.command, .option]
+        sftpItem.target = self
+        sftpItem.setImageIfDesired(systemSymbolName: "arrow.up.arrow.down.square")
+        sessionsMenu.addItem(sftpItem)
+
+        let topItem = NSMenuItem(title: "Sessions", action: nil, keyEquivalent: "")
+        topItem.submenu = sessionsMenu
+
+        // Insert right before the Window menu if present.
+        if let windowIndex = mainMenu.items.firstIndex(where: { $0.title == "Window" }) {
+            mainMenu.insertItem(topItem, at: windowIndex)
+        } else {
+            mainMenu.addItem(topItem)
+        }
+    }
+
+    @objc private func toggleSessionManager(_ sender: Any?) {
+        Task { @MainActor in
+            SessionSidebarCoordinator.shared.toggleSidebar()
+        }
+    }
+
+    @objc private func newHostSession(_ sender: Any?) {
+        Task { @MainActor in
+            SessionSidebarCoordinator.shared.presentNewHost()
+        }
+    }
+
+    @objc private func newSessionFolder(_ sender: Any?) {
+        Task { @MainActor in
+            SessionSidebarCoordinator.shared.presentNewFolder()
+        }
+    }
+
+    @objc private func importSecureCRTSessions(_ sender: Any?) {
+        Task { @MainActor in
+            SessionSidebarCoordinator.shared.presentSecureCRTImport()
+        }
+    }
+
+    @objc private func toggleBroadcastBar(_ sender: Any?) {
+        Task { @MainActor in
+            SessionSidebarCoordinator.shared.toggleBroadcastBar()
+        }
+    }
+
+    @objc private func toggleQuickButtonBar(_ sender: Any?) {
+        Task { @MainActor in
+            SessionSidebarCoordinator.shared.isButtonBarVisible.toggle()
+        }
+    }
+
+    @objc private func toggleSessionLogging(_ sender: Any?) {
+        Task { @MainActor in
+            guard let controller = TerminalController.preferredParent else { return }
+            SessionLogManager.shared.toggleLogging(for: controller)
+        }
+    }
+
+    @objc private func reconnectCurrentSession(_ sender: Any?) {
+        Task { @MainActor in
+            guard let controller = TerminalController.preferredParent else { return }
+            SessionLauncher.reconnect(controller: controller, ghostty: self.ghostty)
+        }
+    }
+
+    @objc private func openFileTransfer(_ sender: Any?) {
+        Task { @MainActor in
+            let store = SessionStore.shared
+            let node: SessionNode? = {
+                guard let hostID = TerminalController.preferredParent?.sessionHostID,
+                      let found = store.library.node(id: hostID),
+                      let cfg = found.hostConfig,
+                      cfg.protocolType == .ssh2 || cfg.protocolType == .ssh1 else {
+                    return nil
+                }
+                return found
+            }()
+            FileTransferWorkspaceManager.shared.openWindow(for: node, store: store)
+        }
     }
 
     /// Sync all of our menu item keyboard shortcuts with the Ghostty configuration.

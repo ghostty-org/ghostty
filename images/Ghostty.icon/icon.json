@@ -11,6 +11,14 @@
       "blend-mode" : "normal",
       "layers" : [
         {
+          "blend-mode" : "normal",
+          "fill" : "automatic",
+          "glass" : false,
+          "hidden" : false,
+          "image-name" : "ProBadge.png",
+          "name" : "ProBadge"
+        },
+        {
           "blend-mode" : "overlay",
           "fill" : {
             "linear-gradient" : [

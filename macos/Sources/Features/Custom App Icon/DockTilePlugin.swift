@@ -7,13 +7,22 @@ class DockTilePlugin: NSObject, NSDockTilePlugIn {
 
     private let pluginBundle = Bundle(for: DockTilePlugin.self)
 
-    // Separate defaults based on debug vs release builds so we can test icons
-    // without messing up releases.
-    #if DEBUG
-    private let ghosttyUserDefaults = UserDefaults(suiteName: "com.mitchellh.ghostty.debug")
-    #else
-    private let ghosttyUserDefaults = UserDefaults(suiteName: "com.mitchellh.ghostty")
-    #endif
+    // Separate defaults based on the host app bundle ID (e.g. GhosttyPro) so
+    // side-by-side installs don't share custom icon state.
+    private lazy var ghosttyUserDefaults: UserDefaults? = {
+        if let pluginID = pluginBundle.bundleIdentifier,
+           pluginID.hasSuffix(".dock-tile") {
+            let hostID = String(pluginID.dropLast(".dock-tile".count))
+            if !hostID.isEmpty {
+                return UserDefaults(suiteName: hostID)
+            }
+        }
+        #if DEBUG
+        return UserDefaults(suiteName: "com.mitchellh.ghostty.debug")
+        #else
+        return UserDefaults(suiteName: "com.mitchellh.ghostty")
+        #endif
+    }()
 
     private var iconChangeObserver: Any?
 
