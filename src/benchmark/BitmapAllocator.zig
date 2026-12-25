@@ -70,6 +70,7 @@ pub const Mode = enum {
     noop,
 
     /// Create a sequence of allocs and frees that hovers around the desired occupancy range.
+    /// Allocs that would fail during sequence generation become frees instead.
     sustained,
 };
 
