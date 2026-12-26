@@ -443,9 +443,10 @@ extension Ghostty {
         }
 
         override func focusDidChange(_ focused: Bool) {
-            guard let surface = self.surface else { return }
             guard self.focused != focused else { return }
             self.focused = focused
+
+            guard let surface = self.surface else { return }
 
             // If we lost our focus then remove the mouse event suppression so
             // our mouse release event leaving the surface can properly be
@@ -1657,6 +1658,22 @@ extension Ghostty {
 
         // MARK: Menu Handlers
 
+        @IBAction func undo(_ sender: Any?) {
+            guard let surface = self.surface else { return }
+            let action = "undo"
+            if !ghostty_surface_binding_action(surface, action, UInt(action.lengthOfBytes(using: .utf8))) {
+                AppDelegate.logger.warning("action failed action=\(action, privacy: .public)")
+            }
+        }
+
+        @IBAction func redo(_ sender: Any?) {
+            guard let surface = self.surface else { return }
+            let action = "redo"
+            if !ghostty_surface_binding_action(surface, action, UInt(action.lengthOfBytes(using: .utf8))) {
+                AppDelegate.logger.warning("action failed action=\(action, privacy: .public)")
+            }
+        }
+
         @IBAction func copy(_ sender: Any?) {
             guard let surface = self.surface else { return }
             let action = "copy_to_clipboard"
@@ -2273,30 +2290,60 @@ extension Ghostty.SurfaceView: NSServicesMenuRequestor {
     }
 }
 
-// MARK: NSMenuItemValidation
+// MARK: NSMenuItemValidation and NSUserInterfaceValidations
 
-extension Ghostty.SurfaceView: NSMenuItemValidation {
+extension Ghostty.SurfaceView: NSMenuItemValidation, NSUserInterfaceValidations {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(pasteSelection):
-            let pb = NSPasteboard.ghosttySelection
-            guard let str = pb.getOpinionatedStringContents() else { return false }
+        case #selector(toggleReadonly(_:)):
+            item.state = readonly ? .on : .off
+
+        case #selector(undo(_:)):
+            if let undoManager, undoManager.canUndo {
+                item.title = "Undo \(undoManager.undoActionName)"
+            } else {
+                item.title = "Undo"
+            }
+
+        case #selector(redo(_:)):
+            if let undoManager, undoManager.canRedo {
+                item.title = "Redo \(undoManager.redoActionName)"
+            } else {
+                item.title = "Redo"
+            }
+
+        default:
+            break
+        }
+
+        return validateUserInterfaceItem(item)
+    }
+
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(copy(_:)):
+            guard let surface else { return false }
+            return ghostty_surface_has_selection(surface)
+
+        case #selector(paste(_:)), #selector(pasteAsPlainText(_:)):
+            guard surface != nil, !readonly, !processExited else { return false }
+            // The surface API doesn't expose Kitty paste-event mode. When only
+            // non-text types are available, let the key fall through to libghostty
+            // instead of consuming it for an ordinary paste that cannot succeed.
+            return NSPasteboard.general.availableType(from: [.string, .fileURL]) != nil
+
+        case #selector(pasteSelection(_:)):
+            guard let str = NSPasteboard.ghosttySelection.getOpinionatedStringContents() else { return false }
             return !str.isEmpty
 
-        case #selector(findHide):
+        case #selector(undo(_:)):
+            return surface != nil && (undoManager?.canUndo ?? false)
+
+        case #selector(redo(_:)):
+            return surface != nil && (undoManager?.canRedo ?? false)
+
+        case #selector(findHide(_:)):
             return searchState != nil
-
-        case #selector(toggleReadonly):
-            item.state = readonly ? .on : .off
-            return true
-
-        case #selector(copy(_:)):
-            // We only enable copy menu item when there're actual selected text
-            if let text = self.accessibilitySelectedText(), text.count > 0 {
-                return true
-            } else {
-                return false
-            }
 
         default:
             return true
