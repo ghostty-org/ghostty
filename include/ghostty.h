@@ -411,7 +411,12 @@ typedef struct {
   uint32_t keycode;
   const char* GHOSTTY_NULLABLE text;
   uint32_t unshifted_codepoint;
+  // The layout codepoint with only Shift applied. The set flag distinguishes
+  // an unavailable codepoint from a value that was not provided.
+  uint32_t shifted_codepoint;
   bool composing;
+  // True when shifted_codepoint was provided, including when it is 0.
+  bool shifted_codepoint_set;
 } ghostty_input_key_s;
 
 typedef enum {
