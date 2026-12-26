@@ -815,17 +815,20 @@ pub const StreamHandler = struct {
         self: *StreamHandler,
         req: terminal.DeviceAttributeReq,
     ) !void {
-        // For the below, we quack as a VT220. We don't quack as
-        // a 420 because we don't support DCS sequences.
+        // For the below, we quack as a VT220. We report some VT420
+        // extensions such as horizontal scrolling, but we don't claim
+        // VT420 conformance because we lack other VT420 features.
         switch (req) {
             .primary => self.messageWriter(.{
                 // 62 = Level 2 conformance
+                // 6 = Selective erase
+                // 21 = Horizontal scrolling
                 // 22 = Color text
                 // 52 = Clipboard access
                 .write_stable = if (self.clipboard_write != .deny)
-                    "\x1B[?62;22;52c"
+                    "\x1B[?62;6;21;22;52c"
                 else
-                    "\x1B[?62;22c",
+                    "\x1B[?62;6;21;22c",
             }),
 
             .secondary => self.messageWriter(.{
