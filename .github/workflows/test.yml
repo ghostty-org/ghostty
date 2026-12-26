@@ -1880,7 +1880,8 @@ jobs:
           fi
 
   trigger-snap:
-    if: github.event_name != 'pull_request'
+    # Dependabot's token is read-only so it can't trigger workflows.
+    if: github.event_name != 'pull_request' && github.actor != 'dependabot[bot]'
     runs-on: namespace-profile-ghostty-xsm
     needs: [build-dist, build-snap]
     steps:
@@ -1898,7 +1899,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   trigger-flatpak:
-    if: github.event_name != 'pull_request'
+    # Dependabot's token is read-only so it can't trigger workflows.
+    if: github.event_name != 'pull_request' && github.actor != 'dependabot[bot]'
     runs-on: namespace-profile-ghostty-xsm
     needs: [build-dist, build-flatpak]
     steps:
