@@ -28,26 +28,26 @@ test "fc-match" {
     defer cfg.destroy();
 
     var pat = fontconfig.Pattern.create();
-    errdefer pat.destroy();
+    defer pat.destroy();
     try testing.expect(cfg.substituteWithPat(pat, .pattern));
     pat.defaultSubstitute();
 
     const result = cfg.fontSort(pat, false, null);
-    errdefer result.fs.destroy();
+    defer result.fs.destroy();
 
+    // The font set owns the patterns added to it, and destroying the
+    // set destroys them too.
     var fs = fontconfig.FontSet.create();
     defer fs.destroy();
-    defer for (fs.fonts()) |font| font.destroy();
 
     {
         const fonts = result.fs.fonts();
         try testing.expect(fonts.len > 0);
         for (fonts) |font| {
             const pat_prep = try cfg.fontRenderPrepare(pat, font);
+            errdefer pat_prep.destroy();
             try testing.expect(fs.add(pat_prep));
         }
-        result.fs.destroy();
-        pat.destroy();
     }
 
     {

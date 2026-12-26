@@ -3166,6 +3166,7 @@ jobs:
           - pkg: dcimgui
           - pkg: dcimgui
             args: -Dfreetype=true
+          - pkg: fontconfig
           - pkg: wuffs
     name: Test pkg/${{ matrix.pkg }} ${{ matrix.args }}
     runs-on: namespace-profile-ghostty-sm

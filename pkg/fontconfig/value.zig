@@ -69,7 +69,7 @@ pub const Value = union(Type) {
     }
 };
 
-pub const ValueBinding = enum(c_int) {
+pub const ValueBinding = enum(c_uint) {
     weak = c.FcValueBindingWeak,
     strong = c.FcValueBindingStrong,
     same = c.FcValueBindingSame,
