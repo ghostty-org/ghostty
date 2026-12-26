@@ -56,18 +56,18 @@ face_y: f64,
 /// Minimum acceptable values for some fields to prevent modifiers
 /// from being able to, for example, cause 0-thickness underlines.
 const Minimums = struct {
-    const cell_width = 1;
-    const cell_height = 1;
-    const underline_thickness = 1;
-    const strikethrough_thickness = 1;
-    const overline_thickness = 1;
-    const box_thickness = 1;
-    const cursor_thickness = 1;
-    const cursor_height = 1;
-    const icon_height = 1.0;
-    const icon_height_single = 1.0;
-    const face_height = 1.0;
-    const face_width = 1.0;
+    pub const cell_width = 1;
+    pub const cell_height = 1;
+    pub const underline_thickness = 1;
+    pub const strikethrough_thickness = 1;
+    pub const overline_thickness = 1;
+    pub const box_thickness = 1;
+    pub const cursor_thickness = 1;
+    pub const cursor_height = 1;
+    pub const icon_height = 1.0;
+    pub const icon_height_single = 1.0;
+    pub const face_height = 1.0;
+    pub const face_width = 1.0;
 };
 
 /// Metrics extracted from a font face, based on
@@ -816,4 +816,68 @@ test "Modifier: absolute" {
         const v: u32 = m.apply(@as(u32, 100));
         try testing.expectEqual(@as(u32, 200), v);
     }
+}
+
+test "Metrics: clamp enforces minimums" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var set: ModifierSet = .{};
+    defer set.deinit(alloc);
+    try set.put(alloc, .underline_thickness, .{ .percent = 0 });
+    try set.put(alloc, .strikethrough_thickness, .{ .percent = 0 });
+    try set.put(alloc, .overline_thickness, .{ .percent = 0 });
+    try set.put(alloc, .box_thickness, .{ .percent = 0 });
+    try set.put(alloc, .cursor_thickness, .{ .percent = 0 });
+    try set.put(alloc, .cursor_height, .{ .percent = 0 });
+    try set.put(alloc, .cell_width, .{ .percent = 0 });
+    try set.put(alloc, .cell_height, .{ .percent = 0 });
+    try set.put(alloc, .icon_height, .{ .percent = 0 });
+    try set.put(alloc, .face_height, .{ .percent = 0 });
+    try set.put(alloc, .face_width, .{ .percent = 0 });
+
+    var m: Metrics = init();
+    m.cell_width = 10;
+    m.cell_height = 20;
+    m.underline_thickness = 2;
+    m.strikethrough_thickness = 2;
+    m.overline_thickness = 2;
+    m.box_thickness = 2;
+    m.cursor_thickness = 2;
+    m.cursor_height = 20;
+    m.icon_height = 10.0;
+    m.icon_height_single = 10.0;
+    m.face_height = 16.0;
+    m.face_width = 8.0;
+    m.apply(set);
+
+    try testing.expectEqual(@as(u32, 1), m.cell_width);
+    try testing.expectEqual(@as(u32, 1), m.cell_height);
+    try testing.expectEqual(@as(u32, 1), m.underline_thickness);
+    try testing.expectEqual(@as(u32, 1), m.strikethrough_thickness);
+    try testing.expectEqual(@as(u32, 1), m.overline_thickness);
+    try testing.expectEqual(@as(u32, 1), m.box_thickness);
+    try testing.expectEqual(@as(u32, 1), m.cursor_thickness);
+    try testing.expectEqual(@as(u32, 1), m.cursor_height);
+    try testing.expectEqual(@as(f64, 1.0), m.icon_height);
+    try testing.expectEqual(@as(f64, 1.0), m.icon_height_single);
+    try testing.expectEqual(@as(f64, 1.0), m.face_height);
+    try testing.expectEqual(@as(f64, 1.0), m.face_width);
+
+    // calc() must also enforce minimums for sub-pixel fonts (apply() already
+    // clamps cell_width/cell_height separately, so test calc() directly too).
+    const tiny = calc(.{
+        .px_per_em = 16.0,
+        .cell_width = 0.3,
+        .ascent = 0.2,
+        .descent = -0.1,
+        .line_gap = 0.0,
+    });
+    try testing.expectEqual(@as(u32, 1), tiny.cell_width);
+    try testing.expectEqual(@as(u32, 1), tiny.cell_height);
+    try testing.expectEqual(@as(u32, 1), tiny.cursor_height);
+    try testing.expectEqual(@as(f64, 1.0), tiny.face_width);
+    try testing.expectEqual(@as(f64, 1.0), tiny.face_height);
+    try testing.expectEqual(@as(f64, 1.0), tiny.icon_height);
+    try testing.expectEqual(@as(f64, 1.0), tiny.icon_height_single);
 }
