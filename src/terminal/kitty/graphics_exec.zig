@@ -3159,7 +3159,7 @@ test "kittygfx relative placement with pruned parent is ENOPARENT" {
         .image_id = 1,
         .placement_id = .{ .tag = .external, .id = 1 },
     }).?;
-    parent.location.pin.garbage = true;
+    t.screens.active.pages.markGarbage(parent.location.pin);
 
     {
         const cmd = try command.Parser.parseString(alloc, "a=p,i=1,p=2,P=1,Q=1");
@@ -3172,6 +3172,61 @@ test "kittygfx relative placement with pruned parent is ENOPARENT" {
         );
     }
     try testing.expectEqual(@as(usize, 0), storage.placements.count());
+}
+
+test "kittygfx placing reaps placements pruned from history" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var t = try Terminal.init(io, alloc, .{
+        .rows = 5,
+        .cols = 5,
+        .max_scrollback_bytes = null,
+    });
+    defer t.deinit(alloc);
+    const storage = &t.screens.active.kitty_images;
+    const pages = &t.screens.active.pages;
+
+    {
+        const cmd = try command.Parser.parseString(alloc, "a=t,f=24,s=1,v=1,i=1;AAAA");
+        defer cmd.deinit(alloc);
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
+    const cmd = try command.Parser.parseString(alloc, "a=p,i=1,C=1");
+    defer cmd.deinit(alloc);
+    try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+
+    // Repeat this to check that reaping once doesn't prevent it later.
+    for (0..3) |_| {
+        // Scroll the placement into history. Lowering the scrollback limit
+        // then prunes it, but the storage keeps it until it is reaped.
+        t.setScrollbackMaxLines(null);
+        const page_rows: usize = pages.pages.first.?.capacity().rows;
+        t.setCursorPos(5, 1);
+        for (0..page_rows + 6) |_| try t.index();
+        t.setScrollbackMaxLines(1);
+        try testing.expectEqual(1, storage.placements.count());
+        {
+            var it = storage.placements.valueIterator();
+            try testing.expect(it.next().?.location.pin.garbage);
+        }
+
+        // Placing the image again reaps the pruned placement.
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+        try testing.expectEqual(1, storage.placements.count());
+        {
+            var it = storage.placements.valueIterator();
+            try testing.expect(!it.next().?.location.pin.garbage);
+        }
+
+        // Nothing was pruned, so this placement is only added.
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+        try testing.expectEqual(2, storage.placements.count());
+        storage.delete(io, alloc, &t, .{ .all = false });
+        try testing.expectEqual(0, storage.placements.count());
+        try testing.expect(execute(io, alloc, &t, &cmd).?.ok());
+    }
 }
 
 test "kittygfx uppercase delete frees image of cascaded placements" {
