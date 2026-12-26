@@ -3024,17 +3024,14 @@ pub const Surface = extern struct {
             return;
         }
 
-        const consumed = consumed: {
-            const gtk_mods = event.getModifierState();
-            const mods = gtk_key.translateMods(gtk_mods);
-            break :consumed core_surface.mouseButtonCallback(
-                .press,
-                button,
-                mods,
-            ) catch |err| err: {
-                log.warn("error in key callback err={}", .{err});
-                break :err false;
-            };
+        const mods = gtk_key.translateMods(event.getModifierState());
+        const consumed = core_surface.mouseButtonCallback(
+            .press,
+            button,
+            mods,
+        ) catch |err| err: {
+            log.warn("error in key callback err={}", .{err});
+            break :err false;
         };
 
         // If a right click isn't consumed, mouseButtonCallback selects the hovered
@@ -3058,6 +3055,21 @@ pub const Surface = extern struct {
             const popover = priv.context_menu.as(gtk.Popover);
             popover.setPointingTo(&rect);
             popover.popup();
+
+            // The popover grabs the pointer, so the release usually goes
+            // to it and never reaches gcMouseUp. Without a release the
+            // core keeps the right button pressed, and later mouse
+            // reports in button-event mode show motion as a right drag.
+            // The click is over as far as the terminal is concerned, so
+            // release it now; a second release, if GTK delivers one
+            // anyway, is harmless.
+            _ = core_surface.mouseButtonCallback(
+                .release,
+                .right,
+                mods,
+            ) catch |err| {
+                log.warn("error in key callback err={}", .{err});
+            };
         }
     }
 
