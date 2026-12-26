@@ -4970,6 +4970,30 @@ fn scrollToBottom(self: *Surface) !void {
     try self.queueRender();
 }
 
+/// Returns true if the screen has scrollback history that can be scrolled.
+/// Alternate screens and screens with scrollback disabled have `total == len`.
+fn hasScrollback(screen: *terminal.Screen) bool {
+    const sb = screen.pages.scrollbar();
+    return sb.total > sb.len;
+}
+
+/// Scroll the viewport if the active screen has scrollback.
+/// Returns true if the scroll was performed, false if there is no scrollback.
+fn scrollViewport(
+    self: *Surface,
+    behavior: terminal.Terminal.ScrollViewport,
+) !bool {
+    {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        if (!hasScrollback(self.io.terminal.screens.active)) return false;
+        self.io.terminal.scrollViewport(behavior);
+    }
+
+    try self.queueRender();
+    return true;
+}
+
 fn hideMouse(self: *Surface) void {
     if (self.mouse.hidden) return;
     self.mouse.hidden = true;
@@ -5422,33 +5446,17 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             }, .unlocked);
         },
 
-        .scroll_to_top => {
-            self.queueIo(.{
-                .scroll_viewport = .{ .top = {} },
-            }, .unlocked);
-        },
+        .scroll_to_top => return try self.scrollViewport(.{ .top = {} }),
 
-        .scroll_to_bottom => {
-            self.queueIo(.{
-                .scroll_viewport = .{ .bottom = {} },
-            }, .unlocked);
-        },
+        .scroll_to_bottom => return try self.scrollViewport(.{ .bottom = {} }),
 
-        .scroll_to_row => |n| {
-            {
-                self.renderer_state.mutex.lockUncancelable(global.io());
-                defer self.renderer_state.mutex.unlock(global.io());
-                const t: *terminal.Terminal = self.renderer_state.terminal;
-                t.screens.active.scroll(.{ .row = n });
-            }
-
-            try self.queueRender();
-        },
+        .scroll_to_row => |n| return try self.scrollViewport(.{ .row = n }),
 
         .scroll_to_selection => {
             {
                 self.renderer_state.mutex.lockUncancelable(global.io());
                 defer self.renderer_state.mutex.unlock(global.io());
+                if (!hasScrollback(self.io.terminal.screens.active)) return false;
                 const sel = self.io.terminal.screens.active.selection orelse return false;
                 const tl = sel.topLeft(self.io.terminal.screens.active);
                 self.io.terminal.screens.active.scroll(.{ .pin = tl });
@@ -5459,31 +5467,21 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
 
         .scroll_page_up => {
             const rows: isize = @intCast(self.size.grid().rows);
-            self.queueIo(.{
-                .scroll_viewport = .{ .delta = -1 * rows },
-            }, .unlocked);
+            return try self.scrollViewport(.{ .delta = -1 * rows });
         },
 
         .scroll_page_down => {
             const rows: isize = @intCast(self.size.grid().rows);
-            self.queueIo(.{
-                .scroll_viewport = .{ .delta = rows },
-            }, .unlocked);
+            return try self.scrollViewport(.{ .delta = rows });
         },
 
         .scroll_page_fractional => |fraction| {
             const rows: f32 = @floatFromInt(self.size.grid().rows);
             const delta: isize = @intFromFloat(@trunc(fraction * rows));
-            self.queueIo(.{
-                .scroll_viewport = .{ .delta = delta },
-            }, .unlocked);
+            return try self.scrollViewport(.{ .delta = delta });
         },
 
-        .scroll_page_lines => |lines| {
-            self.queueIo(.{
-                .scroll_viewport = .{ .delta = lines },
-            }, .unlocked);
-        },
+        .scroll_page_lines => |lines| return try self.scrollViewport(.{ .delta = lines }),
 
         .jump_to_prompt => |delta| {
             self.queueIo(.{
@@ -6802,4 +6800,41 @@ test "promptClickRelativeRow" {
         );
         try testing.expectEqual(case.expected, promptClickRelativeRow(&pages, prompt, click));
     }
+}
+
+test "hasScrollback" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // Primary screen with scrollback enabled
+    var t: terminal.Terminal = try .init(testing.io, alloc, .{
+        .cols = 80,
+        .rows = 5,
+    });
+    defer t.deinit(alloc);
+
+    // No history yet: total == len
+    try testing.expect(!hasScrollback(t.screens.active));
+
+    // Grow scrollback history on primary screen
+    for (0..10) |_| _ = try t.screens.active.pages.grow();
+    try testing.expect(hasScrollback(t.screens.active));
+
+    // Switch to alternate screen: no scrollback
+    _ = try t.switchScreen(.alternate);
+    try testing.expect(!hasScrollback(t.screens.active));
+
+    // Switch back to primary screen: scrollback is still present
+    _ = try t.switchScreen(.primary);
+    try testing.expect(hasScrollback(t.screens.active));
+
+    // Primary screen with scrollback disabled (max_scrollback_bytes = 0)
+    var t_no_sb: terminal.Terminal = try .init(testing.io, alloc, .{
+        .cols = 80,
+        .rows = 5,
+        .max_scrollback_bytes = 0,
+    });
+    defer t_no_sb.deinit(alloc);
+    for (0..10) |_| _ = try t_no_sb.screens.active.pages.grow();
+    try testing.expect(!hasScrollback(t_no_sb.screens.active));
 }
