@@ -75,25 +75,23 @@ pub const Pattern = opaque {
         /// object and false otherwise. If this is the first call, this
         /// will be the first object.
         pub fn next(self: *ObjectIterator) bool {
-            // Null means our first iterator
-            if (self.iter == null) {
-                // If we have no objects, do not create iterator
-                if (c.FcPatternObjectCount(self.pat) == 0) return false;
+            // After the first call, advance the iterator we already have.
+            if (self.iter) |*iter| return c.FcPatternIterNext(self.pat, iter) == c.FcTrue;
 
-                var iter: c.struct__FcPatternIter = undefined;
-                c.FcPatternIterStart(
-                    self.pat,
-                    &iter,
-                );
-                assert(c.FcPatternIterIsValid(self.pat, &iter) == c.FcTrue);
-                self.iter = iter;
+            // First call. If we have no objects, do not create iterator.
+            if (c.FcPatternObjectCount(self.pat) == 0) return false;
 
-                // Return right away because the fontconfig iterator pattern
-                // is do/while.
-                return true;
-            }
+            var iter: c.struct__FcPatternIter = undefined;
+            c.FcPatternIterStart(
+                self.pat,
+                &iter,
+            );
+            assert(c.FcPatternIterIsValid(self.pat, &iter) == c.FcTrue);
+            self.iter = iter;
 
-            return c.FcPatternIterNext(self.pat, @ptrCast(&self.iter)) == c.FcTrue;
+            // Return right away because the fontconfig iterator pattern
+            // is do/while.
+            return true;
         }
 
         pub fn object(self: *ObjectIterator) []const u8 {
