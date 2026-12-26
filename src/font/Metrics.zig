@@ -307,17 +307,17 @@ pub fn calc(face: FaceMetrics) Metrics {
     const icon_height_single = (2 * cap_height + face_height) / 3;
 
     var result: Metrics = .{
-        .cell_width = @intFromFloat(cell_width),
-        .cell_height = @intFromFloat(cell_height),
-        .cell_baseline = @intFromFloat(cell_baseline),
-        .underline_position = @intFromFloat(underline_position),
-        .underline_thickness = @intFromFloat(underline_thickness),
-        .strikethrough_position = @intFromFloat(strikethrough_position),
-        .strikethrough_thickness = @intFromFloat(strikethrough_thickness),
+        .cell_width = std.math.lossyCast(u32, cell_width),
+        .cell_height = std.math.lossyCast(u32, cell_height),
+        .cell_baseline = std.math.lossyCast(u32, cell_baseline),
+        .underline_position = std.math.lossyCast(u32, underline_position),
+        .underline_thickness = std.math.lossyCast(u32, underline_thickness),
+        .strikethrough_position = std.math.lossyCast(u32, strikethrough_position),
+        .strikethrough_thickness = std.math.lossyCast(u32, strikethrough_thickness),
         .overline_position = 0,
-        .overline_thickness = @intFromFloat(underline_thickness),
-        .box_thickness = @intFromFloat(underline_thickness),
-        .cursor_height = @intFromFloat(cell_height),
+        .overline_thickness = std.math.lossyCast(u32, underline_thickness),
+        .box_thickness = std.math.lossyCast(u32, underline_thickness),
+        .cursor_height = std.math.lossyCast(u32, cell_height),
         .icon_height = icon_height,
         .icon_height_single = icon_height_single,
         .face_width = face_width,
@@ -397,7 +397,7 @@ pub fn apply(self: *Metrics, mods: ModifierSet) void {
                     // These are all relative to the top of the cell.
                     addFloatToInt(&self.underline_position, diff_top);
                     addFloatToInt(&self.strikethrough_position, diff_top);
-                    self.overline_position +|= @as(i32, @intFromFloat(diff_top));
+                    self.overline_position +|= std.math.lossyCast(i32, diff_top);
                 }
             },
             inline .icon_height => {
@@ -425,9 +425,9 @@ inline fn addFloatToInt(int: *u32, float: f64) void {
     assert(@floor(float) == float);
     int.* =
         if (float >= 0.0)
-            int.* +| @as(u32, @intFromFloat(float))
+            int.* +| std.math.lossyCast(u32, float)
         else
-            int.* -| @as(u32, @intFromFloat(-float));
+            int.* -| std.math.lossyCast(u32, -float);
 }
 
 /// Clamp all metrics to their allowable range.
@@ -465,6 +465,7 @@ pub const Modifier = union(enum) {
                 f64,
                 input[0 .. input.len - 1],
             ) catch return error.InvalidFormat;
+            if (!std.math.isFinite(percent)) return error.InvalidFormat;
             percent /= 100;
 
             if (percent <= -1) return .{ .percent = 0 };
@@ -521,7 +522,7 @@ pub const Modifier = union(enum) {
                     const p_clamped: f64 = @max(0, p);
                     const v_f64: f64 = @floatFromInt(v);
                     const applied_f64: f64 = @round(v_f64 * p_clamped);
-                    const applied_T: T = @intFromFloat(applied_f64);
+                    const applied_T: T = std.math.lossyCast(T, applied_f64);
                     break :percent applied_T;
                 },
 
@@ -816,4 +817,80 @@ test "Modifier: absolute" {
         const v: u32 = m.apply(@as(u32, 100));
         try testing.expectEqual(@as(u32, 200), v);
     }
+}
+
+test "Metrics: calc clamps out-of-range and non-finite metrics" {
+    const testing = std.testing;
+
+    // Negative / above-cell positions and negative line height.
+    {
+        const m = calc(.{
+            .px_per_em = 16.0,
+            .cell_width = -10.0,
+            .ascent = 10.0,
+            .descent = 20.0,
+            .line_gap = 0.0,
+            .underline_position = 100.0,
+            .underline_thickness = 2.0,
+            .strikethrough_position = 100.0,
+            .strikethrough_thickness = 2.0,
+        });
+        try testing.expectEqual(@as(u32, 0), m.cell_baseline);
+        try testing.expectEqual(@as(u32, 0), m.underline_position);
+        try testing.expectEqual(@as(u32, 0), m.strikethrough_position);
+    }
+
+    // Values exceeding u32::MAX and non-finite floats.
+    {
+        const m = calc(.{
+            .px_per_em = 16.0,
+            .cell_width = 1e20,
+            .ascent = 1e20,
+            .descent = -1.0,
+            .line_gap = 0.0,
+            .underline_position = -1e20,
+            .underline_thickness = std.math.inf(f64),
+            .strikethrough_position = std.math.nan(f64),
+            .strikethrough_thickness = std.math.nan(f64),
+        });
+        try testing.expectEqual(std.math.maxInt(u32), m.cell_width);
+        try testing.expectEqual(std.math.maxInt(u32), m.cell_height);
+        try testing.expectEqual(std.math.maxInt(u32), m.underline_position);
+        try testing.expectEqual(std.math.maxInt(u32), m.underline_thickness);
+        try testing.expectEqual(@as(u32, 0), m.strikethrough_position);
+        // NaN fails `value > 0`, so strikethroughThickness() falls back to underlineThickness() (inf).
+        try testing.expectEqual(std.math.maxInt(u32), m.strikethrough_thickness);
+    }
+}
+
+test "Modifier: parse rejects non-finite percent" {
+    const testing = std.testing;
+    try testing.expectError(error.InvalidFormat, Modifier.parse("inf%"));
+    try testing.expectError(error.InvalidFormat, Modifier.parse("-inf%"));
+    try testing.expectError(error.InvalidFormat, Modifier.parse("nan%"));
+}
+
+test "Modifier: percent clamps out-of-range float to integer bounds" {
+    const testing = std.testing;
+
+    try testing.expectEqual(
+        std.math.maxInt(u32),
+        (Modifier{ .percent = 1e20 }).apply(@as(u32, 100)),
+    );
+    try testing.expectEqual(
+        std.math.maxInt(u32),
+        (Modifier{ .percent = std.math.inf(f64) }).apply(@as(u32, 100)),
+    );
+    try testing.expectEqual(
+        @as(u32, 0),
+        (Modifier{ .percent = std.math.nan(f64) }).apply(@as(u32, 100)),
+    );
+    try testing.expectEqual(
+        std.math.maxInt(i32),
+        (Modifier{ .percent = 1e20 }).apply(@as(i32, 100)),
+    );
+    try testing.expectEqual(
+        std.math.minInt(i32),
+        (Modifier{ .percent = 1e20 }).apply(@as(i32, -100)),
+    );
 }
