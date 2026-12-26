@@ -2704,7 +2704,7 @@ fn balancePaddingIfNeeded(self: *Surface) void {
 /// the preedit state correctly.
 ///
 /// The preedit input must be UTF-8 encoded.
-pub fn preeditCallback(self: *Surface, preedit_: ?[]const u8) !void {
+pub fn preeditCallback(self: *Surface, preedit_: ?[]const u8, cursor_pos_: i32) !void {
     // log.debug("text preeditCallback value={any}", .{preedit_});
 
     // Crash metadata in case we crash in here
@@ -2748,6 +2748,7 @@ pub fn preeditCallback(self: *Surface, preedit_: ?[]const u8) !void {
     // Allocate the codepoints slice
     const Codepoint = rendererpkg.State.Preedit.Codepoint;
     var codepoints: std.ArrayList(Codepoint) = .empty;
+    var cursor_pos = cursor_pos_;
     defer codepoints.deinit(self.alloc);
     while (it.nextCodepoint()) |cp| {
         const width: usize = @intCast(unicode.table.get(cp).width);
@@ -2755,7 +2756,10 @@ pub fn preeditCallback(self: *Surface, preedit_: ?[]const u8) !void {
         // I've never seen a preedit text with a zero-width character. In
         // theory its possible but we can't really handle it right now.
         // Let's just ignore it.
-        if (width <= 0) continue;
+        if (width <= 0) {
+            cursor_pos -= 1;
+            continue;
+        }
 
         try codepoints.append(
             self.alloc,
@@ -2771,6 +2775,7 @@ pub fn preeditCallback(self: *Surface, preedit_: ?[]const u8) !void {
 
     self.renderer_state.preedit = .{
         .codepoints = try codepoints.toOwnedSlice(self.alloc),
+        .cursor_pos = cursor_pos,
     };
     try self.queueRender();
 }
