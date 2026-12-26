@@ -3454,6 +3454,53 @@ test "grapheme" {
     }
 }
 
+test "grapheme appended after render" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    const cases = [_]struct {
+        text: []const u8,
+        x: usize,
+        base: u21,
+        marks: []const u21 = &.{ 0x0301, 0x0300 },
+    }{
+        .{ .text = "e", .x = 0, .base = 'e' },
+        .{ .text = " ", .x = 0, .base = ' ' },
+        .{ .text = "界", .x = 0, .base = '界' },
+        .{ .text = "xxe", .x = 2, .base = 'e' },
+        .{ .text = "x界", .x = 1, .base = '界' },
+        .{ .text = "❤", .x = 0, .base = '❤', .marks = &.{0xFE0F} },
+    };
+    for ([_]bool{ false, true }) |grapheme_cluster| {
+        for (cases) |case| {
+            var t = try Terminal.init(io, alloc, .{ .cols = 3, .rows = 2 });
+            defer t.deinit(alloc);
+            t.modes.set(.grapheme_cluster, grapheme_cluster);
+
+            var s = t.vtStream();
+            defer s.deinit();
+            s.nextSlice(case.text);
+
+            var state: RenderState = .empty;
+            defer state.deinit(alloc);
+            try state.update(alloc, &t);
+
+            for (case.marks, 0..) |mark, i| {
+                state.clean();
+                try t.print(mark);
+                try state.update(alloc, &t);
+
+                const cell = state.row_data.items(.cells)[0].get(case.x);
+                try testing.expectEqual(case.base, cell.raw.codepoint());
+                try testing.expect(cell.raw.hasGrapheme());
+                try testing.expectEqualSlices(u21, case.marks[0 .. i + 1], cell.grapheme);
+                try testing.expect(state.dirty != .false);
+            }
+        }
+    }
+}
+
 test "grapheme runs" {
     const testing = std.testing;
     const alloc = testing.allocator;
