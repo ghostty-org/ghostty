@@ -36,6 +36,9 @@ extension Ghostty {
             }
         }
 
+        // Switchboard: the view in front of this terminal that the drag in progress goes to (see dragCover).
+        weak var dragTo: NSView?
+
         // The currently active key sequence. The sequence is not active if this is empty.
         @Published var keySequence: [KeyboardShortcut] = []
 
@@ -2349,7 +2352,58 @@ extension Ghostty.SurfaceView {
         .fileURL,
     ]
 
+    /// Switchboard: the view drawn over this terminal at the drag's point that takes drops (the
+    /// conversation page of a session, which covers the terminal under it). AppKit picks a drop's
+    /// view with its own hit test, which does not see SwiftUI's order: a file dragged onto the
+    /// conversation page came here, and its path went into the hidden terminal under it.
+    /// (Calvin, 2026-12-26: "when I or my MB Air drag an image/file into the input on a session
+    /// that runs on the other mac, nothing happens".)
+    private func dragCover(_ sender: any NSDraggingInfo) -> NSView? {
+        guard let window, let content = window.contentView else { return nil }
+        let top = content.superview ?? content
+        let point = top.superview?.convert(sender.draggingLocation, from: nil) ?? sender.draggingLocation
+        guard let hit = top.hitTest(point), hit !== self, !hit.isDescendant(of: self) else { return nil }
+        let types = Set(sender.draggingPasteboard.types ?? [])
+        // Only views in front of this terminal: not the ones that hold it (the window's SwiftUI view).
+        for v in sequence(first: hit, next: { $0.superview }) {
+            if isDescendant(of: v) { return nil }
+            if !Set(v.registeredDraggedTypes).isDisjoint(with: types) { return v }
+        }
+        return nil
+    }
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        dragTo = dragCover(sender)
+        if let dragTo { return dragTo.draggingEntered(sender) }
+        return ownDragOperation(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let cover = dragCover(sender)
+        if cover !== dragTo {
+            dragTo?.draggingExited(sender)
+            dragTo = cover
+            if let cover { return cover.draggingEntered(sender) }
+        }
+        if let dragTo { return dragTo.draggingUpdated(sender) }
+        return ownDragOperation(sender)
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        dragTo?.draggingExited(sender)
+        dragTo = nil
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        dragTo?.prepareForDragOperation(sender) ?? true
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        dragTo?.concludeDragOperation(sender)
+        dragTo = nil
+    }
+
+    private func ownDragOperation(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard let types = sender.draggingPasteboard.types else { return [] }
 
         // If the dragging object contains none of our types then we return none.
@@ -2364,6 +2418,7 @@ extension Ghostty.SurfaceView {
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if let dragTo { return dragTo.performDragOperation(sender) }
         let pb = sender.draggingPasteboard
 
         // Switchboard: files dropped on a session that runs on another machine go there first.

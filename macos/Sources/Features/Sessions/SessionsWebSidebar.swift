@@ -1118,7 +1118,43 @@ final class SessionsWebView: WKWebView {
         evaluateJavaScript("window.Sessions && Sessions.keyboardLeft && Sessions.keyboardLeft()")
     }
 
+    /// Files or a picture dragged onto the conversation page: Switchboard takes them itself, at
+    /// once, for the reply box. WebKit answered only after its page did (a quick drop was lost), and
+    /// a picture with no file did not reach the page at all.
+    private func convDrag(_ sender: NSDraggingInfo) -> Bool {
+        self === SessionsWeb.conv.webView && SessionsAttachments.hasFiles(sender.draggingPasteboard)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        convDrag(sender) ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        convDrag(sender) ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if let sender, convDrag(sender) { return }
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        convDrag(sender) ? true : super.prepareForDragOperation(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if let sender, convDrag(sender) { return }
+        super.concludeDragOperation(sender)
+    }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if convDrag(sender) {
+            let paths = SessionsAttachments.fromPasteboard(sender.draggingPasteboard)
+            guard !paths.isEmpty, let data = try? JSONSerialization.data(withJSONObject: paths),
+                  let json = String(data: data, encoding: .utf8) else { return false }
+            evaluateJavaScript("window.Sessions && Sessions.droppedFiles && Sessions.droppedFiles(\(json))")
+            return true
+        }
         let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                          options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         let done = super.performDragOperation(sender)

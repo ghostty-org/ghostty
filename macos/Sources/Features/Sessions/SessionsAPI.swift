@@ -1046,6 +1046,71 @@ final class SessionsAPI {
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
             return (200, ["handled": opened, "opened": SessionsLinkOpener.lastOpened, "tool": SessionsDocPanes.shared.tool ?? ""])
+        case ("POST", "/sb/dropcheck"):
+            // For checks: files dragged onto the conversation page ({"paths": [...]} or {"png": true}
+            // for a picture with no file), as AppKit hands a drop over: the view under the reply box
+            // that takes it, what it answers while you hover, the drop, and the files the page holds.
+            // {"terminal": true}: onto the terminal of the session in front instead (no page over it).
+            let web = SessionsWeb.conv.webView
+            let onto: NSView? = req.json["terminal"] as? Bool == true
+                ? NSApp.windows.lazy.compactMap { Self.firstSurface(in: $0.contentView) }.first
+                : (web.window == nil ? nil : web)
+            guard let onto, let w = onto.window else { return (400, ["error": "nothing to drop on"]) }
+            let at = onto.convert(NSPoint(x: onto.bounds.midX, y: onto.isFlipped ? onto.bounds.maxY - 30 : 30), to: nil)
+            let top = w.contentView?.superview ?? w.contentView
+            let hit = top?.hitTest(top?.superview?.convert(at, from: nil) ?? at)
+            var chain: [String] = []
+            var target: NSView?
+            for v in sequence(first: hit, next: { $0?.superview }) {
+                guard let v else { break }
+                chain.append(String(describing: type(of: v)))
+                if target == nil, !Set(v.registeredDraggedTypes).isDisjoint(with: [.fileURL, .png, .tiff]) { target = v }
+            }
+            let pb = NSPasteboard(name: NSPasteboard.Name("sbqa-drop-" + UUID().uuidString))
+            pb.clearContents()
+            if req.json["png"] as? Bool == true {
+                let img = NSImage(size: NSSize(width: 8, height: 8), flipped: false) { r in NSColor.systemRed.setFill(); r.fill(); return true }
+                pb.writeObjects([img])
+            } else {
+                pb.writeObjects(((req.json["paths"] as? [String]) ?? []).map { URL(fileURLWithPath: $0) as NSURL })
+            }
+            // The view AppKit itself picks for a drag there (its own hit test, not -hitTest:).
+            var appkit = "none"
+            var picked: NSView?
+            if let frame = w.contentView?.superview {
+                let sel = NSSelectorFromString("_hitTest:dragTypes:")
+                if frame.responds(to: sel), let imp = class_getMethodImplementation(type(of: frame), sel) {
+                    typealias HitDrag = @convention(c) (AnyObject, Selector, UnsafeMutablePointer<CGPoint>, AnyObject) -> AnyObject?
+                    var pt = at
+                    let types = NSSet(array: (pb.types ?? []).map(\.rawValue))
+                    if let v = unsafeBitCast(imp, to: HitDrag.self)(frame, sel, &pt, types) as? NSView { picked = v; appkit = String(describing: type(of: v)) }
+                }
+            }
+            // The drop goes where AppKit sends it ({"hit": true}: to the view -hitTest: finds).
+            if req.json["hit"] as? Bool != true, let picked { target = picked }
+            guard let target else { return (200, ["chain": chain, "target": NSNull(), "appkit": appkit]) }
+            let drag = SBFakeDrag(window: w, location: at, pasteboard: pb)
+            let entered = target.draggingEntered(drag)
+            var updated: [UInt] = []
+            // {"quick": true}: dropped right after it came in.
+            for _ in 0..<(req.json["quick"] as? Bool == true ? 1 : 8) { RunLoop.current.run(until: Date().addingTimeInterval(0.1)); updated.append(target.draggingUpdated(drag).rawValue) }
+            let accepted = updated.last ?? 0
+            var performed = false
+            if accepted != 0 {
+                _ = target.prepareForDragOperation(drag)
+                performed = target.performDragOperation(drag)
+                target.concludeDragOperation(drag)
+            } else {
+                target.draggingExited(drag)
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            var files: Any = NSNull()
+            var doneJS = false
+            web.evaluateJavaScript("JSON.stringify(files)") { r, _ in files = r ?? NSNull(); doneJS = true }
+            for _ in 0..<20 where !doneJS { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+            pb.releaseGlobally()
+            return (200, ["chain": chain, "appkit": appkit, "target": String(describing: type(of: target)), "entered": entered.rawValue,
+                          "updated": updated, "performed": performed, "files": files])
         case ("GET", "/sb/filepage"):
             // For checks: what the File page shows (loading, path, start, end, text, error), and the
             // links a test copy noted since the last click (a PR link opens after git answers).
@@ -2260,3 +2325,40 @@ final class SessionsAPI {
     }
 }
 
+
+extension SessionsAPI {
+    /// For /sb/dropcheck: the first terminal in a window.
+    static func firstSurface(in v: NSView?) -> Ghostty.SurfaceView? {
+        guard let v else { return nil }
+        if let s = v as? Ghostty.SurfaceView { return s }
+        for c in v.subviews { if let s = firstSurface(in: c) { return s } }
+        return nil
+    }
+}
+
+/// For /sb/dropcheck: a drag as AppKit hands it to the view under the pointer.
+final class SBFakeDrag: NSObject, NSDraggingInfo {
+    let window: NSWindow
+    let location: NSPoint
+    let pasteboard: NSPasteboard
+    init(window: NSWindow, location: NSPoint, pasteboard: NSPasteboard) {
+        self.window = window; self.location = location; self.pasteboard = pasteboard
+    }
+    var draggingDestinationWindow: NSWindow? { window }
+    var draggingSourceOperationMask: NSDragOperation { [.copy, .link, .generic, .move, .delete] }
+    var draggingLocation: NSPoint { location }
+    var draggedImageLocation: NSPoint { location }
+    var draggedImage: NSImage? { nil }
+    var draggingPasteboard: NSPasteboard { pasteboard }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 4242 }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination: Bool = false
+    var numberOfValidItemsForDrop: Int = 1
+    func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func resetSpringLoading() {}
+}
