@@ -686,7 +686,7 @@ pub const LoadingImage = struct {
             else
                 return error.OutOfMemory,
         };
-        defer decode_alloc.free(result.data);
+        errdefer decode_alloc.free(result.data);
 
         if (result.data.len > max_size) {
             log.warn("png image too large size={} max_size={}", .{ result.data.len, max_size });
@@ -695,9 +695,9 @@ pub const LoadingImage = struct {
 
         // Replace our data
         self.data.deinit(alloc);
-        self.data = .empty;
-        try self.data.ensureUnusedCapacity(alloc, result.data.len);
-        try self.data.appendSlice(alloc, result.data[0..result.data.len]);
+        // The data was allocated with decode_alloc, but alloc can free it
+        // since LimitedAllocator forwards to its child allocator.
+        self.data = .fromOwnedSlice(result.data);
 
         // Store updated image dimensions
         self.image.width = result.width;
