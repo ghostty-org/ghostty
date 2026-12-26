@@ -143,6 +143,7 @@ pub const Action = union(Key) {
     forward_index,
     insert_columns: usize,
     delete_columns: usize,
+    program_resume: ProgramResume,
 
     pub const Key = lib.Enum(
         lib.target,
@@ -256,6 +257,7 @@ pub const Action = union(Key) {
             "forward_index",
             "insert_columns",
             "delete_columns",
+            "program_resume",
         },
     );
 
@@ -564,6 +566,7 @@ pub const Action = union(Key) {
     pub const KittyDnd = osc.Command.KittyDndProtocol;
 
     pub const ProgramStatus = osc.Command.ProgramStatus;
+    pub const ProgramResume = osc.Command.ProgramResume;
 };
 
 /// Returns a type that can process a stream of tty control characters.
@@ -3114,6 +3117,10 @@ pub fn Stream(comptime H: type) type {
 
                 .program_status => |v| {
                     self.handler.vt(.program_status, v);
+                },
+
+                .program_resume => |v| {
+                    self.handler.vt(.program_resume, v);
                 },
 
                 .unknown => |v| {

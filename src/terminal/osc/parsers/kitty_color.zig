@@ -6,6 +6,7 @@ const Parser = @import("../../osc.zig").Parser;
 const Command = @import("../../osc.zig").Command;
 const kitty_color = @import("../../kitty/color.zig");
 const RGB = @import("../../color.zig").RGB;
+const encoding = @import("../encoding.zig");
 
 const log = std.log.scoped(.osc_kitty_color);
 
@@ -29,15 +30,15 @@ pub fn parse(parser: *Parser, terminator_ch: ?u8) ?*Command {
     };
     const list = &parser.command.kitty_color_protocol.list;
     const data = cap.trailing();
-    var kv_it = std.mem.splitScalar(u8, data, ';');
+    var kv_it: encoding.KV = .init(data, ';');
     while (kv_it.next()) |kv| {
         if (list.items.len >= @as(usize, kitty_color.Kind.max) * 2) {
             log.warn("exceeded limit for number of keys in kitty color protocol, ignoring", .{});
             parser.state = .invalid;
             return null;
         }
-        var it = std.mem.splitScalar(u8, kv, '=');
-        const k = it.next() orelse continue;
+        // A key without `=` resets, just like an empty value.
+        const k, const v = kv;
         if (k.len == 0) {
             log.warn("zero length key in kitty color protocol", .{});
             continue;
@@ -46,7 +47,7 @@ pub fn parse(parser: *Parser, terminator_ch: ?u8) ?*Command {
             log.warn("unknown key in kitty color protocol: {s}", .{k});
             continue;
         };
-        const value = std.mem.trim(u8, it.rest(), " ");
+        const value = std.mem.trim(u8, v orelse "", " ");
         if (value.len == 0) {
             list.append(alloc, .{ .reset = key }) catch |err| {
                 log.warn("unable to append kitty color protocol option: {}", .{err});

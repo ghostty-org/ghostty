@@ -582,6 +582,13 @@ pub fn dirDeleteFile(
     }
 }
 
+/// The wall clock, the same way `std.Io.Threaded` reads it.
+pub fn nowReal() Io.Timestamp {
+    // 100ns units since the Windows epoch, 1601-01-01.
+    const epoch_ns = std.time.epoch.windows * std.time.ns_per_s;
+    return .{ .nanoseconds = @as(i96, windows.ntdll.RtlGetSystemTimePrecise()) * 100 + epoch_ns };
+}
+
 pub fn randomSecure(buffer: []u8) Io.RandomSecureError!void {
     // Read the kernel CSPRNG device directly, which is what ProcessPrng
     // and BCryptGenRandom draw from and what Threaded reads through a
