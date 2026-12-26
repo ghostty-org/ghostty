@@ -128,11 +128,11 @@
             .hash = "uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg",
             .lazy = true,
         },
-        .gobject = .{
-            // https://github.com/ghostty-org/zig-gobject based on zig_gobject
-            // Temporary until we generate them at build time automatically.
-            .url = "https://deps.files.ghostty.org/gobject-2026-10-02-38-1.tar.zst",
-            .hash = "gobject-0.3.2-Skun7LuIogBbEh-6WrLeEzMaRCnOMB3eOf__RaPYSMCZ",
+        .gobject_codegen = .{
+            // jcollie/zig-gobject, which generates our GObject bindings at
+            // build time from GIR files. See src/build/GObjectBindings.zig.
+            .url = "git+https://github.com/jcollie/zig-gobject#0db66713c288544208b66ea1e669904d7c1c4514",
+            .hash = "gobject_codegen-0.3.3-B33qzdUKBwCe8X2i0CpGz2U6AJui-YNrii1hLgiCaVBr",
             .lazy = true,
         },
 

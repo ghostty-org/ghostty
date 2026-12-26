@@ -71,11 +71,11 @@
       url = "https://deps.files.ghostty.org/glslang-12201278a1a05c0ce0b6eb6026c65cd3e9247aa041b1c260324bf29cee559dd23ba1.tar.gz";
       hash = "sha256-B6jVCeoFjd2H6+7tIses+Kj8DgHS6E2dkVzQAIzDHEc=";
     };
-    "gobject-0.3.2-Skun7LuIogBbEh-6WrLeEzMaRCnOMB3eOf__RaPYSMCZ" = fetchzip {
-      name = "gobject";
-      url = "https://deps.files.ghostty.org/gobject-2026-10-02-38-1.tar.zst";
-      hash = "sha256-6ZoDkMCK8ytMLp+Ha9b2jJXwIXDxixuZwy+lEzdMwak=";
-      nativeBuildInputs = [zstd];
+    "gobject_codegen-0.3.3-B33qzdUKBwCe8X2i0CpGz2U6AJui-YNrii1hLgiCaVBr" = fetchZigGit {
+      name = "gobject_codegen";
+      url = "https://github.com/jcollie/zig-gobject";
+      rev = "0db66713c288544208b66ea1e669904d7c1c4514";
+      hash = "sha256-JB023ilJT4BRndZYoOlwHj8rxcUdvzLMeOKRE+eazi8=";
     };
     "N-V-__8AALiNBAA-_0gprYr92CjrMj1I5bqNu0TSJOnjFNSr" = fetchzip {
       name = "gtk4_layer_shell";
@@ -194,6 +194,12 @@
       name = "wuffs";
       url = "https://deps.files.ghostty.org/wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz";
       hash = "sha256-sOuwt3R6xG7oqXaA66QGUjFHrEjGnTXjwYs6rSRb+7I=";
+    };
+    "xml-0.2.2-ZTbP35N4AgAN3HBgWmBp_LAQ0MIPKW17GAGMwx4DHGYK" = fetchZigGit {
+      name = "xml";
+      url = "https://github.com/ianprime0509/zig-xml";
+      rev = "4beab29d68ab308af4bd12a4fc4187c24fdad0d6";
+      hash = "sha256-YjlgRWlf4kMPYIGkYsPYaDzDbcqdflv5sASkjtm4i8k=";
     };
     "z2d-0.13.2-j5P_HkkVFAAtOSQPRTS7wbZLbYs7oETRn7nUKSUwDjM_" = fetchzip {
       name = "z2d";

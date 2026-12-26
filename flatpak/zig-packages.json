@@ -42,10 +42,10 @@
     "sha256": "14a2edbb509cb3e51a9a53e3f5e435dbf5971604b4b833e63e6076e8c0a997b5"
   },
   {
-    "type": "archive",
-    "url": "https://deps.files.ghostty.org/gobject-2026-10-02-38-1.tar.zst",
-    "dest": "vendor/p/gobject-0.3.2-Skun7LuIogBbEh-6WrLeEzMaRCnOMB3eOf__RaPYSMCZ",
-    "sha256": "400fa7fd7bb7d29ec5348e14c70785a23f96926546afc6f02f7086c66b362ba4"
+    "type": "git",
+    "url": "https://github.com/jcollie/zig-gobject",
+    "commit": "0db66713c288544208b66ea1e669904d7c1c4514",
+    "dest": "vendor/p/gobject_codegen-0.3.3-B33qzdUKBwCe8X2i0CpGz2U6AJui-YNrii1hLgiCaVBr"
   },
   {
     "type": "archive",
@@ -190,6 +190,12 @@
     "url": "https://deps.files.ghostty.org/wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz",
     "dest": "vendor/p/N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI",
     "sha256": "17877d346f7988651d6c62e45b2e3b05c86809a6442c5e34612374b2a9719a1c"
+  },
+  {
+    "type": "git",
+    "url": "https://github.com/ianprime0509/zig-xml",
+    "commit": "4beab29d68ab308af4bd12a4fc4187c24fdad0d6",
+    "dest": "vendor/p/xml-0.2.2-ZTbP35N4AgAN3HBgWmBp_LAQ0MIPKW17GAGMwx4DHGYK"
   },
   {
     "type": "archive",
