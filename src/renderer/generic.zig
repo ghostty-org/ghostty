@@ -1229,11 +1229,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             }
         }
 
-        /// Release the GPU resources we hold while the surface is not
-        /// visible. Today this is the swap chain (render targets, font
-        /// atlas texture copies, cell buffers, custom shader textures),
-        /// which makes up nearly all of a surface's GPU memory usage.
-        /// The swap chain is rebuilt on the next `drawFrame`.
+        /// Release the swap chain and any shared draw target while the
+        /// surface is hidden. Together these account for nearly all of a
+        /// surface's GPU memory usage. Both are recreated as needed on
+        /// the next `drawFrame`.
         ///
         /// Note that images are NOT released here since we don't want
         /// to reupload images every time the terminal is brought back
@@ -1247,6 +1246,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // frees all GPU resources.
                 sc.deinit();
                 self.swap_chain = null;
+            }
+
+            // If our API can release the draw target, let it.
+            if (@hasDecl(GraphicsAPI, "releaseDrawTarget")) {
+                self.api.releaseDrawTarget();
             }
 
             // Release the shaders as well if we're unrealized.
