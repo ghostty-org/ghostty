@@ -2656,6 +2656,20 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Input type: GhosttyTerminalResizeWindowFn
    */
   GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW = 48,
+
+  /**
+   * Enable Kitty indexed image formats f=8 and f=16 on all screens.
+   * Enable this only if the renderer supports both formats. Disabled by
+   * default. Passing NULL or false disables both, discards indexed images
+   * and placements, and cancels partial indexed transmissions. Cancelling
+   * a replacement also removes the image whose ID was explicitly reused.
+   * Placements relative to a removed image go with it. If a cancelled
+   * replacement leaves their images unplaced, those are removed too.
+   * Returns GHOSTTY_UNSUPPORTED when Kitty graphics are built out.
+   *
+   * Input type: bool*
+   */
+  GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_INDEXED = 49,
   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalOption;
 
@@ -3127,6 +3141,16 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Output type: bool *
    */
   GHOSTTY_TERMINAL_DATA_MODIFY_OTHER_KEYS_STATE_2 = 44,
+
+  /**
+   * Whether both indexed Kitty image formats are enabled on the active screen.
+   *
+   * ghostty_terminal_get() returns GHOSTTY_UNSUPPORTED for this data when
+   * Kitty graphics are disabled at build time.
+   *
+   * Output type: bool *
+   */
+  GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_INDEXED = 45,
   GHOSTTY_TERMINAL_DATA_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyTerminalData;
 

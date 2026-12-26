@@ -1504,6 +1504,7 @@ pub const Option = enum(c_int) {
     xt_checksum_extension = 46,
     program_status = 47,
     resize_window = 48,
+    kitty_image_indexed = 49,
 
     _,
 
@@ -1537,6 +1538,7 @@ pub const Option = enum(c_int) {
             .xt_checksum_extension => ?*const u8,
             .kitty_image_medium_file,
             .kitty_image_medium_shared_mem,
+            .kitty_image_indexed,
             .glyph_protocol,
             .title_report,
             .xt_checksum_report,
@@ -1675,6 +1677,10 @@ fn setTyped(
                 if (value) |v| color.paletteZval(v) else color.default,
             ) catch return .out_of_memory;
             wrapper.terminal.flags.dirty.palette = true;
+        },
+        .kitty_image_indexed => {
+            if (comptime !lib.feature(.kitty_graphics)) return .unsupported;
+            wrapper.terminal.setKittyGraphicsIndexed(if (value) |v| v.* else false);
         },
         .kitty_image_storage_limit => {
             if (comptime !lib.feature(.kitty_graphics)) return .unsupported;
@@ -1982,6 +1988,7 @@ pub const TerminalData = enum(c_int) {
     memory_usage = 42,
     mouse_shift_capture = 43,
     modify_other_keys_state_2 = 44,
+    kitty_image_indexed = 45,
 
     _,
 
@@ -2025,6 +2032,7 @@ pub const TerminalData = enum(c_int) {
             .kitty_image_storage_limit => u64,
             .kitty_image_medium_file,
             .kitty_image_medium_shared_mem,
+            .kitty_image_indexed,
             => bool,
             .kitty_image_medium_temp_file => lib.String,
             .kitty_graphics => KittyGraphics,
@@ -2127,6 +2135,10 @@ fn getTyped(
         .kitty_image_storage_limit => {
             if (comptime !lib.feature(.kitty_graphics)) return .unsupported;
             out.* = @intCast(t.screens.active.kitty_images.total_limit);
+        },
+        .kitty_image_indexed => {
+            if (comptime !lib.feature(.kitty_graphics)) return .unsupported;
+            out.* = t.screens.active.kitty_images.indexed;
         },
         .kitty_image_medium_file => {
             if (comptime !lib.feature(.kitty_graphics)) return .unsupported;
@@ -2669,6 +2681,7 @@ test "set null restores the defaults new starts with" {
         .{ Option.kitty_image_storage_limit, TerminalData.kitty_image_storage_limit, @as(u64, 1234) },
         .{ Option.kitty_image_medium_file, TerminalData.kitty_image_medium_file, true },
         .{ Option.kitty_image_medium_shared_mem, TerminalData.kitty_image_medium_shared_mem, true },
+        .{ Option.kitty_image_indexed, TerminalData.kitty_image_indexed, true },
         .{ Option.continuation_max_bytes, TerminalData.continuation_max_bytes, @as(usize, 4096) },
         .{ Option.clipboard_write_max_bytes, TerminalData.clipboard_write_max_bytes, @as(usize, 1) },
     }) |case| {
@@ -2676,6 +2689,7 @@ test "set null restores the defaults new starts with" {
             .kitty_image_storage_limit,
             .kitty_image_medium_file,
             .kitty_image_medium_shared_mem,
+            .kitty_image_indexed,
             => true,
             else => false,
         };

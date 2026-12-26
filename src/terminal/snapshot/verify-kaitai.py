@@ -206,7 +206,7 @@ KNOWN_TAGS = {
     TAG_KITTY_IMAGE_PAYLOAD,
     TAG_KITTY_IMAGE_PAGE_PLACEMENTS,
 }
-KITTY_BPP = {"rgb": 3, "rgba": 4, "gray_alpha": 2, "gray": 1}
+KITTY_BPP = {"rgb": 3, "rgba": 4, "gray_alpha": 2, "gray": 1, "indexed": 1, "indexed_alpha": 2}
 
 
 @dataclass
@@ -403,6 +403,8 @@ def validate_kitty(structure: Structure) -> None:
                 raise ValueError(f"image {image.id}: data_length mismatch")
             animation = getattr(image, "animation", None)
             if animation is not None:
+                if image.format.name in ("indexed", "indexed_alpha"):
+                    raise ValueError(f"image {image.id}: indexed images must be static")
                 frame_length = image.width * image.height * 4
                 for frame in animation.frames:
                     if frame.data_length != frame_length:

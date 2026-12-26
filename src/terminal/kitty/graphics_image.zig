@@ -110,7 +110,8 @@ pub const LoadingImage = struct {
 
     /// Initialize a chunked immage from the first image transmission.
     /// If this is a multi-chunk image, this should only be the FIRST
-    /// chunk.
+    /// chunk. The caller checks whether indexed formats are enabled, see
+    /// `ImageStorage.indexed`.
     pub fn init(
         io: std.Io,
         alloc: Allocator,
@@ -526,6 +527,25 @@ pub const LoadingImage = struct {
         return false;
     }
 
+    /// Returns the ID of the image that `loading` will replace, or null if
+    /// it doesn't replace one.
+    ///
+    /// Only an image transmitted with an explicit ID (i=) replaces an
+    /// image, and only if an image with that ID exists. This function
+    /// doesn't check that it exists, because deleting a missing image does
+    /// nothing. These loads never replace an image:
+    ///
+    ///   - A load with an image number (I=) or no ID at all. We assign it a
+    ///     fresh ID, which no other image uses.
+    ///   - An animation frame load (a=f). It adds a frame to its image
+    ///     rather than replacing it.
+    pub fn replacedImageId(loading: *const LoadingImage) ?u32 {
+        if (loading.frame != null) return null;
+        const img = &loading.image;
+        if (img.number > 0 or img.metadata.implicit_id) return null;
+        return if (img.id > 0) img.id else null;
+    }
+
     pub fn deinit(self: *LoadingImage, alloc: Allocator) void {
         self.image.deinit(alloc);
         self.data.deinit(alloc);
@@ -852,6 +872,10 @@ pub const Image = struct {
         }
     }
 
+    pub fn isIndexed(self: *const Image) bool {
+        return command.Transmission.isIndexed(self.format);
+    }
+
     /// The pixel data that should be displayed for this image. For an
     /// animated image this is the current animation frame. Otherwise,
     /// and for the root frame, it is the image's own data.
@@ -1145,6 +1169,22 @@ test "shared memory range with offset and size" {
     try testing.expectEqual(@as(usize, 2), implicit.start);
     try testing.expectEqual(@as(usize, 5), implicit.end);
     try testing.expectError(error.OutOfMemory, loading.sharedMemoryRange(.{ .size = 4 }, 5));
+}
+
+test "indexed shared memory ranges use the pixel stride" {
+    var loading: LoadingImage = .{
+        .image = .{ .width = 3, .height = 2, .format = .indexed },
+        .storage_limit = 6,
+        .quiet = .no,
+        .temporary_directory = null,
+    };
+    try std.testing.expectEqual(6, (try loading.sharedMemoryRange(.{}, 16)).end);
+    loading.image.format = .indexed_alpha;
+    // Even if the supplied range fits, the decoded pixels must fit too.
+    try std.testing.expectError(error.OutOfMemory, loading.sharedMemoryRange(.{ .size = 6 }, 16));
+    loading.storage_limit = 12;
+    try std.testing.expectEqual(12, (try loading.sharedMemoryRange(.{}, 16)).end);
+    try std.testing.expectError(error.InvalidData, loading.sharedMemoryRange(.{}, 11));
 }
 
 test "shared memory range rejects out of bounds offset" {

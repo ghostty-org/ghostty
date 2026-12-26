@@ -165,6 +165,10 @@ pub const ImageStorage = struct {
     /// The limits of what medium types are allowed for image loading.
     image_limits: LoadingImage.Limits = .direct,
 
+    /// Whether the renderer supports both indexed pixel formats. Change this
+    /// with `setIndexed`, which also removes images that lost their support.
+    indexed: bool = false,
+
     /// The total bytes of image data that have been loaded and the limit.
     /// If the limit is reached, the oldest images will be evicted to make
     /// space. Unused images take priority.
@@ -346,8 +350,9 @@ pub const ImageStorage = struct {
         // Special case disabling by quickly deleting all
         if (limit == 0) {
             const image_limits = self.image_limits;
+            const indexed = self.indexed;
             self.deinit(alloc, s);
-            self.* = .{ .image_limits = image_limits };
+            self.* = .{ .image_limits = image_limits, .indexed = indexed };
             self.markMutated(io);
         }
 
@@ -1793,6 +1798,51 @@ pub const ImageStorage = struct {
         } else {
             if (removed_idx < anim.current_index) anim.current_index -= 1;
             self.markMutated(io);
+        }
+    }
+
+    /// Match the uppercase ID delete used when a live transfer is abandoned.
+    /// An option change can affect an inactive screen.
+    fn abandonReplacement(
+        self: *ImageStorage,
+        screen: *terminal.Screen,
+        loading: *const LoadingImage,
+    ) void {
+        const id = loading.replacedImageId() orelse return;
+        if (!self.images.contains(id)) return;
+        self.deleteById(screen.alloc, screen, id, 0, true);
+        _ = self.removeOrphans(screen, screen.alloc);
+        self.markMutated(screen.io);
+    }
+
+    /// Disabling indexed formats also removes existing images and partial
+    /// transmissions, so the renderer cannot see unsupported pixels later.
+    pub fn setIndexed(self: *ImageStorage, screen: *terminal.Screen, enabled_: bool) void {
+        if (self.indexed == enabled_) return;
+        self.indexed = enabled_;
+        if (enabled_) return;
+        if (self.loading) |loading| {
+            if (loading.image.isIndexed()) {
+                self.abandonReplacement(screen, loading);
+                loading.destroy(screen.alloc);
+                self.loading = null;
+            }
+        }
+        const before = self.images.count();
+        // Remove indexed placements before deleting the images below.
+        // Reap orphaned children afterwards, keeping named RGB images.
+        var placements = self.placements.iterator();
+        while (placements.next()) |entry| {
+            const image = self.images.getPtr(entry.key_ptr.image_id) orelse continue;
+            if (image.isIndexed()) self.removePlacementKeepImage(screen, entry);
+        }
+        var images = self.images.iterator();
+        while (images.next()) |entry| {
+            if (entry.value_ptr.isIndexed()) self.deleteIfUnused(screen.alloc, entry.key_ptr.*);
+        }
+        if (before != self.images.count()) {
+            _ = self.removeOrphans(screen, null);
+            self.markMutated(screen.io);
         }
     }
 
