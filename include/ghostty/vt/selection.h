@@ -407,7 +407,12 @@ typedef enum GHOSTTY_ENUM_TYPED {
   /** Current click count: uint8_t*. 0 means inactive. */
   GHOSTTY_SELECTION_GESTURE_DATA_CLICK_COUNT = 1,
 
-  /** Whether the current/last left-click gesture has dragged: bool*. */
+  /**
+   * Whether the current/last left-click gesture has dragged: bool*.
+   *
+   * Output that scrolls the text under a pointer that stays in its cell isn't
+   * a drag. To act on what was clicked, such as a link, look it up on press.
+   */
   GHOSTTY_SELECTION_GESTURE_DATA_DRAGGED = 2,
 
   /** Current autoscroll request: GhosttySelectionGestureAutoscroll*. */
