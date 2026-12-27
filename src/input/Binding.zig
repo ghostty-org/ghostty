@@ -11,7 +11,6 @@ const EntryFormatter = @import("../config/formatter.zig").EntryFormatter;
 const deepEqual = @import("../datastruct/comparison.zig").deepEqual;
 const key = @import("key.zig");
 const key_mods = @import("key_mods.zig");
-const mouse = @import("mouse.zig");
 const KeyEvent = key.KeyEvent;
 
 /// The trigger that needs to be performed to execute the action.
@@ -190,10 +189,6 @@ pub const Parser = struct {
     pub fn next(self: *Parser) Error!?Elem {
         // Get our trigger. If we're out of triggers then we're done.
         const trigger = (try self.trigger_it.next()) orelse return null;
-
-        // Mouse buttons can only trigger global bindings. This also
-        // rules out sequences, which can't be global.
-        if (trigger.key == .mouse and !self.flags.global) return error.InvalidFormat;
 
         // If this is our last trigger then it is our final binding.
         if (!self.trigger_it.done()) {
@@ -1747,10 +1742,6 @@ pub const Trigger = struct {
         /// A catch-all key that matches any key press that is otherwise
         /// unbound.
         catch_all,
-
-        /// A mouse button rather than a key. This is only supported
-        /// for global bindings.
-        mouse: mouse.Button,
     };
 
     /// The extern struct used for triggers in the C API.
@@ -1763,13 +1754,11 @@ pub const Trigger = struct {
             physical,
             unicode,
             catch_all,
-            mouse,
         };
 
         pub const Key = extern union {
             physical: key.Key,
             unicode: u32,
-            mouse: mouse.Button,
         };
     };
 
@@ -1854,14 +1843,6 @@ pub const Trigger = struct {
                 continue :loop;
             }
 
-            // Check for a mouse button. The prefix avoids ambiguity with
-            // keys, e.g. `four` is a backwards compatible name for `4`.
-            if (std.mem.cutPrefix(u8, part, "mouse_")) |name| {
-                result.key = .{ .mouse = mouse_buttons.get(name) orelse
-                    return Error.InvalidFormat };
-                continue :loop;
-            }
-
             // Check for catch_all. We do this near the end since its unlikely
             // in most cases that we're setting a catch-all key.
             if (std.mem.eql(u8, part, "catch_all")) {
@@ -1883,26 +1864,6 @@ pub const Trigger = struct {
 
         return result;
     }
-
-    /// The names of the mouse buttons that can be used as a trigger,
-    /// without their `mouse_` prefix.
-    const mouse_buttons = std.StaticStringMap(mouse.Button).initComptime(.{
-        .{ "left", .left },
-        .{ "right", .right },
-        .{ "middle", .middle },
-        .{ "four", .four },
-        .{ "five", .five },
-        .{ "six", .six },
-        .{ "seven", .seven },
-        .{ "eight", .eight },
-        .{ "nine", .nine },
-        .{ "ten", .ten },
-        .{ "eleven", .eleven },
-
-        // The usual meaning of the two thumb buttons.
-        .{ "back", .eight },
-        .{ "forward", .nine },
-    });
 
     /// The values that are backwards compatible with Ghostty 1.1.x.
     /// Ghostty 1.2+ doesn't support these anymore since we moved to
@@ -2029,7 +1990,7 @@ pub const Trigger = struct {
     pub fn isKeyUnset(self: Trigger) bool {
         return switch (self.key) {
             .physical => |v| v == .unidentified,
-            .unicode, .catch_all, .mouse => false,
+            .unicode, .catch_all => false,
         };
     }
 
@@ -2050,7 +2011,6 @@ pub const Trigger = struct {
                 foldedCodepoint(cp),
             ),
             .catch_all => {},
-            .mouse => |v| std.hash.autoHash(hasher, v),
         }
         std.hash.autoHash(hasher, self.mods.binding());
     }
@@ -2084,7 +2044,6 @@ pub const Trigger = struct {
             .physical => |v| v == other.key.physical,
             .unicode => |v| v == other.key.unicode,
             .catch_all => true,
-            .mouse => |v| v == other.key.mouse,
         };
     }
 
@@ -2102,7 +2061,6 @@ pub const Trigger = struct {
                 foldedCodepoint(other.key.unicode),
             ),
             .catch_all => true,
-            .mouse => |v| v == other.key.mouse,
         };
     }
 
@@ -2119,7 +2077,6 @@ pub const Trigger = struct {
                 // catch_all has no associated value so its an error
                 // for a C consumer to look at it.
                 .catch_all => undefined,
-                .mouse => |v| .{ .mouse = v },
             },
             .mods = self.mods,
         };
@@ -2141,7 +2098,6 @@ pub const Trigger = struct {
             .physical => |k| try writer.print("{t}", .{k}),
             .unicode => |c| try writer.print("{u}", .{c}),
             .catch_all => try writer.writeAll("catch_all"),
-            .mouse => |b| try writer.print("mouse_{t}", .{b}),
         }
     }
 };
@@ -2182,9 +2138,6 @@ pub const Set = struct {
     /// such as GTK handle menu shortcuts too early in the event lifecycle
     /// for performable to work so this is a conscious decision to ease the
     /// integration with GUI toolkits.
-    ///
-    /// Mouse triggers are not present either since they can't be used as
-    /// keyboard accelerators and would hide a usable trigger for the action.
     reverse: ReverseMap = .{},
 
     /// The chain parent is the information necessary to attach a chained
@@ -2628,7 +2581,7 @@ pub const Set = struct {
         // This is true if we're going to track this entry as
         // a reverse mapping. There are certain scenarios we don't.
         // See the reverse map docs for more information.
-        const track_reverse: bool = !flags.performable and t.key != .mouse;
+        const track_reverse: bool = !flags.performable;
 
         // No matter what our chained parent becomes invalid because
         // getOrPut invalidates pointers.
@@ -2876,9 +2829,7 @@ pub const Set = struct {
             switch (it_entry.value_ptr.*) {
                 .leader, .leaf_chained => {},
                 .leaf => |leaf_search| {
-                    if (it_entry.key_ptr.key != .mouse and
-                        leaf_search.action.hash() == action_hash)
-                    {
+                    if (leaf_search.action.hash() == action_hash) {
                         entry.value_ptr.* = it_entry.key_ptr.*;
                         return;
                     }
@@ -3096,57 +3047,6 @@ test "parse: catch_all" {
             .action = .{ .ignore = {} },
         },
         try parseSingle("ctrl+catch_all=ignore"),
-    );
-}
-
-test "parse: mouse" {
-    const testing = std.testing;
-
-    try testing.expectEqual(
-        Binding{
-            .trigger = .{ .key = .{ .mouse = .middle } },
-            .action = .{ .ignore = {} },
-            .flags = .{ .global = true },
-        },
-        try parseSingle("global:mouse_middle=ignore"),
-    );
-
-    // With modifiers, using an alias
-    try testing.expectEqual(
-        Binding{
-            .trigger = .{
-                .mods = .{ .super = true },
-                .key = .{ .mouse = .eight },
-            },
-            .action = .{ .ignore = {} },
-            .flags = .{ .global = true },
-        },
-        try parseSingle("global:super+mouse_back=ignore"),
-    );
-
-    // Formats back to something we can parse
-    {
-        var buf: [64]u8 = undefined;
-        const trigger: Trigger = .{
-            .mods = .{ .ctrl = true },
-            .key = .{ .mouse = .nine },
-        };
-        const str = try std.fmt.bufPrint(&buf, "{f}", .{trigger});
-        try testing.expectEqualStrings("ctrl+mouse_nine", str);
-        try testing.expect(trigger.equal(try .parse(str)));
-    }
-
-    // Unknown button
-    try testing.expectError(Error.InvalidFormat, parseSingle("global:mouse_nope=ignore"));
-
-    // Only global bindings can be triggered by a mouse button
-    try testing.expectError(Error.InvalidFormat, parseSingle("mouse_left=ignore"));
-    try testing.expectError(Error.InvalidFormat, parseSingle("mouse_left>a=ignore"));
-
-    // These remain backwards compatible keys
-    try testing.expectEqual(
-        Trigger{ .key = .{ .unicode = '4' } },
-        try Trigger.parse("four"),
     );
 }
 
@@ -3712,37 +3612,6 @@ test "set: parseAndPut typical binding" {
         try s.chain_parent.?.key_ptr.format(&buf.writer);
         try testing.expectEqualStrings("a", buf.written());
     }
-}
-
-test "set: parseAndPut mouse binding" {
-    const testing = std.testing;
-    const alloc = testing.allocator;
-
-    var s: Set = .{};
-    defer s.deinit(alloc);
-
-    try s.parseAndPut(alloc, "a=new_window");
-    try s.parseAndPut(alloc, "global:ctrl+mouse_back=new_window");
-
-    // Creates forward mapping
-    {
-        const action = s.get(.{
-            .mods = .{ .ctrl = true },
-            .key = .{ .mouse = .eight },
-        }).?.value_ptr.*.leaf;
-        try testing.expect(action.action == .new_window);
-        try testing.expect(action.flags.global);
-    }
-
-    // Doesn't replace the reverse mapping
-    {
-        const trigger = s.getTrigger(.{ .new_window = {} }).?;
-        try testing.expect(trigger.key.unicode == 'a');
-    }
-
-    // Isn't used as a replacement either
-    try s.parseAndPut(alloc, "a=unbind");
-    try testing.expect(s.getTrigger(.{ .new_window = {} }) == null);
 }
 
 test "set: parseAndPut unconsumed binding" {

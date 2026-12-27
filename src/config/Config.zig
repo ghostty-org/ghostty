@@ -1824,18 +1824,6 @@ class: ?[:0]const u8 = null,
 /// Ghostty 1.4.0 used the predecessor of this protocol, `vicinae-hotkey-v1`,
 /// which is no longer supported.
 ///
-/// With `xx-hotkey-v1`, a global keybind can also be triggered by a mouse
-/// button instead of a key, for example
-/// `global:super+mouse_back=toggle_quick_terminal`. The mouse buttons are
-/// `mouse_left`, `mouse_right`, `mouse_middle`, `mouse_back` and
-/// `mouse_forward`. Extra buttons are available by their number as
-/// `mouse_eight` (same as `mouse_back`), `mouse_nine` (same as
-/// `mouse_forward`), `mouse_ten` and `mouse_eleven`. Your compositor decides
-/// which triggers are acceptable and will typically refuse the left, right
-/// and middle buttons unless they are combined with a modifier. Mouse
-/// buttons are only valid for `global:` keybinds and are ignored when
-/// `xx-hotkey-v1` is not available.
-///
 /// On X11 or when your Wayland compositor/desktop environment does not
 /// support `xx-hotkey-v1`, the much more widely-used
 /// [XDG Global Shortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html)
