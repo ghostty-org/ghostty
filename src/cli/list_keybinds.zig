@@ -190,6 +190,9 @@ const ChordBinding = struct {
                     .physical => |key| break :blk @backingInt(key),
                     .unicode => |key| break :blk @intCast(key),
                     .catch_all => break :blk std.math.maxInt(c_int),
+                    // Mouse buttons sort after keys.
+                    .mouse => |button| break :blk std.math.maxInt(c_int) - 1 -
+                        input.MouseButton.max + @backingInt(button),
                 }
             };
             const rhs_key: c_int = blk: {
@@ -197,6 +200,9 @@ const ChordBinding = struct {
                     .physical => |key| break :blk @backingInt(key),
                     .unicode => |key| break :blk @intCast(key),
                     .catch_all => break :blk std.math.maxInt(c_int),
+                    // Mouse buttons sort after keys.
+                    .mouse => |button| break :blk std.math.maxInt(c_int) - 1 -
+                        input.MouseButton.max + @backingInt(button),
                 }
             };
 
@@ -323,6 +329,7 @@ fn prettyPrint(alloc: Allocator, keybinds: Config.Keybinds) !u8 {
                 .physical => |k| try alloc.print("{t}", .{k}),
                 .unicode => |c| try alloc.print("{u}", .{c}),
                 .catch_all => "catch_all",
+                .mouse => |b| try alloc.print("mouse_{t}", .{b}),
             };
             result = win.printSegment(.{ .text = key }, .{ .col_offset = result.col });
 
@@ -386,6 +393,7 @@ fn iterateBindings(
                 .physical => |k| try buf.writer.print("{t}", .{k}),
                 .unicode => |c| try buf.writer.print("{u}", .{c}),
                 .catch_all => try buf.writer.print("catch_all", .{}),
+                .mouse => |b| try buf.writer.print("mouse_{t}", .{b}),
             }
 
             break :blk win.gwidth(buf.written());

@@ -8,12 +8,15 @@ const wl = wayland.client.wl;
 const ext = wayland.client.ext;
 const kde = wayland.client.kde;
 const org = wayland.client.org;
-const vicinae = wayland.client.vicinae;
 const xdg = wayland.client.xdg;
+const xx = wayland.client.xx;
 
 const log = std.log.scoped(.winproto_wayland_globals);
 
 alloc: Allocator,
+/// Sent to protocols that want to know which application they are
+/// talking to (e.g. xx_hotkey_manager_v1).
+app_id: [:0]const u8,
 state: State,
 map: std.EnumMap(Tag, Binding),
 
@@ -33,8 +36,8 @@ pub const Tag = enum {
     kde_decoration_manager,
     kde_slide_manager,
     kde_output_order,
-    vicinae_hotkey_manager,
     xdg_activation,
+    xx_hotkey_manager,
 
     fn Type(comptime self: Tag) type {
         return switch (self) {
@@ -43,8 +46,8 @@ pub const Tag = enum {
             .kde_decoration_manager => org.KdeKwinServerDecorationManager,
             .kde_slide_manager => org.KdeKwinSlideManager,
             .kde_output_order => kde.OutputOrderV1,
-            .vicinae_hotkey_manager => vicinae.HotkeyManagerV1,
             .xdg_activation => xdg.ActivationV1,
+            .xx_hotkey_manager => xx.HotkeyManagerV1,
         };
     }
 };
@@ -72,12 +75,21 @@ pub const State = struct {
     }
 };
 
-pub fn init(alloc: Allocator, display: *wl.Display) !*Globals {
+pub fn init(
+    alloc: Allocator,
+    display: *wl.Display,
+    app_id: [:0]const u8,
+) !*Globals {
+    const app_id_owned = try alloc.dupeSentinel(u8, app_id, 0);
+    errdefer alloc.free(app_id_owned);
+
     // We need to allocate here since the listener
     // expects a stable memory address.
     const self = try alloc.create(Globals);
+    errdefer alloc.destroy(self);
     self.* = .{
         .alloc = alloc,
+        .app_id = app_id_owned,
         .state = .{},
         .map = .{},
     };
@@ -97,6 +109,7 @@ pub fn init(alloc: Allocator, display: *wl.Display) !*Globals {
 
 pub fn deinit(self: *Globals) void {
     if (self.state.primary_output_name) |name| self.alloc.free(name);
+    self.alloc.free(self.app_id);
     self.alloc.destroy(self);
 }
 
@@ -124,6 +137,14 @@ fn onGlobalAttached(self: *Globals, comptime tag: Tag) void {
             const v = self.get(tag) orelse return;
             v.setListener(*Globals, outputOrderListener, self);
             self.needs_roundtrip = true;
+        },
+        .xx_hotkey_manager => {
+            // The app ID can be set at most once per manager and only
+            // before its first hotkey is committed, so we do it here
+            // rather than when binding hotkeys, which happens on every
+            // config reload. An empty app ID is a protocol error.
+            const v = self.get(tag) orelse return;
+            if (self.app_id.len > 0) v.setAppId(self.app_id.ptr);
         },
         else => {},
     }

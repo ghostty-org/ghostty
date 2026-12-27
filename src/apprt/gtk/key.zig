@@ -63,7 +63,7 @@ pub fn keysymFromTrigger(trigger: input.Binding.Trigger) ?c_uint {
     return switch (trigger.key) {
         .physical => |k| keyvalFromKey(k),
         .unicode => |cp| gdk.unicodeToKeyval(cp),
-        .catch_all => null,
+        .catch_all, .mouse => null,
     };
 }
 
@@ -85,7 +85,7 @@ fn writeTriggerKey(
             }
         },
 
-        .catch_all => return false,
+        .catch_all, .mouse => return false,
     }
 
     return true;
@@ -389,6 +389,15 @@ fn writeTriggerKeyLabel(
             }
         },
 
+        .mouse => |button| switch (button) {
+            .left => try writer.writeAll("Mouse Left"),
+            .right => try writer.writeAll("Mouse Right"),
+            .middle => try writer.writeAll("Mouse Middle"),
+            .eight => try writer.writeAll("Mouse Back"),
+            .nine => try writer.writeAll("Mouse Forward"),
+            else => try writer.print("Mouse {d}", .{@backingInt(button)}),
+        },
+
         .catch_all => return false,
     }
 
@@ -445,6 +454,12 @@ test "keysymFromTrigger" {
         .mods = .{},
         .key = .catch_all,
     }));
+
+    // Neither do mouse buttons.
+    try testing.expectEqual(@as(?c_uint, null), keysymFromTrigger(.{
+        .mods = .{},
+        .key = .{ .mouse = .left },
+    }));
 }
 
 test "labelFromTrigger" {
@@ -492,6 +507,17 @@ test "labelFromTrigger" {
             .key = .{ .physical = .escape },
         }));
         try testing.expectEqualStrings("Escape", buf.written());
+    }
+
+    // Mouse button
+    {
+        var buf: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer buf.deinit();
+        try testing.expect(try labelFromTrigger(&buf.writer, .{
+            .mods = .{ .super = true },
+            .key = .{ .mouse = .eight },
+        }));
+        try testing.expectEqualStrings("Super+Mouse Back", buf.written());
     }
 
     // catch_all returns false

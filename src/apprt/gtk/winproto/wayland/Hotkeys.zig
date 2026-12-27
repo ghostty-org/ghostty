@@ -1,26 +1,26 @@
-//! Global shortcuts backed by the vicinae-hotkey Wayland protocol.
+//! Global shortcuts backed by the xx-hotkey-v1 Wayland protocol.
 const Hotkeys = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const wayland = @import("wayland");
-const vicinae = wayland.client.vicinae;
+const xx = wayland.client.xx;
 
 const Config = @import("../../../../config.zig").Config;
-const Binding = @import("../../../../input.zig").Binding;
+const input = @import("../../../../input.zig");
+const Binding = input.Binding;
 const key = @import("../../key.zig");
 const GlobalShortcuts = @import("../../class/global_shortcuts.zig").GlobalShortcuts;
 
 const log = std.log.scoped(.winproto_wayland_hotkeys);
 
 alloc: Allocator,
-app_id: [:0]const u8,
 entries: std.ArrayList(Entry) = .empty,
 
 const Entry = struct {
     /// Null once the binding was denied or revoked.
-    hotkey: ?*vicinae.HotkeyV1,
+    hotkey: ?*xx.HotkeyV1,
     trigger: Binding.Trigger,
     action: Binding.Action,
     shortcuts: *GlobalShortcuts,
@@ -29,33 +29,40 @@ const Entry = struct {
         if (self.hotkey) |hotkey| hotkey.destroy();
     }
 
-    fn bind(
-        self: *Entry,
-        manager: *vicinae.HotkeyManagerV1,
-        app_id: [:0]const u8,
-    ) !void {
-        // The only time this will return an error is when
-        // `trigger.key` is `catch_all`, which is guarded
-        // in the public `bind` function
-        const keysym = key.keysymFromTrigger(self.trigger) orelse unreachable;
+    fn bind(self: *Entry, manager: *xx.HotkeyManagerV1) !void {
+        // Not every trigger can be described to the compositor. We must
+        // check before creating the hotkey: committing one without a
+        // trigger is a protocol error.
+        const trigger: union(enum) { keysym: u32, button: u32 } = switch (self.trigger.key) {
+            .mouse => |button| .{
+                .button = buttonCode(button) orelse return error.UnsupportedTrigger,
+            },
+            else => .{
+                .keysym = key.keysymFromTrigger(self.trigger) orelse
+                    return error.UnsupportedTrigger,
+            },
+        };
+        const mods: xx.HotkeyManagerV1.Modifiers = .{
+            .shift = self.trigger.mods.shift,
+            .ctrl = self.trigger.mods.ctrl,
+            .alt = self.trigger.mods.alt,
+            .super = self.trigger.mods.super,
+        };
 
         var desc_buf: [256]u8 = undefined;
         const desc = std.mem.printSentinel(&desc_buf, "{f}", .{self.action}, 0) catch "";
 
-        const hotkey = try manager.bind(
-            keysym,
-            .{
-                .shift = self.trigger.mods.shift,
-                .ctrl = self.trigger.mods.ctrl,
-                .alt = self.trigger.mods.alt,
-                .super = self.trigger.mods.super,
-            },
-            null,
-            app_id.ptr,
-            desc.ptr,
-        );
+        const hotkey = try manager.createHotkey();
         errdefer hotkey.destroy();
         hotkey.setListener(*Entry, hotkeyListener, self);
+        hotkey.setDescription(desc.ptr);
+        switch (trigger) {
+            .keysym => |v| hotkey.setKeyTrigger(v, mods),
+            .button => |v| hotkey.setButtonTrigger(v, mods),
+        }
+
+        // The compositor answers with either `bound` or `denied`.
+        hotkey.commit();
         self.hotkey = hotkey;
     }
 
@@ -72,11 +79,8 @@ const Entry = struct {
     }
 };
 
-pub fn init(alloc: Allocator, app_id: [:0]const u8) Allocator.Error!Hotkeys {
-    return .{
-        .alloc = alloc,
-        .app_id = try alloc.dupeSentinel(u8, app_id, 0),
-    };
+pub fn init(alloc: Allocator) Hotkeys {
+    return .{ .alloc = alloc };
 }
 
 /// Must leave the entries in a valid empty state: clear may still be
@@ -84,7 +88,6 @@ pub fn init(alloc: Allocator, app_id: [:0]const u8) Allocator.Error!Hotkeys {
 pub fn deinit(self: *Hotkeys) void {
     for (self.entries.items) |*entry| entry.deinit();
     self.entries.clearAndFree(self.alloc);
-    self.alloc.free(self.app_id);
 }
 
 pub fn clear(self: *Hotkeys) void {
@@ -94,7 +97,7 @@ pub fn clear(self: *Hotkeys) void {
 
 pub fn bind(
     self: *Hotkeys,
-    manager: *vicinae.HotkeyManagerV1,
+    manager: *xx.HotkeyManagerV1,
     shortcuts: *GlobalShortcuts,
     config: *const Config,
 ) void {
@@ -124,7 +127,7 @@ pub fn bind(
     }
 
     for (self.entries.items) |*entry| {
-        entry.bind(manager, self.app_id) catch |err| {
+        entry.bind(manager) catch |err| {
             log.warn("failed to request hotkey trigger={f} err={}", .{
                 entry.trigger,
                 err,
@@ -133,9 +136,29 @@ pub fn bind(
     }
 }
 
+/// Returns the button code of a mouse button as used by wl_pointer.button,
+/// which is a Linux input event code (see linux/input-event-codes.h).
+fn buttonCode(button: input.MouseButton) ?u32 {
+    return switch (button) {
+        .left => 0x110, // BTN_LEFT
+        .right => 0x111, // BTN_RIGHT
+        .middle => 0x112, // BTN_MIDDLE
+
+        // Additional buttons are numbered by GTK from 8 onwards, in
+        // the order of their button code and starting with BTN_SIDE.
+        .eight => 0x113, // BTN_SIDE
+        .nine => 0x114, // BTN_EXTRA
+        .ten => 0x115, // BTN_FORWARD
+        .eleven => 0x116, // BTN_BACK
+
+        // These are historically the scroll wheel and have no button code.
+        .unknown, .four, .five, .six, .seven => null,
+    };
+}
+
 fn hotkeyListener(
-    _: *vicinae.HotkeyV1,
-    event: vicinae.HotkeyV1.Event,
+    _: *xx.HotkeyV1,
+    event: xx.HotkeyV1.Event,
     entry: *Entry,
 ) void {
     switch (event) {
@@ -151,15 +174,14 @@ fn hotkeyListener(
         },
 
         .revoked => |v| {
-            log.warn("hotkey revoked action={f} reason={} message={s}", .{
+            log.warn("hotkey revoked action={f} message={s}", .{
                 entry.action,
-                v.reason,
                 v.message,
             });
             entry.fail(v.message, true);
         },
 
-        .pressed => entry.shortcuts.emitTrigger(&entry.action),
+        .triggered => entry.shortcuts.emitTrigger(&entry.action),
         .released => {},
     }
 }
