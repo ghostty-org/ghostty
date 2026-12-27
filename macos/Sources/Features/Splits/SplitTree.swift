@@ -551,7 +551,7 @@ extension SplitTree.Node {
             newViewOnLeft = false
         }
 
-        // Create the new split node.
+        // Create the new split node
         let newNode: Node = .leaf(view: view)
         let existingNode: Node = .leaf(view: at)
         let newSplit: Node = .split(.init(
