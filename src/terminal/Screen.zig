@@ -1623,12 +1623,15 @@ inline fn cursorChangePin(self: *Screen, new: Pin) void {
     }
 
     // If we have a hyperlink then we need to release it from the old page.
-    if (self.cursor.hyperlink != null) {
+    //
+    // We take it off the cursor completely until we're ready to add it to
+    // the new page. Migrating the style below can grow or split the new
+    // page, and both of those migrate any hyperlink the cursor has.
+    const old_hyperlink_ = self.cursor.hyperlink;
+    if (old_hyperlink_ != null) {
         const old_page: *Page = self.cursor.page_pin.node.page();
         old_page.hyperlink_set.release(old_page.memory, self.cursor.hyperlink_id);
-        // Zero the ID, it is invalid now and style changes below may
-        // run integrity checks. We still have self.cursor.hyperlink to
-        // rebuild this later.
+        self.cursor.hyperlink = null;
         self.cursor.hyperlink_id = 0;
     }
 
@@ -1650,12 +1653,7 @@ inline fn cursorChangePin(self: *Screen, new: Pin) void {
     }
 
     // On the new page, we need to migrate our hyperlink
-    if (self.cursor.hyperlink) |link| {
-        // startHyperlink will try to free old hyperlinks, so set this
-        // to null. We free it ourselves later since we're doing some
-        // ref-counting shenanigans in this function.
-        self.cursor.hyperlink = null;
-
+    if (old_hyperlink_) |link| {
         // Re-add
         self.startHyperlink(link.uri, switch (link.id) {
             .explicit => |v| v,
@@ -5175,6 +5173,77 @@ test "Screen: cursorAbsolute across pages preserves style" {
             s.cursor.style_id,
         );
         try testing.expect(styleval.flags.bold);
+    }
+}
+
+test "Screen: cursorAbsolute with hyperlink to page with full styles" {
+    // Migrating the cursor style to the new page has to make room for the
+    // style, either by growing the page or by splitting it once the page is
+    // at its maximum style capacity. The hyperlink must survive both.
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    for ([_]enum { grow, split }{ .grow, .split }) |case| {
+        var s = try init(testing.io, alloc, .{
+            .cols = 10,
+            .rows = 3,
+            .max_scrollback_bytes = 1,
+        });
+        defer s.deinit();
+
+        // Scroll until the cursor is on a second page, with the rest of the
+        // active area still on the first.
+        var dst = s.cursor.page_pin.node;
+        for (0..dst.page().capacity.rows) |_| try s.cursorDownOrScroll();
+        try testing.expect(dst != s.cursor.page_pin.node);
+
+        if (case == .split) while (s.increaseCapacity(dst, .styles)) |node| {
+            dst = node;
+        } else |err| try testing.expectEqual(error.OutOfSpace, err);
+
+        // Fill up the styles of the first page.
+        {
+            const page = dst.page();
+            page.pauseIntegrityChecks(true);
+            defer page.pauseIntegrityChecks(false);
+            var n: u24 = 1;
+            while (page.styles.add(
+                page.memory,
+                .{ .bg_color = .rgb(@bitCast(n)) },
+            )) |_| n += 1 else |_| {}
+        }
+        const dst_rows = dst.rows();
+
+        try s.setAttribute(.{ .bold = {} });
+        try s.startHyperlink("https://example.com/", "id");
+        const src = s.cursor.page_pin.node;
+
+        s.cursorAbsolute(1, 1);
+
+        const node = s.cursor.page_pin.node;
+        const page = node.page();
+        try testing.expect(node != src);
+        try testing.expect(node != dst);
+        try testing.expectEqual(case == .split, node.rows() < dst_rows);
+
+        // The old page must not have any references left.
+        try testing.expectEqual(0, src.page().hyperlink_set.count());
+
+        // The style and hyperlink must both be valid in the new page.
+        try testing.expect(page.styles.get(
+            page.memory,
+            s.cursor.style_id,
+        ).flags.bold);
+        try testing.expectEqualStrings("https://example.com/", s.cursor.hyperlink.?.uri);
+        try testing.expectEqualStrings("id", s.cursor.hyperlink.?.id.explicit);
+        try testing.expectEqual(1, page.hyperlink_set.refCount(
+            page.memory,
+            s.cursor.hyperlink_id,
+        ));
+
+        s.endHyperlink();
+        try testing.expectEqual(0, page.hyperlink_set.count());
+        page.assertIntegrity();
     }
 }
 
