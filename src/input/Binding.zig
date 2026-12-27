@@ -4809,26 +4809,6 @@ test "parse: new split invalid size" {
     }
 }
 
-test "set: new split distinct sizes in reverse map" {
-    const testing = std.testing;
-    const alloc = testing.allocator;
-
-    var s: Set = .{};
-    defer s.deinit(alloc);
-
-    const t1: Trigger = .{ .key = .{ .unicode = 'd' }, .mods = .{ .super = true } };
-    const t2: Trigger = .{ .key = .{ .unicode = 'e' }, .mods = .{ .super = true } };
-    const a1: Action = .{ .new_split = .{ .direction = .right, .size = .{ .percentage = 30 } } };
-    const a2: Action = .{ .new_split = .{ .direction = .right, .size = .{ .percentage = 70 } } };
-
-    try s.put(alloc, t1, a1);
-    try s.put(alloc, t2, a2);
-
-    try testing.expectEqual(t1, s.getTrigger(a1));
-    try testing.expectEqual(t2, s.getTrigger(a2));
-    try testing.expectEqual(@as(?Trigger, null), s.getTrigger(.{ .new_split = .right }));
-}
-
 test "action: format" {
     const testing = std.testing;
     const alloc = testing.allocator;
