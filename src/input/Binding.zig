@@ -629,9 +629,9 @@ pub const Action = union(enum) {
     /// Only implement on Linux.
     set_window_title: []const u8,
 
-    /// Create a new split in the specified direction.
+    /// Create a new split in the specified direction, with an optional size.
     ///
-    /// Valid arguments:
+    /// Valid direction arguments:
     ///
     ///   - `right`, `down`, `left`, `up`
     ///
@@ -643,6 +643,10 @@ pub const Action = union(enum) {
     ///     For example, if the parent split is currently wider than it is tall,
     ///     then a left-right split would be created, and vice versa.
     ///
+    /// An optional size can be specified after the direction.
+    /// The size must be a whole percentage between `1%` and `99%`
+    /// of the surface being split. If omitted, the new split takes 50% of the
+    /// available space.
     new_split: NewSplit,
 
     /// Focus on a split either in the specified direction (`right`, `down`,
@@ -1066,6 +1070,7 @@ pub const Action = union(enum) {
 
     pub const NewSplit = struct {
         direction: Direction,
+        size: ?Size = null,
 
         pub const Direction = enum {
             right,
@@ -1073,6 +1078,34 @@ pub const Action = union(enum) {
             left,
             up,
             auto, // splits along the larger direction
+        };
+
+        /// Size of the newly created split relative to the surface being split.
+        pub const Size = union(enum) {
+            percentage: u8,
+
+            pub fn parse(input: []const u8) !Size {
+                if (std.mem.endsWith(u8, input, "%")) {
+                    const num = input[0 .. input.len - "%".len];
+                    for (num) |c| {
+                        if (!std.ascii.isDigit(c)) return Error.InvalidFormat;
+                    }
+                    const percentage = try Binding.Action.parseInt(u8, num);
+                    if (percentage == 0 or percentage >= 100) return Error.InvalidFormat;
+                    return .{ .percentage = percentage };
+                }
+
+                return Error.InvalidFormat;
+            }
+
+            pub fn format(
+                self: Size,
+                writer: *std.Io.Writer,
+            ) std.Io.Writer.Error!void {
+                switch (self) {
+                    .percentage => |v| try writer.print("{d}%", .{v}),
+                }
+            }
         };
 
         pub const right: NewSplit = .{ .direction = .right };
@@ -1084,11 +1117,19 @@ pub const Action = union(enum) {
         pub const default: NewSplit = .auto;
 
         pub fn parse(param: []const u8) !NewSplit {
-            return .{
+            const idx = std.mem.indexOfScalar(u8, param, ',') orelse return .{
                 .direction = try Binding.Action.parseEnum(
                     Direction,
                     param,
                 ),
+            };
+
+            return .{
+                .direction = try Binding.Action.parseEnum(
+                    Direction,
+                    param[0..idx],
+                ),
+                .size = try Size.parse(param[idx + 1 ..]),
             };
         }
 
@@ -1102,6 +1143,9 @@ pub const Action = union(enum) {
 
         pub fn format(self: NewSplit, writer: *std.Io.Writer) std.Io.Writer.Error!void {
             try writer.print("{t}", .{self.direction});
+            if (self.size) |size| {
+                try writer.print(",{f}", .{size});
+            }
         }
     };
 
@@ -4694,6 +4738,95 @@ test "parse: write screen file invalid" {
     try testing.expectError(Error.InvalidFormat, parseSingle(
         "a=write_screen_file:copy,html,extra",
     ));
+}
+
+test "parse: new split with percentage" {
+    const testing = std.testing;
+
+    {
+        const binding = try parseSingle("a=new_split:left,30%");
+        try testing.expect(binding.action == .new_split);
+        try testing.expectEqual(Action.NewSplit{
+            .direction = .left,
+            .size = .{ .percentage = 30 },
+        }, binding.action.new_split);
+    }
+    {
+        const binding = try parseSingle("a=new_split:auto,1%");
+        try testing.expect(binding.action == .new_split);
+        try testing.expectEqual(Action.NewSplit{
+            .direction = .auto,
+            .size = .{ .percentage = 1 },
+        }, binding.action.new_split);
+    }
+    {
+        const binding = try parseSingle("a=new_split:down,99%");
+        try testing.expect(binding.action == .new_split);
+        try testing.expectEqual(Action.NewSplit{
+            .direction = .down,
+            .size = .{ .percentage = 99 },
+        }, binding.action.new_split);
+    }
+}
+
+test "parse: new split format as string" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const cases = [_]struct {
+        input: []const u8,
+        expected: []const u8,
+    }{
+        .{ .input = "a=new_split:left", .expected = "new_split:left" },
+        .{ .input = "a=new_split:right,30%", .expected = "new_split:right,30%" },
+        .{ .input = "a=new_split:auto,50%", .expected = "new_split:auto,50%" },
+    };
+
+    for (cases) |c| {
+        var buf: std.Io.Writer.Allocating = .init(alloc);
+        defer buf.deinit();
+        const binding = try parseSingle(c.input);
+        try binding.action.format(&buf.writer);
+        try testing.expectEqualStrings(c.expected, buf.written());
+    }
+}
+
+test "parse: new split invalid size" {
+    const testing = std.testing;
+
+    const invalid = [_][]const u8{
+        "a=new_split:left,",
+        "a=new_split:left,%",
+        "a=new_split:left,30",
+        "a=new_split:left,0%",
+        "a=new_split:left,100%",
+        "a=new_split:left,33.5%",
+        "a=new_split:left,30px",
+    };
+
+    for (invalid) |input| {
+        try testing.expectError(Error.InvalidFormat, parseSingle(input));
+    }
+}
+
+test "set: new split distinct sizes in reverse map" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var s: Set = .{};
+    defer s.deinit(alloc);
+
+    const t1: Trigger = .{ .key = .{ .unicode = 'd' }, .mods = .{ .super = true } };
+    const t2: Trigger = .{ .key = .{ .unicode = 'e' }, .mods = .{ .super = true } };
+    const a1: Action = .{ .new_split = .{ .direction = .right, .size = .{ .percentage = 30 } } };
+    const a2: Action = .{ .new_split = .{ .direction = .right, .size = .{ .percentage = 70 } } };
+
+    try s.put(alloc, t1, a1);
+    try s.put(alloc, t2, a2);
+
+    try testing.expectEqual(t1, s.getTrigger(a1));
+    try testing.expectEqual(t2, s.getTrigger(a2));
+    try testing.expectEqual(@as(?Trigger, null), s.getTrigger(.{ .new_split = .right }));
 }
 
 test "action: format" {

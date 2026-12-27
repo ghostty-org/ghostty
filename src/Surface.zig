@@ -5564,7 +5564,9 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                     else
                         .down,
                 },
-                .ratio = 0.5,
+                .ratio = if (split.size) |size| switch (size) {
+                    .percentage => |v| @as(f32, @floatFromInt(v)) / 100.0,
+                } else 0.5,
             },
         ),
 
