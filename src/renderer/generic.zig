@@ -1125,6 +1125,18 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             };
         };
 
+        /// Returns true if custom shaders are animating, meaning every
+        /// draw must render because the time uniform changes. This is
+        /// gated by configuration and focus.
+        fn customShaderAnimating(self: *const Self) bool {
+            if (!self.has_custom_shaders) return false;
+            return switch (self.config.custom_shader_animation) {
+                .false => false,
+                .always => true,
+                .true => self.focused,
+            };
+        }
+
         /// The soonest animation wake this renderer needs, if any:
         /// custom shader animation wants continuous draw-only wakes
         /// at draw_interval_ms while active, and a running Kitty
@@ -1134,16 +1146,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         ///
         /// Must be called on the render thread.
         pub fn animationWake(self: *const Self) ?AnimationWake {
-            // Custom shaders animate by redrawing on a fixed cadence,
-            // gated by configuration and focus.
-            const shader_delay: ?u64 = shader: {
-                if (!self.has_custom_shaders) break :shader null;
-                break :shader switch (self.config.custom_shader_animation) {
-                    .false => null,
-                    .always => draw_interval_ms,
-                    .true => if (self.focused) draw_interval_ms else null,
-                };
-            };
+            // Custom shaders animate by redrawing on a fixed cadence.
+            const shader_delay: ?u64 = if (self.customShaderAnimating())
+                draw_interval_ms
+            else
+                null;
 
             // Kitty animations tick during updateFrame; between
             // updates the deadline is absolute on the animation
@@ -1303,10 +1310,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             const should_run =
                 // Non-visible windows never vsync
                 self.visible and
-                // Only vsync if we have cell or image changes or animation
+                // Only vsync if we have cell or image changes or an animating
+                // custom shader. Kitty animations don't need vsync between
+                // frames because the animation timer wakes us for each one.
                 (self.cells_rebuilt or
                     self.images_rebuilt or
-                    self.animationWake() != null);
+                    self.customShaderAnimating());
 
             display_link.setRunning(should_run);
         }
@@ -1789,14 +1798,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // Conditions under which we need to draw the frame, otherwise we
             // don't need to since the previous frame should be identical.
             //
-            // While any animation is in progress (a pending animation wake)
-            // every draw must actually render.
+            // While custom shaders are animating every draw must actually
+            // render. Kitty animations set `images_rebuilt` when a new
+            // frame is due, so they don't need to be checked here.
             const needs_redraw =
                 size_changed or
                 swap_chain_rebuilt or
                 self.cells_rebuilt or
                 self.images_rebuilt or
-                self.animationWake() != null or
+                self.customShaderAnimating() or
                 sync;
 
             if (!needs_redraw) {
