@@ -4347,7 +4347,9 @@ final class Switchboard {
                 e.name = SBScreen.strip(name)
                 e.custom_name = true
                 // The conversation's /rename name now is an old one: only a new /rename renames it again.
-                if let t = agentTitle(e) { e.rename_seen = t }
+                // Antigravity's name could not be read just now: forget the old one, so the first one
+                // read later is taken as seen (followRename) and does not undo the name you gave.
+                if let t = agentTitle(e) { e.rename_seen = t } else if e.agent == "agy" { e.rename_seen = nil }
             }
         }
         return (true, "Saved.")

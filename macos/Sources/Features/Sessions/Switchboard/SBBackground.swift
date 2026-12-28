@@ -330,11 +330,89 @@ enum SBBackground {
         return active.list.first(where: { family.contains($0.pid) })?.sid
     }
 
-    /// Antigravity's own name for a conversation on this Mac (its /rename), from its
-    /// conversation_summaries.db. Read again only when that file changes.
-    nonisolated(unsafe) private static var agyTitles: (at: Double, titles: [String: String]) = (0, [:])
+    /// Antigravity's own name for a conversation on this Mac (its /rename). Its annotations file
+    /// first: Antigravity writes a /rename there at once, while a long-running Antigravity can
+    /// keep the old title in conversation_summaries.db for days. Then the summaries database.
     static func agyTitle(_ sid: String?) -> String? {
         guard let sid else { return nil }
+        return agyAnnotationTitle(sid) ?? agySummaryTitle(sid)
+    }
+
+    /// The title in ~/.gemini/antigravity-cli/annotations/<id>.pbtxt (`title:"…"`, protobuf text
+    /// format). Read again only when that file changes.
+    nonisolated(unsafe) private static var agyAnnotations: [String: (at: Double, title: String?)] = [:]
+    static func agyAnnotationTitle(_ sid: String) -> String? {
+        guard isUUID(sid) else { return nil }
+        let path = SBPaths.home + "/.gemini/antigravity-cli/annotations/" + sid + ".pbtxt"
+        guard let at = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 else { return nil }
+        lock.lock()
+        let cached = agyAnnotations[sid]
+        lock.unlock()
+        if let cached, cached.at == at { return cached.title }
+        guard let data = FileManager.default.contents(atPath: path) else { return nil }
+        let title = pbtxtString([UInt8](data), field: "title")?
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let t = (title?.isEmpty ?? true) ? nil : title
+        lock.lock()
+        agyAnnotations[sid] = (at, t)
+        lock.unlock()
+        return t
+    }
+
+    /// The string value of a top-level `field:"…"` in protobuf text format, with its escapes
+    /// (\" \\ \' \n \r \t, octal \ooo and hex \xHH bytes of UTF-8) undone.
+    static func pbtxtString(_ b: [UInt8], field: String) -> String? {
+        let key = [UInt8](field.utf8)
+        var i = 0
+        while i < b.count {
+            // The field name (not the end of a longer name: "subtitle"), then spaces, ':' and '"'.
+            let p = i > 0 ? b[i - 1] : 0x20
+            let wordBefore = (0x30...0x39).contains(p) || (0x41...0x5A).contains(p) || (0x61...0x7A).contains(p) || p == 0x5F
+            if !wordBefore, i + key.count < b.count, Array(b[i..<(i + key.count)]) == key {
+                var j = i + key.count
+                while j < b.count, b[j] == 0x20 { j += 1 }
+                if j < b.count, b[j] == 0x3A {
+                    j += 1
+                    while j < b.count, b[j] == 0x20 { j += 1 }
+                    if j < b.count, b[j] == 0x22 {
+                        j += 1
+                        var out: [UInt8] = []
+                        while j < b.count, b[j] != 0x22 {
+                            if b[j] == 0x5C, j + 1 < b.count {
+                                j += 1
+                                let c = b[j]
+                                switch c {
+                                case 0x6E: out.append(0x0A); j += 1
+                                case 0x72: out.append(0x0D); j += 1
+                                case 0x74: out.append(0x09); j += 1
+                                case 0x78:   // \xHH
+                                    var v = 0, n = 0
+                                    j += 1
+                                    while n < 2, j < b.count, let d = Int(String(UnicodeScalar(b[j])), radix: 16) { v = v * 16 + d; j += 1; n += 1 }
+                                    out.append(UInt8(v & 0xFF))
+                                case 0x30...0x37:   // \ooo
+                                    var v = 0, n = 0
+                                    while n < 3, j < b.count, (0x30...0x37).contains(b[j]) { v = v * 8 + Int(b[j] - 0x30); j += 1; n += 1 }
+                                    out.append(UInt8(v & 0xFF))
+                                default: out.append(c); j += 1
+                                }
+                            } else {
+                                out.append(b[j]); j += 1
+                            }
+                        }
+                        return String(decoding: out, as: UTF8.self)
+                    }
+                }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// The title in Antigravity's conversation_summaries.db. Read again only when that file
+    /// changes, and on the next look when it could not be read.
+    nonisolated(unsafe) private static var agyTitles: (at: Double, titles: [String: String]) = (0, [:])
+    static func agySummaryTitle(_ sid: String) -> String? {
         let db = SBPaths.home + "/.gemini/antigravity-cli/conversation_summaries.db"
         let at = [db, db + "-wal"].compactMap {
             (try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date)?.timeIntervalSince1970
@@ -345,20 +423,35 @@ enum SBBackground {
         lock.unlock()
         if cached.at == at { return cached.titles[sid] }
         var found: [String: String] = [:]
-        var handle: OpaquePointer?
-        if sqlite3_open_v2(db, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
+        var complete = false
+        func read(_ path: String, _ flags: Int32) {
+            found = [:]
+            var handle: OpaquePointer?
+            defer { sqlite3_close(handle) }
+            guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK else { return }
             sqlite3_busy_timeout(handle, 500)
             var stmt: OpaquePointer?
-            if sqlite3_prepare_v2(handle, "select conversation_id, title from conversation_summaries where title != ''", -1, &stmt, nil) == SQLITE_OK {
-                while sqlite3_step(stmt) == SQLITE_ROW {
-                    guard let a = sqlite3_column_text(stmt, 0), let b = sqlite3_column_text(stmt, 1) else { continue }
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(handle, "select conversation_id, title from conversation_summaries where title != ''", -1, &stmt, nil) == SQLITE_OK else { return }
+            var rc = sqlite3_step(stmt)
+            while rc == SQLITE_ROW {
+                if let a = sqlite3_column_text(stmt, 0), let b = sqlite3_column_text(stmt, 1) {
                     let title = String(cString: b).split(whereSeparator: \.isWhitespace).joined(separator: " ")
                     if !title.isEmpty { found[String(cString: a)] = title }
                 }
+                rc = sqlite3_step(stmt)
             }
-            sqlite3_finalize(stmt)
+            complete = rc == SQLITE_DONE
         }
-        sqlite3_close(handle)
+        read(db, SQLITE_OPEN_READONLY)
+        // A WAL database whose -wal and -shm files are gone (Antigravity's SQLite deletes them when
+        // it closes) does not open read-only: "unable to open database file", nearly every time.
+        // Then all of it is in the database file itself: read that file as it is.
+        if !complete, !FileManager.default.fileExists(atPath: db + "-wal") {
+            read("file:" + db + "?immutable=1", SQLITE_OPEN_READONLY | SQLITE_OPEN_URI)
+        }
+        // Busy or not readable just now: the titles read before stay, and the next look tries again.
+        guard complete else { return cached.titles[sid] }
         lock.lock()
         agyTitles = (at, found)
         lock.unlock()

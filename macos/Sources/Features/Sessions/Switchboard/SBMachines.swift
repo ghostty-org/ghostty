@@ -973,6 +973,21 @@ for cid, title in c.execute("select conversation_id, title from conversation_sum
     if cid and title:
         print("title", cid, title)
 TITLES
+  # Its annotations file has a /rename at once (the database can keep the old title for days): last, so it wins.
+  ann="$AHOME/.gemini/antigravity-cli/annotations"
+  [ -d "$ann" ] && SB_ANN="$ann" python3 - 2>/dev/null <<'ANNOTATIONS'
+import codecs, os, re
+d = os.environ["SB_ANN"]
+files = sorted((f for f in os.listdir(d) if f.endswith(".pbtxt")), key=lambda f: os.path.getmtime(os.path.join(d, f)))[-300:]
+for f in files:
+    try:
+        m = re.search(rb'(?:^|[^A-Za-z0-9_])title\s*:\s*"((?:[^"\\]|\\.)*)"', open(os.path.join(d, f), "rb").read())
+        title = " ".join(codecs.escape_decode(m.group(1))[0].decode("utf-8", "replace").split()) if m else ""
+    except Exception:
+        continue
+    if title:
+        print("title", f[:-6], title)
+ANNOTATIONS
   ;;
 after)
   # A new Codex, Grok or Antigravity session (see the top): once it is at its prompt, /rename
