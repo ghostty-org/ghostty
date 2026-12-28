@@ -657,12 +657,47 @@ pub fn RefCountedSet(
             self.assertIntegrity(base, ctx);
         }
 
+        /// Delete all dead items currently in the table, invoking the
+        /// context's `deleted` callback for each one, and trim trailing
+        /// dead IDs from `next_id`. Returns true if any dead item was
+        /// removed from the table.
+        pub fn reapDead(self: *Self, base: anytype) bool {
+            return self.reapDeadContext(base, self.context);
+        }
+        pub fn reapDeadContext(self: *Self, base: anytype, ctx: Context) bool {
+            if (@as(usize, self.next_id - 1) == self.living) return false;
+
+            const items = self.items.ptr(base);
+            const table = self.table.ptr(base);
+            var reaped = false;
+
+            for (1..self.next_id) |id_usize| {
+                const id: Id = @intCast(id_usize);
+                if (items[id].meta.ref != 0) continue;
+
+                const bucket = items[id].meta.bucket;
+                if (bucket < self.layout.table_cap and table[bucket] == id) {
+                    self.deleteItem(base, id, ctx);
+                    reaped = true;
+                }
+            }
+
+            while (self.next_id > 1 and items[self.next_id - 1].meta.ref == 0) {
+                self.next_id -= 1;
+            }
+
+            return reaped;
+        }
+
         /// Find an item in the table and return its ID.
         /// If the item does not exist in the table, null is returned.
         pub fn lookup(self: *const Self, base: anytype, value: T) ?Id {
             return self.lookupContext(base, value, self.context);
         }
         pub fn lookupContext(self: *const Self, base: anytype, value: T, ctx: Context) ?Id {
+            return self.lookupContextAdapted(base, value, ctx);
+        }
+        pub fn lookupContextAdapted(self: *const Self, base: anytype, key: anytype, ctx: anytype) ?Id {
             // A zero-capacity set (a valid special case of Layout.init)
             // contains nothing and has a zero-size table, so we can't
             // probe it: table[0] would read whatever memory follows the
@@ -675,7 +710,7 @@ pub fn RefCountedSet(
             const table = self.table.ptr(base);
             const items = self.items.ptr(base);
 
-            const hash: u64 = ctx.hash(value);
+            const hash: u64 = ctx.hash(key);
 
             for (0..self.max_psl + 1) |i| {
                 const p: usize = @intCast((hash +% i) & self.layout.table_mask);
@@ -704,7 +739,7 @@ pub fn RefCountedSet(
                 // if it matches the value we're looking for.
                 if (item.meta.psl == i and
                     item.meta.ref > 0 and
-                    ctx.eql(value, item.value))
+                    ctx.eql(key, item.value))
                 {
                     return id;
                 }
