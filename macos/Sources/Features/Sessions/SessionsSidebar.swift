@@ -248,6 +248,10 @@ final class SessionsStore: ObservableObject {
         if mods == [.command, .shift], key == "b" {
             return once { SessionsDocPanes.shared.toggle(.board) }
         }
+        // ⌘⇧I: the Map (every session as a building on an island); the same key again closes it.
+        if mods == [.command, .shift], key == "i" {
+            return once { SessionsDocPanes.shared.toggle(.map) }
+        }
         // ⌘J: Conversation | Terminal for the session in front (also while the browser is
         // open: its note is ⌘⇧J). (Calvin, 2026-12-04: "Why not just command j? Make all the
         // keyboard commands as simple as possible.")
@@ -765,7 +769,7 @@ struct SessionsSidebarContainer<Content: View>: View {
             // width, so it always covers that place.
             // In this session (⌘I) next to it: its column directly left of the big browser, so both show.
             .overlay {
-                if panes.tool == nil || panes.tool == SBToolPage.Kind.board.rawValue || sessionBeside, let b = shownBrowser, b.big {
+                if panes.tool == nil || panes.tool == SBToolPage.Kind.board.rawValue || panes.tool == SBToolPage.Kind.map.rawValue || sessionBeside, let b = shownBrowser, b.big {
                     GeometryReader { geo in
                         let total = geo.size.width
                         let beside = sessionBeside
@@ -790,6 +794,9 @@ struct SessionsSidebarContainer<Content: View>: View {
             .overlay {
                 if panes.tool == SBToolPage.Kind.board.rawValue {
                     ToolPaneView(page: panes.toolPage(.board)) { panes.tool = nil }
+                } else if panes.tool == SBToolPage.Kind.map.rawValue {
+                    // ⌘⇧I: the Map takes the whole window too.
+                    ToolPaneView(page: panes.toolPage(.map)) { panes.tool = nil }
                 }
             }
     }

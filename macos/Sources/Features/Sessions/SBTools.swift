@@ -7,6 +7,8 @@ import WebKit
 ///
 /// - The Board (⌘⇧B): every session is a card in a column you name and order yourself (Now,
 ///   Waiting, Later…), so a session that waits for a deploy is parked, not forgotten.
+/// - The Map (⌘⇧I): every running session, here and on the other machines, as a little building
+///   on an island, one district per machine. Drag one to move it; it stays there (map.json).
 /// - In this session (⌘I): what the session in front works on: its topics, what is done and
 ///   open in each, the link to check, what was put off for later.
 ///
@@ -18,7 +20,7 @@ import WebKit
 /// the window in front, like the sidebar. The same key again closes it.
 @MainActor
 final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    enum Kind: String { case board, session, diff, file }
+    enum Kind: String { case board, session, diff, file, map }
     let kind: Kind
     let webView: WKWebView
     private var loaded = false
@@ -37,10 +39,13 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
     }
 
-    var title: String { kind == .board ? "Board" : kind == .diff ? "Changes" : kind == .file ? "File" : "In this session" }
+    var title: String { kind == .board ? "Board" : kind == .map ? "Map" : kind == .diff ? "Changes" : kind == .file ? "File" : "In this session" }
 
     /// The key that closes the page, for its header.
-    var closeKey: String { kind == .board ? "⌘⇧B" : kind == .diff || kind == .file ? "esc" : "⌘I" }
+    var closeKey: String { kind == .board ? "⌘⇧B" : kind == .map ? "⌘⇧I" : kind == .diff || kind == .file ? "esc" : "⌘I" }
+
+    /// The Board and the Map take the whole window (the sessions stay underneath).
+    var coversWindow: Bool { kind == .board || kind == .map }
 
     /// File: the file it shows (sent to the page when it is ready). A newer link wins over an
     /// older one that is still being read.
@@ -90,6 +95,10 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         guard loaded, let json = Switchboard.shared.currentJSON() else { return }
         var extra: [String: Any] = ["board": SBBoard.shared.json, "boardRev": SBBoard.shared.rev, "front": SessionsStore.shared.focusedSurfaceID ?? ""]
         extra["now"] = Int(Date().timeIntervalSince1970)
+        if kind == .map {
+            extra["map"] = SBMap.shared.json
+            extra["mapRev"] = SBMap.shared.rev
+        }
         guard let e = try? JSONSerialization.data(withJSONObject: extra) else { return }
         webView.evaluateJavaScript("window.SB && SB.setData(\(json), \(String(decoding: e, as: UTF8.self)))")
     }
@@ -116,9 +125,19 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             p.arguments = ["-a", app, top] + (file == top ? [] : [file])
             try? p.run()
         case "open":
-            // Go to that session. The Board covers the window, so it steps aside.
-            if kind == .board, SessionsDocPanes.shared.tool == Kind.board.rawValue { SessionsDocPanes.shared.tool = nil }
+            // Go to that session. The Board and the Map cover the window, so they step aside.
+            if coversWindow, SessionsDocPanes.shared.tool == kind.rawValue { SessionsDocPanes.shared.tool = nil }
             if let k = body["k"] as? String { store.open(key: k, via: "the \(title.lowercased())") }
+        case "peerOpen":
+            // The Map: a session of another machine. Its conversation shows in place of the
+            // terminal, as a click on its row in the sidebar does.
+            guard let k = body["k"] as? String, SBPeers.isPeer(k) else { return }
+            if coversWindow, SessionsDocPanes.shared.tool == kind.rawValue { SessionsDocPanes.shared.tool = nil }
+            SessionSwitchLog.because("the \(title.lowercased()): open a session of another machine")
+            SBPeers.shared.open(k)
+        case "map":
+            // The Map: where each session stands (the page sends all of it after a drag or a new spot).
+            if let state = body["map"] as? [String: Any] { SBMap.shared.save(state) }
         case "board":
             if let state = body["board"] as? [String: Any] {
                 SBBoard.shared.save(state)
@@ -367,6 +386,7 @@ final class SBBoard {
     /// the Board page is not open (the page does the same when it loads).
     /// It runs while the sessions are read, so it only saves: the sidebar hears of it after that.
     func follow(_ old: String, to new: String) {
+        SBMap.shared.follow(old, to: new)
         var cards = (json["cards"] as? [String: Any]) ?? [:]
         guard old != new, let c = cards[old], cards[new] == nil else { return }
         cards[new] = c
@@ -404,6 +424,63 @@ final class SBBoard {
     }
 }
 
+/// The Map's spots (map.json in Switchboard's data folder): for each session key, the tile it
+/// stands on ("x", "y") and when it got there ("t"). The page places new sessions and sends the
+/// whole of it back after a change; Switchboard keeps it and gives it to the page.
+@MainActor
+final class SBMap {
+    static let shared = SBMap()
+    static var path: String { SBPaths.data + "/map.json" }
+    private(set) var json: [String: Any]
+    /// Goes up with each save. The page drops a map older than its own last change.
+    private(set) var rev = 0
+
+    private init() {
+        if let d = FileManager.default.contents(atPath: Self.path),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], j["pos"] is [String: Any] {
+            json = j
+        } else {
+            json = ["pos": [String: Any]()]
+        }
+    }
+
+    /// Only what a map has: whole tiles by session key, at most 3,000 (the oldest go first).
+    func save(_ state: [String: Any]) {
+        rev += 1
+        var pos: [String: [String: Int]] = [:]
+        for (k, v) in (state["pos"] as? [String: Any]) ?? [:] {
+            guard !k.isEmpty, k.count <= 200, let p = v as? [String: Any],
+                  let x = (p["x"] as? NSNumber)?.doubleValue, let y = (p["y"] as? NSNumber)?.doubleValue,
+                  x.isFinite, y.isFinite, abs(x) < 100_000, abs(y) < 100_000 else { continue }
+            pos[k] = ["x": Int(x.rounded()), "y": Int(y.rounded()), "t": (p["t"] as? NSNumber)?.intValue ?? 0]
+        }
+        if pos.count > 3000 {
+            let keep = pos.sorted { ($0.value["t"] ?? 0) > ($1.value["t"] ?? 0) }.prefix(3000)
+            pos = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+        json = ["pos": pos]
+        write()
+    }
+
+    /// A session's key changed (its conversation id arrived): its spot goes with it.
+    func follow(_ old: String, to new: String) {
+        var pos = (json["pos"] as? [String: Any]) ?? [:]
+        guard old != new, let p = pos[old], pos[new] == nil else { return }
+        pos[new] = p
+        pos[old] = nil
+        json["pos"] = pos
+        rev += 1
+        write()
+    }
+
+    private func write() {
+        let path = Self.path
+        if let d = try? JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]) {
+            SBFiles.queue.async { _ = SBFiles.writeAtomic(d, path) }
+        }
+    }
+}
+
 extension SessionsDocPanes {
     /// The tool pages, made when first opened.
     private static var made: [SBToolPage.Kind: SBToolPage] = [:]
@@ -431,8 +508,8 @@ extension SessionsDocPanes {
         guard tool != nil else { return }
         let page = toolPage(kind)
         page.push()
-        // The Board takes the whole window: it gets the keyboard (esc closes it).
-        if kind == .board {
+        // The Board and the Map take the whole window: they get the keyboard (esc closes them).
+        if page.coversWindow {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 page.webView.window?.makeFirstResponder(page.webView)
             }

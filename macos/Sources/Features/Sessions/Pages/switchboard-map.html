@@ -1,0 +1,793 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Map</title>
+<link rel="stylesheet" href="switchboard-tools.css">
+<style>
+/* The Map (⌘⇧I): every running session as a little building on an island, one district per
+   machine. Drag a building to move it (it stays there: map.json); click it to go to it.
+   Labels show the whole name and never move or change on hover (Calvin, 2026-12-27: "don't
+   truncate ... when I'm hovering over it, they jump ... it's weird and jumpy"). */
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg)}
+#cv{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+body.over #cv{cursor:pointer}
+body.moving #cv,body.moving *{cursor:grabbing!important;user-select:none;-webkit-user-select:none}
+.bar{position:absolute;top:10px;left:12px;right:12px;display:flex;gap:8px;align-items:center;pointer-events:none}
+.bar > *{pointer-events:auto}
+.hint{font-size:12.5px;color:var(--ink2);background:color-mix(in srgb,var(--surface) 90%,transparent);border:1px solid var(--line);border-radius:8px;padding:5px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.hint kbd{font:600 11px ui-monospace,SFMono-Regular,monospace;border:1px solid var(--line2);border-radius:4px;padding:0 4px;color:var(--ink2)}
+.fit{flex:none;border:1px solid var(--line2);background:var(--surface);color:var(--ink2);border-radius:8px;height:30px;padding:0 11px;font-size:13px;font-weight:600;cursor:pointer}
+.fit:hover{border-color:var(--accent);color:var(--ink)}
+.tip{position:absolute;z-index:5;pointer-events:none;background:var(--surface);color:var(--ink);border:1px solid var(--line2);border-radius:10px;box-shadow:0 10px 28px oklch(0% 0 0/28%);padding:9px 12px;font-size:12.5px;line-height:1.45;width:max-content;max-width:300px;display:none}
+.tip .nm{font-weight:700;font-size:13.5px;overflow-wrap:anywhere}
+.tip .st{font-weight:700}
+.tip .ln{color:var(--muted);overflow-wrap:anywhere}
+.tip .now{color:var(--ink2);overflow-wrap:anywhere}
+.empty{position:absolute;inset:0;display:none;align-items:center;justify-content:center;color:var(--muted);font-size:15px;pointer-events:none}
+</style></head>
+<body>
+<canvas id="cv"></canvas>
+<div class="bar"><span class="hint" id="hint"></span><button class="fit" id="fit" title="Show every session (F)">Fit</button></div>
+<div class="tip" id="tip"></div>
+<div class="empty" id="empty">No sessions are running.</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const bridge = (type, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({type, ...d}) } catch (e) {} };
+
+// ---------- The grid ----------
+// Isometric tiles, 64 × 32 px at zoom 1. gx runs down-right on screen, gy down-left.
+const HW = 32, HH = 16;
+const iso = (gx, gy) => ({x: (gx - gy) * HW, y: (gx + gy) * HH});
+const unIso = (x, y) => ({gx: (x / HW + y / HH) / 2, gy: (y / HH - x / HW) / 2});
+const HERE = 'This Mac';
+function hash(v){ const t = String(v); let h = 2166136261; for (let i = 0; i < t.length; i++){ h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+
+// ---------- Day (light) and night (dark) ----------
+const THEMES = {
+  day: {night: false, water: '#79c6ea', wave: 'rgba(255,255,255,0.55)', sand: '#f1e2a8', cliff: '#c99c63', cliffDark: '#ab7f4c',
+    grass: ['#a8d977', '#93cfa2', '#c4d97a', '#9fd08a', '#b6cf86', '#8fcf9c'], wall: '#fbf3e4', window: '#8ec9e6', lit: '#ffd46b',
+    shadow: 'rgba(40,70,40,0.2)', tree: '#5fb352', treeDark: '#3f9440', pine: '#3d9a5b', trunk: '#8d5d36', smoke: '235,235,240',
+    label: '#1f2937', labelMuted: '#6b7280', labelBg: 'rgba(255,255,255,0.92)', labelBgStrong: '#ffffff', labelRing: 'rgba(31,41,55,0.8)',
+    district: '#ffffff', districtStroke: 'rgba(31,41,55,0.6)', ring: '#2D5BE3', stone: '#cfd4dc'},
+  night: {night: true, water: '#14294a', wave: 'rgba(160,200,255,0.25)', sand: '#6b6650', cliff: '#4a3d33', cliffDark: '#3a2f28',
+    grass: ['#2b5440', '#24494f', '#3c5434', '#2b4d3d', '#3a4a3a', '#23504a'], wall: '#8d89a8', window: '#3a4a66', lit: '#ffd46b',
+    shadow: 'rgba(0,0,0,0.32)', tree: '#2f6b46', treeDark: '#24563a', pine: '#24583f', trunk: '#5a4033', smoke: '190,195,215',
+    label: '#f3f4f6', labelMuted: '#a3a3aa', labelBg: 'rgba(22,22,26,0.88)', labelBgStrong: '#1E1E23', labelRing: 'rgba(255,212,107,0.95)',
+    district: '#f8fafc', districtStroke: 'rgba(0,0,0,0.65)', ring: '#7FA2FF', stone: '#7c7f93'},
+};
+const ROOFS = ['#e0644f', '#5b8fd6', '#3aa47a', '#9a6fd1', '#e8894a', '#d9558b'];
+const dark = matchMedia('(prefers-color-scheme: dark)');
+let theme = dark.matches ? THEMES.night : THEMES.day;
+dark.addEventListener('change', () => { theme = dark.matches ? THEMES.night : THEMES.day; layoutGround(); dirty = true; });
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function shade(color, amount){
+  const [r, g, b] = color.startsWith('#') ? [0, 8, 16].map(bits => (parseInt(color.slice(1), 16) >> (16 - bits)) & 255) : color.match(/\d+/g).map(Number);
+  const f = c => Math.max(0, Math.min(255, Math.round(amount >= 0 ? c + (255 - c) * amount : c * (1 + amount))));
+  return `rgb(${f(r)},${f(g)},${f(b)})`;
+}
+
+// ---------- Drawing parts (after the Simplero World page's sprites) ----------
+function poly(ctx, pts, fill, stroke){
+  ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  ctx.closePath();
+  if (fill){ ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke){ ctx.strokeStyle = stroke; ctx.stroke(); }
+}
+// The corners of a footprint a × b tiles (half sizes) around (x, y), raised by h.
+function corners(x, y, a, b, h = 0){
+  return {n: [x - HW * a + HW * b, y - HH * a - HH * b - h], e: [x + HW * a + HW * b, y + HH * a - HH * b - h],
+          s: [x + HW * a - HW * b, y + HH * a + HH * b - h], w: [x - HW * a - HW * b, y - HH * a + HH * b - h]};
+}
+function box(ctx, x, y, a, b, h, color, z = 0){
+  const lo = corners(x, y, a, b, z), hi = corners(x, y, a, b, z + h);
+  poly(ctx, [lo.w, lo.s, hi.s, hi.w], shade(color, -0.12));
+  poly(ctx, [lo.s, lo.e, hi.e, hi.s], shade(color, -0.26));
+  poly(ctx, [hi.n, hi.e, hi.s, hi.w], color);
+  return hi;
+}
+function onFace(side, x, y, a, b, h, u, v){
+  const c = corners(x, y, a, b);
+  const [p, q] = side === 'left' ? [c.w, c.s] : [c.s, c.e];
+  return [p[0] + (q[0] - p[0]) * u, p[1] + (q[1] - p[1]) * u - h * v];
+}
+function quadOn(ctx, side, x, y, a, b, h, u0, u1, v0, v1, fill){
+  poly(ctx, [onFace(side, x, y, a, b, h, u0, v0), onFace(side, x, y, a, b, h, u1, v0), onFace(side, x, y, a, b, h, u1, v1), onFace(side, x, y, a, b, h, u0, v1)], fill);
+}
+function windows(ctx, x, y, a, b, h, rows, cols, side, lit){
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++){
+    const u0 = (c + 0.3) / cols, v0 = (r + 0.35) / (rows + 0.4);
+    quadOn(ctx, side, x, y, a, b, h, u0, u0 + 0.4 / cols, v0, v0 + 0.32 / rows, lit ? theme.lit : theme.window);
+  }
+}
+function glow(ctx, x, y, r, color){
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, color); g.addColorStop(1, 'rgba(255,200,90,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+}
+function gable(ctx, x, y, a, b, h, rise, color){
+  const c = corners(x, y, a + 0.08, b + 0.08, h);
+  const r1 = [(c.n[0] + c.w[0]) / 2, (c.n[1] + c.w[1]) / 2 - rise], r2 = [(c.e[0] + c.s[0]) / 2, (c.e[1] + c.s[1]) / 2 - rise];
+  poly(ctx, [c.n, c.e, r2, r1], shade(color, 0.12));
+  poly(ctx, [c.w, c.s, r2, r1], color);
+  poly(ctx, [c.s, c.e, r2], shade(color, -0.22));
+}
+function pyramid(ctx, x, y, a, b, h, rise, color){
+  const c = corners(x, y, a + 0.06, b + 0.06, h), top = [x, y - h - rise];
+  poly(ctx, [c.w, c.s, top], color);
+  poly(ctx, [c.s, c.e, top], shade(color, -0.2));
+}
+function groundShadow(ctx, x, y, rx){
+  ctx.fillStyle = theme.shadow; ctx.beginPath(); ctx.ellipse(x + 4, y + 3, rx, rx / 2, 0, 0, Math.PI * 2); ctx.fill();
+}
+
+const SHIRTS = ['#e76f51', '#2a9d8f', '#e9c46a', '#6c8ae4', '#c77dff', '#f28482', '#43aa8b', '#f4a261'];
+const HATS = ['#264653', '#d62828', '#f77f00', '#5e60ce', '#2b9348', '#9d4edd', '#ff006e', '#3a86ff'];
+const SKIN = ['#f5d0b0', '#e8b48f', '#c68a62', '#a8714b', '#7d5236', '#f1c7a3'];
+// A little person: legs swing while walking, a cheer bounces, a wave raises an arm.
+function person(ctx, id, x, y, t, {walking = false, wave = false, carry = false} = {}){
+  const h = hash(id), phase = t * 9 + (h % 7);
+  const bounce = walking ? Math.abs(Math.sin(phase)) * 1.6 : wave ? Math.abs(Math.sin(t * 5)) * 3 : 0;
+  ctx.fillStyle = theme.shadow; ctx.beginPath(); ctx.ellipse(x, y, 5, 2.4, 0, 0, Math.PI * 2); ctx.fill();
+  const by = y - bounce;
+  ctx.strokeStyle = theme.night ? '#2b2f45' : '#3d405b'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+  const swing = walking ? Math.sin(phase) * 2.2 : 0;
+  ctx.beginPath(); ctx.moveTo(x - 1.6, by - 7); ctx.lineTo(x - 1.6 + swing, by - 1); ctx.moveTo(x + 1.6, by - 7); ctx.lineTo(x + 1.6 - swing, by - 1); ctx.stroke();
+  const shirt = SHIRTS[h % SHIRTS.length];
+  ctx.fillStyle = shirt; ctx.beginPath(); ctx.roundRect(x - 4, by - 15, 8, 9, 3); ctx.fill();
+  if (wave){
+    const lift = Math.sin(t * 8) * 3;
+    ctx.strokeStyle = shirt; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x + 3.5, by - 13); ctx.lineTo(x + 7 + lift * 0.3, by - 21 + lift); ctx.stroke();
+  }
+  if (carry){ ctx.fillStyle = '#c98b52'; ctx.fillRect(x + 2.5, by - 12, 6, 5); ctx.strokeStyle = '#7a5032'; ctx.lineWidth = 0.8; ctx.strokeRect(x + 2.5, by - 12, 6, 5); }
+  ctx.fillStyle = SKIN[(h >> 3) % SKIN.length]; ctx.beginPath(); ctx.arc(x, by - 18.5, 3.8, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = HATS[(h >> 5) % HATS.length]; ctx.beginPath(); ctx.arc(x, by - 19.5, 3.9, Math.PI, 0); ctx.fill(); ctx.fillRect(x - 1, by - 20, 6, 1.6);
+}
+
+// What waits for you, by kind: its own shape and sign, never only a color (Calvin is colorblind).
+const BADGES = {
+  permission: {shape: 'triangle', sign: '!', color: '#d9480f'},
+  question: {shape: 'circle', sign: '?', color: '#1d6fd8'},
+  review: {shape: 'square', sign: 'eye', color: '#7b3fbf'},
+  urgent: {shape: 'hexagon', sign: '!', color: '#c92a2a'},
+  fresh: {shape: 'diamond', sign: 'bell', color: '#b7791f'},
+};
+function badgePoints(shape, r){
+  return {
+    triangle: [[0, -r * 1.1], [r * 1.05, r * 0.75], [-r * 1.05, r * 0.75]],
+    diamond: [[0, -r * 1.15], [r * 1.15, 0], [0, r * 1.15], [-r * 1.15, 0]],
+    square: [[-r * 0.9, -r * 0.9], [r * 0.9, -r * 0.9], [r * 0.9, r * 0.9], [-r * 0.9, r * 0.9]],
+    hexagon: Array.from({length: 6}, (_, i) => [Math.cos(Math.PI / 3 * i) * r, Math.sin(Math.PI / 3 * i) * r]),
+  }[shape] || null;
+}
+function flag(ctx, kind, x, y, t){
+  const st = BADGES[kind] || BADGES.urgent, bob = Math.sin(t * 3 + x * 0.1) * 1.5, r = 8;
+  ctx.strokeStyle = '#5b4a3a'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y - 30); ctx.stroke();
+  ctx.save(); ctx.translate(x, y - 30 - r + bob);
+  ctx.fillStyle = st.color; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.6;
+  const pts = badgePoints(st.shape, r);
+  ctx.beginPath();
+  if (pts){ ctx.moveTo(...pts[0]); pts.slice(1).forEach(p => ctx.lineTo(...p)); ctx.closePath(); } else ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#ffffff';
+  if (st.sign === 'eye'){
+    ctx.lineWidth = 1.2; ctx.beginPath(); ctx.ellipse(0, 0, r * 0.6, r * 0.34, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2); ctx.fill();
+  } else if (st.sign === 'bell'){
+    ctx.beginPath(); ctx.moveTo(-r * 0.5, r * 0.3); ctx.quadraticCurveTo(-r * 0.45, -r * 0.6, 0, -r * 0.6); ctx.quadraticCurveTo(r * 0.45, -r * 0.6, r * 0.5, r * 0.3); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, r * 0.45, r * 0.15, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.font = `800 ${Math.round(r * 1.2)}px -apple-system, system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(st.sign, 0, st.sign === '!' && st.shape === 'triangle' ? r * 0.15 : 0.5);
+  }
+  ctx.restore();
+}
+// Smoke from a chimney while the agent works (thin while it only reads).
+function smoke(ctx, x, y, t, seed, thin){
+  const n = thin ? 2 : 4;
+  for (let i = 0; i < n; i++){
+    const ph = (t * (thin ? 0.35 : 0.6) + i / n + (seed % 100) / 100) % 1;
+    const px = x + Math.sin(ph * 6 + seed) * 3 + ph * 9, py = y - ph * 36, r = 2.5 + ph * 6.5;
+    ctx.fillStyle = `rgba(${theme.smoke},${((1 - ph) * (thin ? 0.4 : 0.75)).toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2); ctx.fill();
+  }
+}
+function chimney(ctx, x, y, h, color){ box(ctx, x, y, 0.07, 0.07, h, color); return [x, y - h - 2]; }
+
+// ---------- Sessions ----------
+const NEEDS = new Set(['permission', 'question', 'review', 'heads_up', 'wrong_login']);
+// What the session's building shows: g = work | read | needs | parked | done, the state's word, and the badge.
+function look(r){
+  const st = r.st || 'info';
+  if (st === 'working') return {g: 'work', word: 'Working'};
+  if (st === 'reading') return {g: 'read', word: 'Reading'};
+  if (r.u && NEEDS.has(st)) return {g: 'needs', word: 'Urgent', badge: 'urgent'};
+  if (st === 'permission') return {g: 'needs', word: 'Approve', badge: 'permission'};
+  if (st === 'question') return {g: 'needs', word: 'Answer', badge: 'question'};
+  if (st === 'review') return {g: 'needs', word: 'Look at it', badge: 'review'};
+  if (st === 'heads_up') return {g: 'needs', word: 'Read this', badge: 'urgent'};
+  if (st === 'wrong_login') return {g: 'needs', word: 'Wrong login', badge: 'urgent'};
+  if (r.vs > 0 && r.fa > r.vs && (st === 'done' || st === 'info')) return {g: 'needs', word: st === 'done' ? 'New: done' : 'New answer', badge: 'fresh'};
+  if (r.pk || st === 'parked') return {g: 'parked', word: 'Parked'};
+  return {g: 'done', word: st === 'done' ? 'Done' : st === 'handled' ? 'Handled' : 'Answered'};
+}
+const AGENTS = {claude: 'Claude', codex: 'Codex', grok: 'Grok', agy: 'Antigravity', pi: 'Pi'};
+const kindOf = r => r.a === 'codex' ? 'tower' : (r.a && r.a !== 'claude') ? 'workshop' : 'house';
+
+// One session's building at (x, y) on the ground.
+function drawSession(ctx, it, x, y, t){
+  const r = it.r, L = it.look, roof = ROOFS[it.mi % ROOFS.length], seed = hash(it.id);
+  const busy = L.g === 'work', lit = busy || L.g === 'read' || L.g === 'needs';
+  ctx.save();
+  if (it.off) ctx.globalAlpha = 0.5;
+  ctx.lineWidth = 1;
+  // You are in this session now: a ring on the ground.
+  if (it.front){
+    ctx.strokeStyle = theme.ring; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.ellipse(x, y + 2, 38, 19, 0, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
+  }
+  let top, chim;
+  if (it.kind === 'tower'){
+    groundShadow(ctx, x, y, 22);
+    const h = 38;
+    box(ctx, x, y, 0.3, 0.3, h, theme.wall);
+    windows(ctx, x, y, 0.3, 0.3, h, 2, 1, 'left', lit);
+    windows(ctx, x, y, 0.3, 0.3, h, 2, 1, 'right', lit);
+    quadOn(ctx, 'left', x, y, 0.3, 0.3, h, 0.4, 0.6, 0, 0.28, '#7a4b2a');
+    chim = chimney(ctx, x + 9, y - h + 3, 10, shade(roof, -0.3));
+    pyramid(ctx, x, y, 0.3, 0.3, h, 20, roof);
+    top = h + 20;
+  } else if (it.kind === 'workshop'){
+    groundShadow(ctx, x, y, 28);
+    const h = 20;
+    box(ctx, x, y, 0.46, 0.32, h, theme.wall);
+    windows(ctx, x, y, 0.46, 0.32, h, 1, 2, 'right', lit);
+    quadOn(ctx, 'left', x, y, 0.46, 0.32, h, 0.42, 0.62, 0, 0.6, '#7a4b2a');
+    box(ctx, x, y - h, 0.5, 0.36, 4, roof);
+    chim = chimney(ctx, x + 12, y - h - 2, 12, shade(roof, -0.3));
+    top = h + 16;
+  } else {
+    groundShadow(ctx, x, y, 23);
+    const h = 22;
+    box(ctx, x, y, 0.36, 0.36, h, theme.wall);
+    windows(ctx, x, y, 0.36, 0.36, h, 1, 2, 'right', lit);
+    quadOn(ctx, 'left', x, y, 0.36, 0.36, h, 0.42, 0.58, 0, 0.45, '#7a4b2a');
+    chim = chimney(ctx, x + 10, y - h - 4, 13, shade(roof, -0.3));
+    gable(ctx, x, y, 0.36, 0.36, h, 15, roof);
+    top = h + 15;
+  }
+  if (lit && theme.night) glow(ctx, x, y - top * 0.45, 34, 'rgba(255,205,90,0.28)');
+  if (busy || L.g === 'read') smoke(ctx, chim[0], chim[1], t, seed, !busy);
+  // Working: someone carries boxes back and forth in front of the door.
+  if (busy){
+    const ph = (t * 0.32 + (seed % 97) / 97) % 2, k = ph < 1 ? ph : 2 - ph;
+    person(ctx, it.id, x - 30 + k * 22, y + 9 + k * 9, t, {walking: true, carry: true});
+  }
+  // Waits for you: a flag with the kind's sign, and someone at the door waving.
+  if (L.g === 'needs'){
+    flag(ctx, L.badge, x + 30, y - 2, t);
+    person(ctx, it.id, x - 17, y + 13, t, {wave: true});
+  }
+  if (L.g === 'parked'){
+    ctx.fillStyle = theme.labelMuted; ctx.font = '700 11px -apple-system, system-ui, sans-serif'; ctx.textAlign = 'left';
+    ctx.fillText('z', x + 14, y - top - 4); ctx.font = '700 8px -apple-system, system-ui, sans-serif'; ctx.fillText('z', x + 22, y - top - 11);
+  }
+  ctx.restore();
+}
+
+// ---------- Labels: the whole name, on one or two lines, never cut ----------
+const LABEL = {size: 12.5, weight: 600, maxWidth: 150, gap: 16};
+const labelFont = () => `${LABEL.weight} ${LABEL.size}px -apple-system, system-ui, sans-serif`;
+function wrapLines(measure, text, maxWidth){
+  const words = String(text ?? '').split(/\s+/).filter(Boolean);
+  if (!words.length) return [''];
+  const wrap = width => {
+    const lines = []; let line = '';
+    for (const w of words){ const next = line ? line + ' ' + w : w; if (line && measure(next) > width){ lines.push(line); line = w; } else line = next; }
+    lines.push(line); return lines;
+  };
+  const full = measure(words.join(' '));
+  let width = maxWidth, lines = wrap(width);
+  while (lines.length > 2 && width < full){ width += 16; lines = wrap(width); }
+  return lines;
+}
+// Its size and lines, worked out once per name: drawing, hit areas and free spots all use it.
+function measure(name){
+  ctx.font = labelFont();
+  const lines = wrapLines(s => ctx.measureText(s).width, name, LABEL.maxWidth);
+  const lh = LABEL.size + 3;
+  return {lines, lh, w: Math.ceil(Math.max(...lines.map(l => ctx.measureText(l).width)) + 14), h: LABEL.size + 9 + (lines.length - 1) * lh};
+}
+function labelRect(it, x, y){ return {x: x - it.label.w / 2, y: y + LABEL.gap, w: it.label.w, h: it.label.h}; }
+function paintLabel(it, x, y, emphasis){
+  const rc = labelRect(it, x, y), rad = Math.min(rc.h / 2, 10);
+  ctx.save();
+  if (emphasis){ ctx.shadowColor = 'rgba(0,0,0,0.28)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2; }
+  ctx.fillStyle = emphasis ? theme.labelBgStrong : theme.labelBg;
+  ctx.beginPath(); ctx.roundRect(rc.x, rc.y, rc.w, rc.h, rad); ctx.fill();
+  ctx.restore();
+  // Pointed at: a ring and a shadow only. Same place, same size, same words.
+  if (emphasis){ ctx.strokeStyle = theme.labelRing; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(rc.x, rc.y, rc.w, rc.h, rad); ctx.stroke(); }
+  ctx.font = labelFont(); ctx.fillStyle = it.off ? theme.labelMuted : theme.label; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const first = rc.y + 4.5 + LABEL.size / 2;
+  it.label.lines.forEach((ln, i) => ctx.fillText(ln, x, first + i * it.label.lh));
+}
+
+// ---------- Where each session stands ----------
+// The building's box and its label's box, at tile (gx, gy), in world px.
+function footprint(it, gx, gy){
+  const p = iso(gx, gy);
+  return [{x: p.x - 40, y: p.y - 76, w: 80, h: 90}, labelRect(it, p.x, p.y)];
+}
+const PAD = 8;
+const hit2 = (a, b) => a.x < b.x + b.w + PAD && a.x + a.w + PAD > b.x && a.y < b.y + b.h + PAD && a.y + a.h + PAD > b.y;
+function isFree(it, gx, gy, others){
+  const f = footprint(it, gx, gy);
+  for (const o of others){
+    if (o.id === it.id || !o.at) continue;
+    const g = footprint(o, o.at.gx, o.at.gy);
+    if (hit2(f[0], g[0]) || hit2(f[0], g[1]) || hit2(f[1], g[0]) || hit2(f[1], g[1])) return false;
+  }
+  return true;
+}
+// Tiles around a spot, nearest first on screen (rows spread sideways more than up and down).
+const RING = (() => {
+  const out = [];
+  for (let dx = -40; dx <= 40; dx++) for (let dy = -40; dy <= 40; dy++){
+    const p = iso(dx, dy); out.push([dx, dy, p.x * p.x + (p.y * 1.7) * (p.y * 1.7)]);
+  }
+  return out.sort((a, b) => a[2] - b[2]);
+})();
+function freeSpot(it, gx, gy, others){
+  for (const [dx, dy] of RING) if (isFree(it, gx + dx, gy + dy, others)) return {gx: gx + dx, gy: gy + dy};
+  return {gx: gx + 41, gy: gy - 41};
+}
+// Where a machine's new sessions go: among its sessions, else a free place of its own.
+const SLOTS = [[0, 0], [1, 0], [-1, 0], [0, 1], [1, 1], [-1, 1], [0, -1], [1, -1], [-1, -1], [2, 0], [-2, 0], [2, 1], [-2, 1], [0, 2], [1, 2], [-1, 2]];
+function anchorFor(mach, others){
+  const mine = others.filter(o => o.at && o.mach === mach);
+  if (mine.length){
+    const xs = mine.map(o => o.at.gx).sort((a, b) => a - b), ys = mine.map(o => o.at.gy).sort((a, b) => a - b);
+    return {gx: xs[xs.length >> 1], gy: ys[ys.length >> 1]};
+  }
+  const placed = others.filter(o => o.at);
+  for (const [cx, cy] of SLOTS){
+    const sx = cx * 640, sy = cy * 460, t = unIso(sx, sy);
+    if (!placed.some(o => { const p = iso(o.at.gx, o.at.gy); return Math.hypot(p.x - sx, (p.y - sy) * 1.4) < 380; })) return {gx: Math.round(t.gx), gy: Math.round(t.gy)};
+  }
+  return {gx: 0, gy: 0};
+}
+
+// ---------- State ----------
+const cv = $('#cv'), ctx = cv.getContext('2d');
+let rows = [], peerGroups = [], peerOpen = null, posMap = {}, mapRev = 0, needRev = 0, nowT = Date.now() / 1000, front = '';
+let items = [], machines = [], ground = [], trees = [], districts = [], landKeys = new Set();
+let cam = null, W = 0, H = 0, dpr = 1, dirty = true;
+let hover = null, press = null, drag = null;
+try { cam = JSON.parse(localStorage.getItem('mapCam') || 'null'); } catch (e) {}
+const saveCam = () => { try { localStorage.setItem('mapCam', JSON.stringify(cam)); } catch (e) {} };
+const save = () => {
+  // Spots of sessions not on the map now stay (they may come back) for 60 days.
+  const shown = new Set(items.map(i => i.id)), old = nowT - 60 * 86400;
+  for (const k in posMap) if (!shown.has(k) && (posMap[k].t || 0) < old) delete posMap[k];
+  needRev = Math.max(needRev, mapRev) + 1;
+  bridge('map', {map: {pos: posMap}});
+};
+
+window.SB = {
+  setData(p, extra){
+    rows = (p && p.s) || [];
+    peerGroups = (p && p.peers) || [];
+    peerOpen = (p && p.peerOpen) || null;
+    if (extra){
+      // A map sent before your last change got there is older than what you see: it waits.
+      if (extra.map && (extra.mapRev == null || extra.mapRev >= needRev) && !drag){
+        posMap = structuredClone(extra.map.pos || {});
+        if (extra.mapRev != null) mapRev = extra.mapRev;
+      }
+      if (extra.now) nowT = extra.now;
+      if ('front' in extra) front = extra.front || '';
+    }
+    rebuild();
+  },
+};
+
+// The sessions on the map: every running one here (not a plain terminal), and every running one
+// on the other machines (the sidebar's groups of them).
+function rebuild(){
+  const list = [];
+  for (const r of rows){
+    if (r.ar || !r.o || r.a === 'shell' || String(r.k).startsWith('conv:')) continue;
+    list.push({id: r.k, k: r.k, peer: false, r, mach: r.m || HERE, front: !!front && r.sf === front && !peerOpen});
+  }
+  for (const g of peerGroups) for (const r of g.s || [])
+    list.push({id: r.rk || r.k, k: r.k, peer: true, r, mach: r.m || g.n || 'Another machine', off: !!g.off, front: peerOpen === r.k});
+  let changed = false;
+  // A session whose key changed (its conversation id arrived) keeps its spot.
+  for (const it of list){
+    const was = it.r.was;
+    if (was && posMap[was] && !posMap[it.id]){ posMap[it.id] = posMap[was]; delete posMap[was]; changed = true; }
+  }
+  const names = [...new Set(list.map(i => i.mach))].sort((a, b) => a === HERE ? -1 : b === HERE ? 1 : a.localeCompare(b, undefined, {sensitivity: 'base'}));
+  machines = names;
+  const labels = new Map((items || []).map(i => [i.id + '\n' + i.r.n, i.label]));
+  for (const it of list){
+    it.mi = names.indexOf(it.mach);
+    it.kind = kindOf(it.r);
+    it.look = look(it.r);
+    it.label = labels.get(it.id + '\n' + it.r.n) || measure(it.r.n || 'Session');
+    const p = posMap[it.id];
+    it.at = p ? {gx: p.x, gy: p.y} : null;
+  }
+  // New sessions: a free spot by their machine's others, the newest nearest.
+  const missing = list.filter(i => !i.at).sort((a, b) => a.mi - b.mi || (b.r.la || 0) - (a.r.la || 0));
+  for (const it of missing){
+    const a = anchorFor(it.mach, list);
+    it.at = freeSpot(it, a.gx, a.gy, list);
+    posMap[it.id] = {x: it.at.gx, y: it.at.gy, t: Math.floor(nowT)};
+    changed = true;
+  }
+  items = list;
+  if (hover) hover = items.find(i => i.id === hover.id) || null;
+  if (changed) save();
+  layoutGround();
+  if (!press && (!cam || !items.some(inView))) fit();
+  showTip();
+  render();
+  dirty = true;
+}
+
+// The island: land around every building (sand at its edge), each machine's own grass, trees.
+function layoutGround(){
+  ground = []; trees = []; districts = []; landKeys = new Set();
+  const placed = items.filter(i => i.at);
+  if (!placed.length) return;
+  const pts = placed.map(i => ({...iso(i.at.gx, i.at.gy), mi: i.mi, it: i}));
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (const i of placed){ x0 = Math.min(x0, i.at.gx); x1 = Math.max(x1, i.at.gx); y0 = Math.min(y0, i.at.gy); y1 = Math.max(y1, i.at.gy); }
+  const cell = new Map();
+  for (let gx = x0 - 9; gx <= x1 + 9; gx++) for (let gy = y0 - 9; gy <= y1 + 9; gy++){
+    const c = iso(gx, gy);
+    let best = 1e9, mi = 0;
+    for (const p of pts){ const d = Math.hypot(c.x - p.x, (c.y - p.y) * 2); if (d < best){ best = d; mi = p.mi; } }
+    const n = (hash(gx * 7919 + gy * 104729) % 1000) / 1000 - 0.5;
+    const R = 175 + n * 22;
+    if (best < R) cell.set(gx + ',' + gy, {gx, gy, x: c.x, y: c.y, sand: best > R - 28, mi, d: best});
+  }
+  landKeys = new Set(cell.keys());
+  for (const c of cell.values()){
+    c.cl = !cell.has(c.gx + ',' + (c.gy + 1));
+    c.cr = !cell.has((c.gx + 1) + ',' + c.gy);
+    c.color = c.sand ? theme.sand : theme.grass[c.mi % theme.grass.length];
+    ground.push(c);
+  }
+  ground.sort((a, b) => (a.gx + a.gy) - (b.gx + b.gy) || a.gx - b.gx);
+  // Trees on open grass, never on a building's or a label's place.
+  const boxes = placed.flatMap(i => footprint(i, i.at.gx, i.at.gy));
+  for (const c of ground){
+    if (c.sand || c.d < 80) continue;
+    const r = (hash('t' + c.gx + ',' + c.gy) % 1000) / 1000;
+    if (r > 0.2) continue;
+    const tb = {x: c.x - 13, y: c.y - 36, w: 26, h: 40};
+    if (boxes.some(b => tb.x < b.x + b.w + 6 && tb.x + tb.w + 6 > b.x && tb.y < b.y + b.h + 6 && tb.y + tb.h + 6 > b.y)) continue;
+    trees.push({x: c.x, y: c.y, pine: r < 0.07, size: 0.8 + (hash('s' + c.gx + c.gy) % 100) / 220});
+  }
+  // A district per machine: its sessions near each other, with the machine's name over them. A
+  // session you moved away from the others gets the name over it too.
+  for (let mi = 0; mi < machines.length; mi++){
+    const mine = pts.filter(p => p.mi === mi), groups = [];
+    for (const p of mine){
+      const near = groups.filter(g => g.some(q => Math.hypot(q.x - p.x, (q.y - p.y) * 1.3) < 280));
+      const merged = [p, ...near.flat()];
+      for (const g of near) groups.splice(groups.indexOf(g), 1);
+      groups.push(merged);
+    }
+    for (const g of groups){
+      const x = g.reduce((s, p) => s + p.x, 0) / g.length, top = Math.min(...g.map(p => p.y));
+      districts.push({name: machines[mi], x, y: top - 84, big: g.length > 1});
+    }
+  }
+}
+
+// ---------- Camera ----------
+const toWorld = (sx, sy) => ({x: (sx - W / 2) / cam.z + cam.x, y: (sy - H / 2) / cam.z + cam.y});
+const toScreen = (x, y) => ({x: (x - cam.x) * cam.z + W / 2, y: (y - cam.y) * cam.z + H / 2});
+function bounds(list){
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+  for (const it of list){ if (!it.at) continue; for (const b of footprint(it, it.at.gx, it.at.gy)){ x0 = Math.min(x0, b.x); x1 = Math.max(x1, b.x + b.w); y0 = Math.min(y0, b.y - 30); y1 = Math.max(y1, b.y + b.h); } }
+  return x0 > x1 ? null : {x0, x1, y0, y1};
+}
+function inView(it){
+  if (!cam || !it.at || !W) return false;
+  const p = toScreen(iso(it.at.gx, it.at.gy).x, iso(it.at.gx, it.at.gy).y);
+  return p.x > 0 && p.x < W && p.y > 50 && p.y < H;
+}
+function fit(){
+  if (!W) return;
+  // The whole land (and the district names over it), not only the buildings.
+  let b = bounds(items);
+  if (!b) return;   // nothing to show yet: the first sessions set the view
+  for (const c of ground){ b.x0 = Math.min(b.x0, c.x - HW); b.x1 = Math.max(b.x1, c.x + HW); b.y0 = Math.min(b.y0, c.y - HH); b.y1 = Math.max(b.y1, c.y + HH + 14); }
+  for (const d of districts) b.y0 = Math.min(b.y0, d.y - 16);
+  const z = Math.max(0.35, Math.min(1.5, (W - 40) / (b.x1 - b.x0), (H - 70) / (b.y1 - b.y0)));
+  cam = {x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2 - 22 / z, z};
+  saveCam(); dirty = true;
+}
+
+// ---------- Drawing ----------
+function resize(){
+  dpr = window.devicePixelRatio || 1;
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  if (!cam || !items.some(inView)) fit();
+  dirty = true;
+}
+new ResizeObserver(resize).observe(cv);
+
+function drawTile(c){
+  const {x, y} = c, n = [x, y - HH], e = [x + HW, y], s = [x, y + HH], w = [x - HW, y], depth = 14;
+  if (c.cl) poly(ctx, [w, s, [s[0], s[1] + depth], [w[0], w[1] + depth]], theme.cliff);
+  if (c.cr) poly(ctx, [s, e, [e[0], e[1] + depth], [s[0], s[1] + depth]], theme.cliffDark);
+  poly(ctx, [n, e, s, w], c.color);
+  // The faint grid of tiles, as on a game board.
+  ctx.strokeStyle = 'rgba(0,0,0,0.04)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(...n); ctx.lineTo(...e); ctx.lineTo(...s); ctx.stroke();
+}
+function drawTree(tr, t){
+  const {x, y, size: s} = tr, sway = Math.sin(t * 1.2 + x * 0.05) * 0.8;
+  groundShadow(ctx, x, y, 10 * s);
+  ctx.fillStyle = theme.trunk; ctx.fillRect(x - 1.5 * s, y - 10 * s, 3 * s, 10 * s);
+  if (tr.pine){
+    for (let i = 0; i < 3; i++){
+      const w = (11 - i * 3) * s, top = y - (12 + i * 8) * s;
+      poly(ctx, [[x - w + sway, top + 9 * s], [x + w + sway, top + 9 * s], [x + sway, top - 6 * s]], i % 2 ? theme.pine : shade(theme.pine, 0.1));
+    }
+  } else {
+    ctx.fillStyle = theme.treeDark; ctx.beginPath(); ctx.arc(x + 2 * s + sway, y - 15 * s, 9 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = theme.tree; ctx.beginPath(); ctx.arc(x - 2 * s + sway, y - 17 * s, 8 * s, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = shade(theme.tree, 0.18); ctx.beginPath(); ctx.arc(x - 4 * s + sway, y - 20 * s, 3.5 * s, 0, Math.PI * 2); ctx.fill();
+  }
+}
+function drawDistrict(d){
+  ctx.font = `800 ${d.big ? 19 : 15}px -apple-system, system-ui, sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  ctx.lineWidth = d.big ? 5 : 4; ctx.strokeStyle = theme.districtStroke; ctx.strokeText(d.name, d.x, d.y);
+  ctx.fillStyle = theme.district; ctx.fillText(d.name, d.x, d.y);
+}
+// Where the dragged building would land: its tile, outlined (dashed when it is taken: it then
+// goes to the nearest free one).
+function drawTarget(gx, gy, free){
+  const {x, y} = iso(gx, gy);
+  ctx.save(); ctx.strokeStyle = theme.ring; ctx.lineWidth = 2; if (!free) ctx.setLineDash([4, 4]);
+  poly(ctx, [[x, y - HH], [x + HW, y], [x, y + HH], [x - HW, y]], free ? 'rgba(127,162,255,0.18)' : null, theme.ring);
+  ctx.restore();
+}
+
+function draw(t){
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = theme.water; ctx.fillRect(0, 0, W, H);
+  if (!cam) return;
+  ctx.setTransform(dpr * cam.z, 0, 0, dpr * cam.z, dpr * (W / 2 - cam.x * cam.z), dpr * (H / 2 - cam.y * cam.z));
+  const v0 = toWorld(0, 0), v1 = toWorld(W, H), m = 90;
+  const seen = (x, y) => x > v0.x - m && x < v1.x + m && y > v0.y - m && y < v1.y + m + 60;
+  // Waves on the water.
+  const g0 = unIso(v0.x, v0.y), g1 = unIso(v1.x, v1.y), ga = unIso(v1.x, v0.y), gb = unIso(v0.x, v1.y);
+  ctx.strokeStyle = theme.wave; ctx.lineWidth = 1.4;
+  for (let gx = Math.floor(Math.min(g0.gx, gb.gx)) - 1; gx <= Math.ceil(Math.max(g1.gx, ga.gx)) + 1; gx++)
+    for (let gy = Math.floor(Math.min(g0.gy, ga.gy)) - 1; gy <= Math.ceil(Math.max(g1.gy, gb.gy)) + 1; gy++){
+      if ((hash(gx * 31 + gy * 17) % 9) || landKeys.has(gx + ',' + gy)) continue;
+      const {x, y} = iso(gx, gy), dx = Math.sin(t * 0.8 + gx) * 4;
+      ctx.beginPath(); ctx.arc(x + dx, y, 6, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+    }
+  for (const c of ground) if (seen(c.x, c.y)) drawTile(c);
+  // Buildings and trees, back to front.
+  const things = [];
+  for (const tr of trees) if (seen(tr.x, tr.y)) things.push({y: tr.y, f: () => drawTree(tr, t)});
+  for (const it of items){
+    if (!it.at || (drag && drag.it.id === it.id)) continue;
+    const p = iso(it.at.gx, it.at.gy);
+    if (seen(p.x, p.y)) things.push({y: p.y, f: () => drawSession(ctx, it, p.x, p.y, t)});
+  }
+  things.sort((a, b) => a.y - b.y).forEach(o => o.f());
+  for (const d of districts) if (seen(d.x, d.y)) drawDistrict(d);
+  // Every name on top, so no building hides one.
+  for (const it of items){
+    if (!it.at || (drag && drag.it.id === it.id)) continue;
+    const p = iso(it.at.gx, it.at.gy);
+    if (seen(p.x, p.y)) paintLabel(it, p.x, p.y, hover === it);
+  }
+  if (drag && drag.tile){
+    const {gx, gy} = drag.tile, free = isFree(drag.it, gx, gy, items), p = iso(gx, gy);
+    drawTarget(gx, gy, free);
+    ctx.save(); ctx.globalAlpha = 0.9; drawSession(ctx, drag.it, p.x, p.y, t); ctx.restore();
+    paintLabel(drag.it, p.x, p.y, true);
+  }
+}
+
+let last = 0;
+function loop(ts){
+  requestAnimationFrame(loop);
+  if (document.hidden || !W) return;
+  const animate = !reduce && items.length > 0;
+  if (!dirty && (!animate || ts - last < 33)) return;
+  last = ts; dirty = false;
+  draw(reduce ? 0 : ts / 1000);
+}
+requestAnimationFrame(loop);
+
+// ---------- The bar and the hover card ----------
+function ago(t){
+  const s = Math.max(0, nowT - t);
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + ' min ago';
+  if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+  if (s < 172800) return 'yesterday';
+  return Math.floor(s / 86400) + ' days ago';
+}
+function render(){
+  const n = items.length, mc = machines.length;
+  const hint = `${n} session${n === 1 ? '' : 's'} on ${mc} machine${mc === 1 ? '' : 's'} · drag one to move it · click to go to it · scroll to move the map, pinch to zoom · <kbd>F</kbd> fit · <kbd>esc</kbd> back`;
+  if ($('#hint').innerHTML !== hint) $('#hint').innerHTML = hint;
+  $('#empty').style.display = n ? 'none' : 'flex';
+}
+const GROUP_COLOR = {work: '--work', read: '--muted', needs: '--needs', parked: '--muted', done: '--done'};
+// A steady card next to the building you point at: it does not follow the mouse, and the label
+// under the building stays as it is.
+function showTip(){
+  const tip = $('#tip');
+  if (!hover || drag || !hover.at || !cam){ tip.style.display = 'none'; return; }
+  const r = hover.r, L = hover.look;
+  const now = L.g === 'work' && r.wl ? r.wl : (r.ns || '');
+  const agent = AGENTS[r.a || 'claude'] || r.a || 'Agent';
+  const wt = r.wt || {}, branch = wt.br || r.br || '';
+  const slot = (wt.top || '').match(/(?:\.slots\/|Simplero-)(\d+)$/);
+  const where = [branch && branch !== 'master' ? '⎇ ' + branch : '', slot ? 'Slot ' + slot[1] : (r.cwd || '')].filter(Boolean).join(' · ');
+  tip.innerHTML = `<div class="nm">${esc(r.n)}</div>
+    <div><span class="st" style="color:var(${GROUP_COLOR[L.g]})">${esc(L.word)}</span>${now ? ` · <span class="now">${esc(now)}</span>` : ''}</div>
+    <div class="ln">${esc(agent)}${r.lg && r.lg !== agent ? ' · ' + esc(r.lg) : ''} · on ${esc(hover.mach)}${hover.off ? ' (not answering now: its last known state)' : ''}</div>
+    ${where ? `<div class="ln">${esc(where)}</div>` : ''}
+    <div class="ln">Updated ${esc(ago(r.la || nowT))}</div>`;
+  tip.style.display = 'block';
+  const p = iso(hover.at.gx, hover.at.gy), s = toScreen(p.x, p.y);
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  // Over the building's roof, so it never covers the building or its name; below the name
+  // when there is no room above.
+  const lr = labelRect(hover, p.x, p.y), below = toScreen(p.x, lr.y + lr.h).y + 8;
+  let y = s.y - 84 * cam.z - th;
+  if (y < 48) y = below;
+  tip.style.left = Math.max(8, Math.min(W - tw - 8, s.x - tw / 2)) + 'px';
+  tip.style.top = Math.max(48, y) + 'px';
+}
+function setHover(it){
+  if (hover === it) return;
+  hover = it;
+  document.body.classList.toggle('over', !!it);
+  showTip(); dirty = true;
+}
+
+// ---------- Mouse ----------
+function hitTest(sx, sy){
+  if (!cam) return null;
+  const w = toWorld(sx, sy);
+  const order = items.filter(i => i.at).sort((a, b) => iso(b.at.gx, b.at.gy).y - iso(a.at.gx, a.at.gy).y);
+  // Labels are drawn on top: they win.
+  for (const it of order){ const p = iso(it.at.gx, it.at.gy), l = labelRect(it, p.x, p.y); if (w.x >= l.x && w.x <= l.x + l.w && w.y >= l.y && w.y <= l.y + l.h) return it; }
+  for (const it of order){ const p = iso(it.at.gx, it.at.gy); if (w.x >= p.x - 34 && w.x <= p.x + 34 && w.y >= p.y - 70 && w.y <= p.y + 12) return it; }
+  return null;
+}
+function activate(it){
+  if (!it) return;
+  if (it.peer) bridge('peerOpen', {k: it.k});
+  else bridge('open', {k: it.k});
+}
+// Drop a building on a tile: there when it is free, else on the nearest free one.
+function dropAt(it, gx, gy){
+  const spot = isFree(it, gx, gy, items) ? {gx, gy} : freeSpot(it, gx, gy, items);
+  it.at = spot;
+  // (New data may have come in during the drag: the session's current item moves too.)
+  const cur = items.find(i => i.id === it.id); if (cur) cur.at = spot;
+  posMap[it.id] = {x: spot.gx, y: spot.gy, t: Math.floor(nowT)};
+  save(); layoutGround(); dirty = true;
+  return spot;
+}
+// The pointer on the canvas (also for events the checks send, which have only client points).
+const pt = e => { const b = cv.getBoundingClientRect(); return {x: e.clientX - b.left, y: e.clientY - b.top}; };
+const tileAt = (x, y) => { const g = unIso(x, y); return {gx: Math.round(g.gx), gy: Math.round(g.gy)}; };
+
+cv.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || !cam) return;
+  const m = pt(e), it = hitTest(m.x, m.y);
+  press = {it, sx: m.x, sy: m.y, cam0: {...cam}, moved: false};
+  if (it){ const w = toWorld(m.x, m.y), p = iso(it.at.gx, it.at.gy); press.off = {x: p.x - w.x, y: p.y - w.y}; }
+  try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+});
+cv.addEventListener('pointermove', e => {
+  const m = pt(e);
+  if (!press){ setHover(hitTest(m.x, m.y)); return; }
+  const dx = m.x - press.sx, dy = m.y - press.sy;
+  if (!press.moved && Math.hypot(dx, dy) < 5) return;
+  if (!press.moved){ press.moved = true; document.body.classList.add('moving'); if (press.it){ drag = {it: press.it}; setHover(null); } }
+  if (drag){ const w = toWorld(m.x, m.y); drag.tile = tileAt(w.x + press.off.x, w.y + press.off.y); }
+  else { cam.x = press.cam0.x - dx / cam.z; cam.y = press.cam0.y - dy / cam.z; showTip(); }
+  dirty = true;
+});
+function endPress(e, cancel){
+  if (!press) return;
+  const p = press; press = null;
+  document.body.classList.remove('moving');
+  if (drag){ const d = drag, m = pt(e); drag = null; if (!cancel && d.tile) dropAt(d.it, d.tile.gx, d.tile.gy); dirty = true; setHover(hitTest(m.x, m.y)); return; }
+  if (p.moved){ saveCam(); return; }
+  if (!cancel && p.it) activate(p.it);
+}
+cv.addEventListener('pointerup', e => endPress(e, false));
+cv.addEventListener('pointercancel', e => endPress(e, true));
+cv.addEventListener('pointerleave', () => { if (!press) setHover(null); });
+// Scroll moves the map; pinch (or ⌃ scroll) zooms around the pointer.
+function zoomAt(sx, sy, f){
+  const before = toWorld(sx, sy);
+  cam.z = Math.max(0.35, Math.min(2.5, cam.z * f));
+  const after = toWorld(sx, sy);
+  cam.x += before.x - after.x; cam.y += before.y - after.y;
+}
+let camSaveTimer;
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (!cam) return;
+  if (e.ctrlKey){ const m = pt(e); zoomAt(m.x, m.y, Math.exp(-e.deltaY * 0.01)); }
+  else { cam.x += e.deltaX / cam.z; cam.y += e.deltaY / cam.z; }
+  showTip(); dirty = true;
+  clearTimeout(camSaveTimer); camSaveTimer = setTimeout(saveCam, 300);
+}, {passive: false});
+let gestureZ = 1;
+document.addEventListener('gesturestart', e => { e.preventDefault(); gestureZ = 1; });
+document.addEventListener('gesturechange', e => { e.preventDefault(); if (!cam) return; zoomAt(e.clientX || W / 2, e.clientY || H / 2, e.scale / gestureZ); gestureZ = e.scale; showTip(); dirty = true; });
+document.addEventListener('gestureend', e => { e.preventDefault(); saveCam(); });
+$('#fit').addEventListener('click', () => { fit(); showTip(); });
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape'){
+    if (drag){ drag = null; press = null; document.body.classList.remove('moving'); dirty = true; return; }
+    bridge('close'); return;
+  }
+  if (e.key === 'f' || e.key === 'F' || e.key === '0'){ e.preventDefault(); fit(); showTip(); }
+});
+document.addEventListener('visibilitychange', () => { dirty = true; });
+
+// For checks (the QA copy's /sb/tooljs): the page's own steps, by session id.
+window.MapQA = {
+  list: () => items.map(i => { const p = i.at && iso(i.at.gx, i.at.gy), s = p && cam ? toScreen(p.x, p.y) : null;
+    return {id: i.id, k: i.k, name: i.r.n, mach: i.mach, look: i.look.g, kind: i.kind, peer: i.peer, at: i.at, screen: s, lines: i.label.lines}; }),
+  overlaps: () => { const out = []; for (const a of items) for (const b of items) if (a.id < b.id && !isFree(a, a.at.gx, a.at.gy, [b])) out.push([a.id, b.id]); return out; },
+  // A real drag with pointer events: press on the building, move, let go over tile (gx, gy).
+  drag(id, gx, gy){
+    const it = items.find(i => i.id === id); if (!it) return 'no such session';
+    const p = iso(it.at.gx, it.at.gy), a = toScreen(p.x, p.y - 20), q = iso(gx, gy), b = toScreen(q.x, q.y - 20);
+    const ev = (type, x, y) => cv.dispatchEvent(new PointerEvent(type, {bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, clientX: x, clientY: y}));
+    ev('pointerdown', a.x, a.y);
+    for (let i = 1; i <= 8; i++) ev('pointermove', a.x + (b.x - a.x) * i / 8, a.y + (b.y - a.y) * i / 8);
+    ev('pointerup', b.x, b.y);
+    return posMap[id];
+  },
+  click(id){
+    const it = items.find(i => i.id === id); if (!it) return 'no such session';
+    const p = iso(it.at.gx, it.at.gy), s = toScreen(p.x, p.y - 20);
+    const ev = type => cv.dispatchEvent(new PointerEvent(type, {bubbles: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, pointerId: 1, clientX: s.x, clientY: s.y}));
+    ev('pointerdown'); ev('pointerup');
+    return it.k;
+  },
+  hover(id){
+    const it = items.find(i => i.id === id); if (!it) return null;
+    const p = iso(it.at.gx, it.at.gy), s = toScreen(p.x, p.y - 20);
+    cv.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, pointerId: 1, clientX: s.x, clientY: s.y}));
+    return hover && hover.id;
+  },
+  labelRect(id){ const it = items.find(i => i.id === id); if (!it) return null; const p = iso(it.at.gx, it.at.gy); return labelRect(it, p.x, p.y); },
+  pos: () => posMap,
+  cam: () => cam,
+  fit,
+};
+bridge('ready');
+</script>
+</body></html>

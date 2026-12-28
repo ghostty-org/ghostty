@@ -926,9 +926,9 @@ extension SessionsDocPanes {
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
         guard let w = event.window ?? NSApp.keyWindow else { return false }
-        // The Board covers the window and has its own keys; only ⌘B is the browser's (it closes
-        // the Board and shows the browser).
-        if tool == SBToolPage.Kind.board.rawValue, !(mods == .command && ch == "b") { return false }
+        // The Board and the Map cover the window and have their own keys; only ⌘B is the
+        // browser's (it closes them and shows the browser).
+        if tool == SBToolPage.Kind.board.rawValue || tool == SBToolPage.Kind.map.rawValue, !(mods == .command && ch == "b") { return false }
         let popB = browsers.values.first { $0.popWindow === w }
         guard let ws = popB?.ws ?? (w.windowController as? TerminalController)?.sessionsWorkspace else { return false }
         let b = popB ?? browsers[ws]
