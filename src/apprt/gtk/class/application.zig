@@ -1515,16 +1515,8 @@ pub const Application = extern struct {
             self.as(gio.Application).getDbusConnection(),
         );
 
-        // Setup a binding so that the shortcut config always matches the app.
-        _ = gobject.Object.bindProperty(
-            self.as(gobject.Object),
-            "config",
-            priv.global_shortcuts.as(gobject.Object),
-            "config",
-            .{ .sync_create = true },
-        );
-
-        // Setup the signal handler for global shortcut triggers
+        // Setup the signal handlers. This must happen before we set the
+        // config, since binding the shortcuts can already fail.
         _ = GlobalShortcuts.signals.trigger.connect(
             priv.global_shortcuts,
             *Application,
@@ -1539,6 +1531,15 @@ pub const Application = extern struct {
             globalShortcutBindFailed,
             self,
             .{},
+        );
+
+        // Setup a binding so that the shortcut config always matches the app.
+        _ = gobject.Object.bindProperty(
+            self.as(gobject.Object),
+            "config",
+            priv.global_shortcuts.as(gobject.Object),
+            "config",
+            .{ .sync_create = true },
         );
     }
 
@@ -1764,7 +1765,13 @@ pub const Application = extern struct {
         var writer: std.Io.Writer = .fixed(&label_buf);
         const label: []const u8 = label: {
             const ok = key.labelFromTrigger(&writer, failure.trigger) catch false;
-            break :label if (ok) writer.buffered() else "?";
+            if (ok) break :label writer.buffered();
+
+            // Keys without a keyval have no label, and those are the
+            // ones that can't be bound at all. Use the config syntax.
+            writer = .fixed(&label_buf);
+            writer.print("{f}", .{failure.trigger}) catch break :label "?";
+            break :label writer.buffered();
         };
 
         const detail: [*:0]const u8 = detail: {

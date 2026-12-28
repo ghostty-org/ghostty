@@ -1821,11 +1821,13 @@ class: ?[:0]const u8 = null,
 ///
 ///   - Hyprland since version 0.57.0
 ///
-/// Ghostty 1.4.0 used the predecessor of this protocol, `vicinae-hotkey-v1`,
-/// which is no longer supported.
+/// Its predecessor, `vicinae-hotkey-v1`, is used instead with compositors
+/// that only support that one:
 ///
-/// On X11 or when your Wayland compositor/desktop environment does not
-/// support `xx-hotkey-v1`, the much more widely-used
+///   - Hyprland 0.56
+///
+/// On X11 or when your Wayland compositor/desktop environment supports
+/// neither of these protocols, the much more widely-used
 /// [XDG Global Shortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html)
 /// protocol is used instead.
 ///
@@ -1847,7 +1849,7 @@ class: ?[:0]const u8 = null,
 ///    outlined on the [Hyprland Wiki](https://wiki.hypr.land/Configuring/Basics/Binds/#dbus-global-shortcuts)
 ///    to set up D-Bus-based global shortcuts correctly.
 ///
-/// Desktop environments and compositors that don't implement either protocol
+/// Desktop environments and compositors that don't implement any of these protocols
 /// do not support global shortcuts, like wlroots-based compositors e.g. Sway
 /// (see [upstream issue](https://github.com/emersion/xdg-desktop-portal-wlr/issues/240))
 /// and COSMIC.

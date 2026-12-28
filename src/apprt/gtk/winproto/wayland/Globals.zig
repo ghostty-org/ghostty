@@ -8,6 +8,7 @@ const wl = wayland.client.wl;
 const ext = wayland.client.ext;
 const kde = wayland.client.kde;
 const org = wayland.client.org;
+const vicinae = wayland.client.vicinae;
 const xdg = wayland.client.xdg;
 const xx = wayland.client.xx;
 
@@ -15,7 +16,7 @@ const log = std.log.scoped(.winproto_wayland_globals);
 
 alloc: Allocator,
 /// Sent to protocols that want to know which application they are
-/// talking to (e.g. xx_hotkey_manager_v1).
+/// talking to (the hotkey managers).
 app_id: [:0]const u8,
 state: State,
 map: std.EnumMap(Tag, Binding),
@@ -36,6 +37,7 @@ pub const Tag = enum {
     kde_decoration_manager,
     kde_slide_manager,
     kde_output_order,
+    vicinae_hotkey_manager,
     xdg_activation,
     xx_hotkey_manager,
 
@@ -46,6 +48,7 @@ pub const Tag = enum {
             .kde_decoration_manager => org.KdeKwinServerDecorationManager,
             .kde_slide_manager => org.KdeKwinSlideManager,
             .kde_output_order => kde.OutputOrderV1,
+            .vicinae_hotkey_manager => vicinae.HotkeyManagerV1,
             .xdg_activation => xdg.ActivationV1,
             .xx_hotkey_manager => xx.HotkeyManagerV1,
         };

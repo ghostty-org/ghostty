@@ -69,8 +69,16 @@ pub const App = struct {
         shortcuts: *GlobalShortcuts,
         config: *const Config,
     ) bool {
-        const manager = self.globals.get(.xx_hotkey_manager) orelse return false;
-        self.hotkeys.bind(manager, shortcuts, config);
+        // vicinae-hotkey-v1 is the predecessor of xx-hotkey-v1 and is
+        // only kept for compositors that haven't made the switch yet.
+        const manager: Hotkeys.Manager = if (self.globals.get(.xx_hotkey_manager)) |v|
+            .{ .xx = v }
+        else if (self.globals.get(.vicinae_hotkey_manager)) |v|
+            .{ .vicinae = v }
+        else
+            return false;
+
+        self.hotkeys.bind(manager, self.globals.app_id, shortcuts, config);
         return true;
     }
 

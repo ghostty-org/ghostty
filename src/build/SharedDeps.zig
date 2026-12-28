@@ -821,15 +821,22 @@ fn addGtk(
         scanner.addCustomProtocol(
             b.path("src/apprt/gtk/winproto/wayland/protocols/xx-hotkey-v1.xml"),
         );
+        // The predecessor of xx-hotkey-v1, for compositors that
+        // don't implement the latter.
+        scanner.addCustomProtocol(
+            b.path("src/apprt/gtk/winproto/wayland/protocols/vicinae-hotkey-v1.xml"),
+        );
 
         scanner.generate("wl_compositor", 1);
-        // Only referenced by xx_hotkey_v1.set_seat (nullable arg).
+        // Only referenced by xx_hotkey_v1.set_seat and
+        // vicinae_hotkey_manager_v1.bind (nullable args).
         scanner.generate("wl_seat", 1);
         scanner.generate("org_kde_kwin_server_decoration_manager", 1);
         scanner.generate("org_kde_kwin_slide_manager", 1);
         scanner.generate("kde_output_order_v1", 1);
         scanner.generate("xdg_activation_v1", 1);
         scanner.generate("ext_background_effect_manager_v1", 1);
+        scanner.generate("vicinae_hotkey_manager_v1", 1);
         scanner.generate("xx_hotkey_manager_v1", 1);
 
         step.root_module.addImport("wayland", b.createModule(.{
