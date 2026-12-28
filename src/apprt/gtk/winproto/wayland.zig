@@ -412,6 +412,7 @@ pub const Window = struct {
             };
 
             slide.setLocation(@intCast(@backingInt(slide_location)));
+            slide.setOffset(-1);
             slide.commit();
             break :slide slide;
         } else null;
