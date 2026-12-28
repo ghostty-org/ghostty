@@ -416,6 +416,7 @@ pub const Window = extern struct {
             .init("split-left", actionSplitLeft, null),
             .init("split-up", actionSplitUp, null),
             .init("split-down", actionSplitDown, null),
+            .init("goto-split", actionGotoSplit, s_variant_type),
             .init("copy", actionCopy, null),
             .init("paste", actionPaste, null),
             .init("reset", actionReset, null),
@@ -2224,6 +2225,22 @@ pub const Window = extern struct {
         self: *Window,
     ) callconv(.c) void {
         self.performBindingAction(.{ .new_split = .down });
+    }
+
+    fn actionGotoSplit(
+        _: *gio.SimpleAction,
+        parameter: ?*glib.Variant,
+        self: *Window,
+    ) callconv(.c) void {
+        const param = parameter orelse return;
+        var len: usize = undefined;
+        const direction = param.getString(&len)[0..len];
+        const value = input.Binding.Action.SplitFocusDirection.parse(direction) catch {
+            log.warn("invalid direction provided to win.goto-split: {s}", .{direction});
+            return;
+        };
+
+        self.performBindingAction(.{ .goto_split = value });
     }
 
     fn actionCopy(
