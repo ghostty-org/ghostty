@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: com.mitchellh.ghostty\n"
 "Report-Msgid-Bugs-To: m@mitchellh.com\n"
-"POT-Creation-Date: 2026-11-21 21:09-0600\n"
+"POT-Creation-Date: 2026-12-27 19:53+0100\n"
 "PO-Revision-Date: 2026-08-13 13:40+0300\n"
 "Last-Translator: reo101 <pavel.atanasov2001@gmail.com>\n"
 "Language-Team: Bulgarian <dict@ludost.net>\n"
@@ -48,7 +48,7 @@ msgstr "О, не."
 msgid "Unable to acquire an OpenGL context for rendering."
 msgstr "Неуспешно придобиване на OpenGL контекст за рендиране."
 
-#: src/apprt/gtk/ui/1.0/surface.blp:96
+#: src/apprt/gtk/ui/1.0/surface.blp:91
 msgid ""
 "This terminal is in read-only mode. You can still view, select, and scroll "
 "through the content, but no input events will be sent to the running "
@@ -58,113 +58,113 @@ msgstr ""
 "селектирате и превъртате съдържанието, но към работещото приложение няма да "
 "бъдат изпращани входни събития."
 
-#: src/apprt/gtk/ui/1.0/surface.blp:107
+#: src/apprt/gtk/ui/1.0/surface.blp:102
 msgid "Read-only"
 msgstr "Само за четене"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:311 src/apprt/gtk/ui/1.4/window.blp:205
+#: src/apprt/gtk/ui/1.0/surface.blp:335 src/apprt/gtk/ui/1.4/window.blp:205
 msgid "Copy"
 msgstr "Копирай"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:316 src/apprt/gtk/ui/1.4/window.blp:210
+#: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:210
 msgid "Paste"
 msgstr "Постави"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:321
+#: src/apprt/gtk/ui/1.0/surface.blp:345
 msgid "Notify on Next Command Finish"
 msgstr "Уведомяване при завършване на следващата команда"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:328 src/apprt/gtk/ui/1.4/window.blp:283
+#: src/apprt/gtk/ui/1.0/surface.blp:352 src/apprt/gtk/ui/1.4/window.blp:283
 msgid "Clear"
 msgstr "Изчисти"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:333 src/apprt/gtk/ui/1.4/window.blp:288
+#: src/apprt/gtk/ui/1.0/surface.blp:357 src/apprt/gtk/ui/1.4/window.blp:288
 msgid "Reset"
 msgstr "Нулирай"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:340 src/apprt/gtk/ui/1.4/window.blp:252
+#: src/apprt/gtk/ui/1.0/surface.blp:364 src/apprt/gtk/ui/1.4/window.blp:252
 msgid "Split"
 msgstr "Раздели"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:343 src/apprt/gtk/ui/1.4/window.blp:255
+#: src/apprt/gtk/ui/1.0/surface.blp:367 src/apprt/gtk/ui/1.4/window.blp:255
 msgid "Change Title…"
 msgstr "Промени заглавие…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:348 src/apprt/gtk/ui/1.4/window.blp:182
+#: src/apprt/gtk/ui/1.0/surface.blp:372 src/apprt/gtk/ui/1.4/window.blp:182
 #: src/apprt/gtk/ui/1.4/window.blp:260 src/input/command.zig:487
 msgid "Split Up"
 msgstr "Раздели нагоре"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:354 src/apprt/gtk/ui/1.4/window.blp:187
+#: src/apprt/gtk/ui/1.0/surface.blp:378 src/apprt/gtk/ui/1.4/window.blp:187
 #: src/apprt/gtk/ui/1.4/window.blp:265 src/input/command.zig:492
 msgid "Split Down"
 msgstr "Раздели надолу"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:360 src/apprt/gtk/ui/1.4/window.blp:192
+#: src/apprt/gtk/ui/1.0/surface.blp:384 src/apprt/gtk/ui/1.4/window.blp:192
 #: src/apprt/gtk/ui/1.4/window.blp:270 src/input/command.zig:477
 msgid "Split Left"
 msgstr "Раздели наляво"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:366 src/apprt/gtk/ui/1.4/window.blp:197
+#: src/apprt/gtk/ui/1.0/surface.blp:390 src/apprt/gtk/ui/1.4/window.blp:197
 #: src/apprt/gtk/ui/1.4/window.blp:275 src/input/command.zig:482
 msgid "Split Right"
 msgstr "Раздели надясно"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:372
+#: src/apprt/gtk/ui/1.0/surface.blp:396
 msgid "Close Split"
 msgstr "Затвори разделянето"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:378
+#: src/apprt/gtk/ui/1.0/surface.blp:402
 msgid "Tab"
 msgstr "Раздел"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:381 src/apprt/gtk/ui/1.4/window.blp:234
+#: src/apprt/gtk/ui/1.0/surface.blp:405 src/apprt/gtk/ui/1.4/window.blp:234
 #: src/apprt/gtk/ui/1.4/window.blp:341 src/input/command.zig:464
 msgid "Change Tab Title…"
 msgstr "Промени заглавието на раздела…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:386 src/apprt/gtk/ui/1.4/window.blp:61
+#: src/apprt/gtk/ui/1.0/surface.blp:410 src/apprt/gtk/ui/1.4/window.blp:61
 #: src/apprt/gtk/ui/1.4/window.blp:112 src/apprt/gtk/ui/1.4/window.blp:239
 #: src/input/command.zig:427
 msgid "New Tab"
 msgstr "Нов раздел"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:391 src/apprt/gtk/ui/1.4/window.blp:244
+#: src/apprt/gtk/ui/1.0/surface.blp:415 src/apprt/gtk/ui/1.4/window.blp:244
 #: src/input/command.zig:636
 msgid "Close Tab"
 msgstr "Затвори раздел"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:398
+#: src/apprt/gtk/ui/1.0/surface.blp:422
 msgid "Window"
 msgstr "Прозорец"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:401 src/apprt/gtk/ui/1.4/window.blp:217
+#: src/apprt/gtk/ui/1.0/surface.blp:425 src/apprt/gtk/ui/1.4/window.blp:217
 msgid "Change Window Title…"
 msgstr "Промени заглавието на прозореца…"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:406 src/apprt/gtk/ui/1.4/window.blp:222
+#: src/apprt/gtk/ui/1.0/surface.blp:430 src/apprt/gtk/ui/1.4/window.blp:222
 #: src/input/command.zig:421
 msgid "New Window"
 msgstr "Нов прозорец"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:411 src/apprt/gtk/ui/1.4/window.blp:227
+#: src/apprt/gtk/ui/1.0/surface.blp:435 src/apprt/gtk/ui/1.4/window.blp:227
 #: src/input/command.zig:653
 msgid "Close Window"
 msgstr "Затвори прозорец"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:419 src/apprt/gtk/ui/1.4/window.blp:305
+#: src/apprt/gtk/ui/1.0/surface.blp:443 src/apprt/gtk/ui/1.4/window.blp:305
 msgid "Config"
 msgstr "Конфигурация"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:422 src/apprt/gtk/ui/1.4/window.blp:308
+#: src/apprt/gtk/ui/1.0/surface.blp:446 src/apprt/gtk/ui/1.4/window.blp:308
 msgid "Open Configuration in OS Editor"
 msgstr "Отвори конфигурацията в редактора на операционната система"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:428 src/apprt/gtk/ui/1.4/window.blp:314
+#: src/apprt/gtk/ui/1.0/surface.blp:452 src/apprt/gtk/ui/1.4/window.blp:314
 msgid "Open Configuration in New Window"
 msgstr "Отвори конфигурацията в нов прозорец"
 
-#: src/apprt/gtk/ui/1.0/surface.blp:434 src/apprt/gtk/ui/1.4/window.blp:320
+#: src/apprt/gtk/ui/1.0/surface.blp:458 src/apprt/gtk/ui/1.4/window.blp:320
 #: src/apprt/gtk/ui/1.5/config-errors-dialog.blp:12
 msgid "Reload Configuration"
 msgstr "Презареди конфигурацията"
@@ -236,11 +236,11 @@ msgstr "За да покажеш това съобщение отново, пр�
 #: src/apprt/gtk/ui/1.5/close-confirmation-dialog.blp:6
 #: src/apprt/gtk/ui/1.5/title-dialog.blp:8
 #: src/apprt/gtk/ui/1.5/tab-color-dialog.blp:9
-#: src/apprt/gtk/class/application.zig:2182
+#: src/apprt/gtk/class/application.zig:2189
 msgid "Cancel"
 msgstr "Отказ"
 
-#: src/apprt/gtk/ui/1.5/command-palette.blp:17
+#: src/apprt/gtk/ui/1.5/command-palette.blp:18
 msgid "Execute a command…"
 msgstr "Изпълни команда…"
 
@@ -272,27 +272,27 @@ msgstr "ОК"
 msgid "Tab Color"
 msgstr ""
 
-#: src/apprt/gtk/class/application.zig:1766
+#: src/apprt/gtk/class/application.zig:1780
 msgid "The keybind was revoked by the system."
 msgstr "Клавишната комбинация е отменена от системата."
 
-#: src/apprt/gtk/class/application.zig:1768
+#: src/apprt/gtk/class/application.zig:1782
 msgid "The keybind was denied by the system."
 msgstr "Клавишната комбинация е отказана от системата."
 
-#: src/apprt/gtk/class/application.zig:1780
+#: src/apprt/gtk/class/application.zig:1794
 msgid "Global keybind unavailable"
 msgstr "Глобалната клавишна комбинация не е достъпна"
 
-#: src/apprt/gtk/class/application.zig:2178
+#: src/apprt/gtk/class/application.zig:2185
 msgid "Export Terminal IO Events"
 msgstr "Експортиране на входно-изходните събития на терминала"
 
-#: src/apprt/gtk/class/application.zig:2181
+#: src/apprt/gtk/class/application.zig:2188
 msgid "Export"
 msgstr "Експортирай"
 
-#: src/apprt/gtk/class/application.zig:2682
+#: src/apprt/gtk/class/application.zig:2689
 msgid "Editing configuration file"
 msgstr "Редактиране на конфигурационния файл"
 
@@ -356,66 +356,66 @@ msgstr "Всички терминални сесии в този прозоре�
 msgid "The currently running process in this split will be terminated."
 msgstr "Текущият процес в това разделяне ще бъде прекратен."
 
-#: src/apprt/gtk/class/command_palette.zig:693
+#: src/apprt/gtk/class/command_palette.zig:689
 msgid "Untitled"
 msgstr ""
 
-#: src/apprt/gtk/class/command_palette.zig:697
+#: src/apprt/gtk/class/command_palette.zig:693
 msgid "Focus"
 msgstr ""
 
-#: src/apprt/gtk/class/surface.zig:1206
+#: src/apprt/gtk/class/surface.zig:1235
 msgid "Command Finished"
 msgstr "Командата завърши"
 
-#: src/apprt/gtk/class/surface.zig:1207
+#: src/apprt/gtk/class/surface.zig:1236
 #: src/apprt/gtk/class/surface_child_exited.zig:102
 msgid "Command Succeeded"
 msgstr "Командата завърши успешно"
 
-#: src/apprt/gtk/class/surface.zig:1208
+#: src/apprt/gtk/class/surface.zig:1237
 #: src/apprt/gtk/class/surface_child_exited.zig:106
 msgid "Command Failed"
 msgstr "Командата завърши неуспешно"
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:54
-msgid "None"
-msgstr ""
-
-#: src/apprt/gtk/class/tab_color_dialog.zig:55
+#: src/apprt/gtk/class/tab_color_dialog.zig:64
 msgid "Blue"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:56
+#: src/apprt/gtk/class/tab_color_dialog.zig:65
 msgid "Teal"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:57
+#: src/apprt/gtk/class/tab_color_dialog.zig:66
 msgid "Green"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:58
+#: src/apprt/gtk/class/tab_color_dialog.zig:67
 msgid "Yellow"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:59
+#: src/apprt/gtk/class/tab_color_dialog.zig:68
 msgid "Orange"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:60
+#: src/apprt/gtk/class/tab_color_dialog.zig:69
 msgid "Red"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:61
+#: src/apprt/gtk/class/tab_color_dialog.zig:70
 msgid "Pink"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:62
+#: src/apprt/gtk/class/tab_color_dialog.zig:71
 msgid "Purple"
 msgstr ""
 
-#: src/apprt/gtk/class/tab_color_dialog.zig:63
+#: src/apprt/gtk/class/tab_color_dialog.zig:72
 msgid "Slate"
+msgstr ""
+
+#: src/apprt/gtk/class/tab_color_dialog.zig:75
+msgid "None"
 msgstr ""
 
 #: src/apprt/gtk/class/title_dialog.zig:226
@@ -430,21 +430,25 @@ msgstr "Промяна на заглавието на раздела"
 msgid "Change Window Title"
 msgstr "Промяна на заглавието на прозореца"
 
-#: src/apprt/gtk/class/window.zig:1186
+#: src/apprt/gtk/class/window.zig:1203
 msgid "Reloaded the configuration"
 msgstr "Конфигурацията е презаредена"
 
-#: src/apprt/gtk/class/window.zig:1891
+#: src/apprt/gtk/class/window.zig:1938
 msgid "Copied to clipboard"
 msgstr "Копирано в клипборда"
 
-#: src/apprt/gtk/class/window.zig:1893
+#: src/apprt/gtk/class/window.zig:1940
 msgid "Cleared clipboard"
 msgstr "Клипбордът е изчистен"
 
-#: src/apprt/gtk/class/window.zig:2032
+#: src/apprt/gtk/class/window.zig:2079
 msgid "Ghostty Developers"
 msgstr "Разработчици на Ghostty"
+
+#: src/apprt/gtk/winproto/wayland/Hotkeys.zig:163
+msgid "This key cannot be used as a global keybind."
+msgstr ""
 
 #: src/input/command.zig:149
 msgid "Reset Terminal"
