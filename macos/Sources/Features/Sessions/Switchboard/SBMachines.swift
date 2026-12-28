@@ -137,7 +137,7 @@ enum SBMachines {
 
     /// The `switchboard` command (scripts/switchboard) for the sessions there: it lists, reads, sends to
     /// and starts sessions through this Mac, over ssh back to it. ~/.config/switchboard/cli.json there
-    /// names this Mac (its Tailscale name). Once per run, and only the real app: a test copy must not
+    /// names every Mac that set it up (their Tailscale names), this one first. Once per run, and only the real app: a test copy must not
     /// point that machine's sessions at itself.
     @MainActor private static var commandInstalled = Set<String>()
     @MainActor static func installCommand(_ m: Machine) async {
@@ -145,10 +145,12 @@ enum SBMachines {
         let path = Bundle.main.path(forResource: "switchboard-cli", ofType: nil) ?? SBPaths.home + "/.local/bin/switchboard"
         guard let script = FileManager.default.contents(atPath: path) else { return }
         commandInstalled.insert(m.name)
-        guard let mac = await Task.detached(priority: .utility, operation: { thisMacOnTailscale() }).value,
-              let conf = try? JSONSerialization.data(withJSONObject: ["mac": mac]) else { commandInstalled.remove(m.name); return }
-        let remote = "mkdir -p .local/bin .config/switchboard && printf '%s\\n' \(shq(String(decoding: conf, as: UTF8.self))) > .config/switchboard/cli.json "
-            + "&& cat > .local/bin/switchboard.new && chmod +x .local/bin/switchboard.new && mv .local/bin/switchboard.new .local/bin/switchboard"
+        guard let mac = await Task.detached(priority: .utility, operation: { thisMacOnTailscale() }).value else { commandInstalled.remove(m.name); return }
+        // `_add-mac` puts this Mac first in cli.json and keeps the other Macs, so the command there
+        // tries the next Mac when this one sleeps (Calvin, 2026-12-27: "O-2: Agree. do it.").
+        let remote = "mkdir -p .local/bin .config/switchboard "
+            + "&& cat > .local/bin/switchboard.new && chmod +x .local/bin/switchboard.new && mv .local/bin/switchboard.new .local/bin/switchboard "
+            + "&& .local/bin/switchboard _add-mac \(shq(mac))"
         let r = await run(m, remote, input: script)
         if r.status != 0 { commandInstalled.remove(m.name) }
     }

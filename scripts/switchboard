@@ -4,8 +4,9 @@ into one, or start a new one on the Mac or another machine (om01).
 
 It talks to the Switchboard app's local API on the Mac (the token in
 ~/.config/session-inbox/ghostty-api.json; it is never printed). On a machine where
-Switchboard does not run (om01), it runs the same command on the Mac over ssh: the Mac's
-name is in ~/.config/switchboard/cli.json, which Switchboard writes there with this script.
+Switchboard does not run (om01), it runs the same command on a Mac over ssh. Every Mac whose
+Switchboard set this machine up is in ~/.config/switchboard/cli.json (newest first); the command
+tries the Mac that answered last, then the others, so a Mac that sleeps does not stop it.
 Python 3.9+, standard library only.
 """
 
@@ -25,7 +26,10 @@ import urllib.request
 HOME = os.path.expanduser("~")
 API_INFO = os.environ.get("SWITCHBOARD_API_INFO") or os.path.join(HOME, ".config/session-inbox/ghostty-api.json")
 DATA = os.environ.get("SWITCHBOARD_DATA") or os.path.join(HOME, ".config/session-inbox")
-CLI_CONF = os.path.join(HOME, ".config/switchboard/cli.json")
+CLI_CONF = os.environ.get("SWITCHBOARD_CLI_CONF") or os.path.join(HOME, ".config/switchboard/cli.json")
+LAST_MAC = os.path.join(os.path.dirname(CLI_CONF), "last-mac")
+# The exit code when Switchboard does not run on the Mac a command was sent to: try the next Mac.
+NOT_HERE = 3
 
 NEEDS = {"permission", "question", "review", "heads_up", "wrong_login"}
 WORDS = {
@@ -89,20 +93,57 @@ def local_info():
         return None
 
 
-def mac_host():
+def mac_hosts():
+    """The Macs to run a command on, in the order to try them: the one that answered last, then
+    the Mac whose Switchboard started last, then the other Macs."""
     if os.environ.get("SWITCHBOARD_MAC"):
-        return os.environ["SWITCHBOARD_MAC"]
+        return [h.strip() for h in os.environ["SWITCHBOARD_MAC"].split(",") if h.strip()]
     try:
         with open(CLI_CONF) as f:
-            return json.load(f).get("mac")
+            conf = json.load(f)
     except (OSError, ValueError):
-        return None
+        return []
+    hosts = [h for h in [conf.get("mac")] + list(conf.get("macs") or []) if h]
+    try:
+        with open(LAST_MAC) as f:
+            hosts.insert(0, f.read().strip())
+    except OSError:
+        pass
+    known = set([conf.get("mac")] + list(conf.get("macs") or []))
+    return [h for i, h in enumerate(hosts) if h and h in known and h not in hosts[:i]]
 
 
-def forward(argv):
-    """Run this command on the Mac over ssh, with who is asking (for the --self check)."""
-    host = mac_host()
-    if not host:
+def add_mac(name):
+    """Switchboard on a Mac set this machine up: keep that Mac first, and every other Mac after it."""
+    try:
+        with open(CLI_CONF) as f:
+            conf = json.load(f)
+    except (OSError, ValueError):
+        conf = {}
+    macs = [name] + [m for m in [conf.get("mac")] + list(conf.get("macs") or []) if m and m != name]
+    conf.update({"mac": name, "macs": list(dict.fromkeys(macs))})
+    os.makedirs(os.path.dirname(CLI_CONF), exist_ok=True)
+    tmp = CLI_CONF + ".new"
+    with open(tmp, "w") as f:
+        json.dump(conf, f)
+        f.write("\n")
+    os.replace(tmp, CLI_CONF)
+
+
+def ssh(host, remote, timeout):
+    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % timeout, host, "--", remote]
+    try:
+        return subprocess.run(cmd).returncode
+    except FileNotFoundError:
+        raise Fail("ssh is not installed here.")
+
+
+def forward(argv, changes):
+    """Run this command on a Mac over ssh, with who is asking (for the --self check). A Mac that does
+    not answer (asleep) or where Switchboard does not run: the next Mac. A command that changes
+    something (send, new) first checks that the Mac answers, so it never runs twice."""
+    hosts = mac_hosts()
+    if not hosts:
         raise Fail("Switchboard does not run on this machine, and no Mac is set. Switchboard writes "
                    + CLI_CONF + " when it sets this machine up; or set SWITCHBOARD_MAC to the Mac's ssh name.")
     extra = ["--via", socket.gethostname().split(".")[0]]
@@ -110,14 +151,27 @@ def forward(argv):
         if os.environ.get(var):
             extra += [flag, os.environ[var]]
     remote = ".local/bin/switchboard " + " ".join(shlex.quote(a) for a in extra + argv)
-    cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host, "--", remote]
-    try:
-        r = subprocess.run(cmd)
-    except FileNotFoundError:
-        raise Fail("ssh is not installed here.")
-    if r.returncode == 255:
-        raise Fail("Could not reach the Mac (" + host + ") over ssh.")
-    sys.exit(r.returncode)
+    missed = []
+    for host in hosts:
+        if changes and ssh(host, "true", 6) == 255:
+            missed.append(host + " does not answer")
+            continue
+        code = ssh(host, remote, 8)
+        if code == 255 and not changes:
+            missed.append(host + " does not answer")
+            continue
+        if code == NOT_HERE:
+            missed.append("Switchboard does not run on " + host)
+            continue
+        if code != 255:
+            try:
+                with open(LAST_MAC, "w") as f:
+                    f.write(host + "\n")
+            except OSError:
+                pass
+            sys.exit(code)
+        raise Fail("The connection to " + host + " broke. It may have run; check before you try again.")
+    raise Fail("No Mac could run it: " + "; ".join(missed) + ".")
 
 
 class API:
@@ -617,9 +671,9 @@ def main(argv):
         return 2
     info = local_info()
     if info is None and not a.via:
-        forward(argv)
+        forward(argv, a.cmd in ("send", "new"))
     if info is None:
-        raise Fail("Switchboard does not run on this Mac.")
+        raise Fail("Switchboard does not run on this Mac.", NOT_HERE)
     caller = Caller(a.caller_session, a.caller_claude, a.via)
     api = API(info)
     {"sessions": cmd_sessions, "show": cmd_show, "send": cmd_send, "new": cmd_new,
@@ -629,6 +683,9 @@ def main(argv):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1:2] == ["_add-mac"] and len(sys.argv) == 3:
+            add_mac(sys.argv[2])
+            sys.exit(0)
         sys.exit(main(sys.argv[1:]))
     except Fail as e:
         print("switchboard: " + str(e), file=sys.stderr)
