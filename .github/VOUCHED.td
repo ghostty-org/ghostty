@@ -190,6 +190,7 @@ heaths
 heddxh heddxh
 heitoraugustoln
 helium777
+hermanmalik
 -highimpact-dev Disrespectful AI user
 hlcfan
 howdeploy
