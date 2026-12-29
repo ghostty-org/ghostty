@@ -17,6 +17,7 @@
 
 #import <Cocoa/Cocoa.h>
 #include <crt_externs.h>
+#include <objc/message.h>
 #include <objc/runtime.h>
 #include <map>
 #include <string>
@@ -452,9 +453,73 @@ class SBClient : public CefClient, public CefLifeSpanHandler, public CefDisplayH
   CefBrowserHost::CreateBrowser(info, self.client, self.firstURL.length ? self.firstURL.UTF8String : "about:blank",
                                 settings, nullptr, nullptr);
 }
+// Chromium decides by itself whether the page is shown (document.visibilityState, and whether it
+// draws at all). Its WebContentsViewCocoa asks again only when Chromium's occlusion checker posts a
+// change of the window's "occluded" mark, or when the view moves or is hidden; the checker looks
+// again only when something makes it (key, main, order, move, AppKit's own occlusion notice), and
+// reads AppKit's occlusion state at that moment. So both can be out of date: on the QA copy a
+// window kept its mark after it was no longer shown, also when the page moved out and back in.
+// On Calvin's Mac (2026-12-29) a page stayed "hidden" in the session in front for 10 minutes,
+// never drew (no first paint, also for a page loaded then) and showed the browser's empty
+// background. So when this view joins a window, and when its window changes occlusion or becomes
+// key or main, Chromium looks again: its checker re-reads the window, then the page's view
+// re-reads its state (it sends Chromium only a change, so a page that shows is untouched).
+static NSString* const kSBResync = @"SBCefResync";
+
+- (void)viewWillMoveToWindow:(NSWindow*)newWindow {
+  [super viewWillMoveToWindow:newWindow];
+  NSNotificationCenter* nc = NSNotificationCenter.defaultCenter;
+  NSArray* names = @[ NSWindowDidChangeOcclusionStateNotification, NSWindowDidBecomeKeyNotification,
+                      NSWindowDidBecomeMainNotification ];
+  if (self.window)
+    for (NSString* n in names) [nc removeObserver:self name:n object:self.window];
+  if (newWindow)
+    for (NSString* n in names) [nc addObserver:self selector:@selector(windowChanged:) name:n object:newWindow];
+}
 - (void)viewDidMoveToWindow {
   [super viewDidMoveToWindow];
-  if (self.window) [self createBrowserIfNeeded];
+  if (self.window) {
+    [self createBrowserIfNeeded];
+    [self resyncVisibility];
+  }
+}
+- (void)windowChanged:(NSNotification*)n {
+  // Chromium's own occlusion notices (and ours) carry a userInfo: they are answers, not changes.
+  if (n.userInfo.count) return;
+  [self resyncVisibility];
+}
+- (void)resyncVisibility {
+  NSWindow* w = self.window;
+  if (!w) return;
+  // The checker takes any occlusion notice without its own mark as a reason to look again (on
+  // the next turn of the run loop); its answer goes to the page's view when the mark changes.
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                                                    object:w
+                                                  userInfo:@{kSBResync : @YES}];
+  // After that pass, the page's view reads its state again (also when the mark did not change
+  // but the view missed it).
+  __weak SBCefHostView* weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    [weakSelf updateChromiumVisibility];
+  });
+}
+- (void)updateChromiumVisibility {
+  if (!self.window) return;
+  Class cls = NSClassFromString(@"WebContentsViewCocoa");
+  SEL sel = NSSelectorFromString(@"updateWebContentsVisibility");
+  NSMutableArray<NSView*>* stack = [NSMutableArray arrayWithArray:self.subviews];
+  while (stack.count) {
+    NSView* v = stack.lastObject;
+    [stack removeLastObject];
+    if (cls && [v isKindOfClass:cls]) {
+      if ([v respondsToSelector:sel]) ((void (*)(id, SEL))objc_msgSend)(v, sel);
+      continue;
+    }
+    [stack addObjectsFromArray:v.subviews];
+  }
+}
+- (void)dealloc {
+  [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 // CEF's own view (CefBrowserHostView, with Chromium's views in it) always fills this view. It comes
 // as a subview a moment after CreateBrowser, at the size this view had when the browser was asked

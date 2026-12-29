@@ -402,6 +402,7 @@ final class SessionsAPI {
                 out["first_load_after"] = cef.firstLoaded.map { $0.timeIntervalSince(cef.made) } ?? -1
                 out["view_frame"] = [cef.view.frame.minX, cef.view.frame.minY, cef.view.frame.width, cef.view.frame.height]
                 out["in_window"] = cef.view.window != nil
+                out["visibility"] = cef.visibilityReport
             }
             return out
         }
@@ -509,6 +510,13 @@ final class SessionsAPI {
             RunLoop.main.perform(inModes: [.default]) {
                 MainActor.assumeIsolated { SessionsQuit.shared.request(skipQuestions: true, why: "the API's quit") }
             }
+            return
+        }
+        if act == "apphide" {
+            // For checks on a QA machine: the app hides ({"on": true}) or shows again without
+            // coming to the front (its windows' visibility changes, as Chromium's occlusion sees it).
+            if req.json["on"] as? Bool == true { NSApp.hide(nil) } else { NSApp.unhideWithoutActivation() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.respond(conn, status: 200, body: state()) }
             return
         }
         if act == "alert" {

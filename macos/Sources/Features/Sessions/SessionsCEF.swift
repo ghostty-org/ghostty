@@ -305,6 +305,25 @@ enum SessionsCEF {
         var state: Int32 { SessionsCEF.fState?(raw) ?? 0 }
         var hasDevTools: Bool { state & 2 != 0 }
 
+        /// For checks: what Chromium bases the page's visibility on (its view hidden, its window
+        /// shown, AppKit's occlusion, and Chromium's own "occluded" mark on the window).
+        var visibilityReport: [String: Any] {
+            var chain: [[String: Any]] = []
+            var v: NSView? = view
+            while let x = v, chain.count < 5 {
+                chain.append(["class": String(describing: type(of: x)), "hidden": x.isHidden, "hidden_up": x.isHiddenOrHasHiddenAncestor])
+                v = x.subviews.first
+            }
+            var out: [String: Any] = ["chain": chain, "app_active": NSApp.isActive]
+            if let w = view.window {
+                let occluded = w.responds(to: NSSelectorFromString("isOccluded")) ? (w.value(forKey: "occluded") as? Bool ?? false) : false
+                out["window"] = ["number": w.windowNumber, "visible": w.isVisible, "key": w.isKeyWindow, "main": w.isMainWindow,
+                                 "appkit_visible": w.occlusionState.contains(.visible), "chromium_occluded": occluded,
+                                 "child": w.parent != nil, "title": w.title]
+            }
+            return out
+        }
+
         /// Chromium's own view in the page (it takes the keyboard).
         var responder: NSView? {
             var best: NSView?
