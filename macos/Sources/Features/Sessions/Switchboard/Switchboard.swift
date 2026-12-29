@@ -2044,6 +2044,17 @@ final class Switchboard {
             update(k) { $0.login_dir = to; $0.login_home = Self.loginHome(after: $0.login_home ?? from, to: to) }
             e.login_dir = to
         }
+        // A Codex row that never learned its conversation id (before Switchboard read Codex's own list):
+        // find it there now, so the row resumes instead of "No way to resume this session".
+        if e.agent == "codex", e.machine == nil, (e.session_id ?? "").isEmpty, e.resume_cmd == nil,
+           let cwd = e.cwd, let sid = SBBackground.codexThread(cwd: SBPaths.expand(cwd), from: e.first_seen ?? 0, to: e.closed_at ?? now) {
+            // The same conversation must never run in two places: show the row that runs it.
+            if let other = reg.sessions.values.first(where: { $0.key != k && $0.isOpen && $0.session_id == sid }) {
+                return openEntry(other.key, focus: focus, split: split, tabOf: tabOf)
+            }
+            update(k) { $0.session_id = sid }
+            e.session_id = sid
+        }
         guard let cmd = resumeCommand(e) else {
             if let m = e.machine, SBMachines.named(m) == nil { return (false, "“\(e.name ?? "This session")” ran on \(m), which is no longer in \(SBPaths.tilde(SBMachines.path)).", nil) }
             return (false, "No way to resume this session.", nil)

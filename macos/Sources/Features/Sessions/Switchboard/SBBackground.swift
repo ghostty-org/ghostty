@@ -169,7 +169,7 @@ enum SBBackground {
         switch kind {
         case "claude": return claudeSessionFile(loginDir, Int(pid))
         case "agy": return SBProcesses.agyConversation(pid)
-        case "codex": return codexSession(pid)
+        case "codex": return codexSession(pid, env)
         case "grok": return grokSession(pid)
         case "pi": return piSessionID(pid, env)
         default: return nil
@@ -270,10 +270,10 @@ enum SBBackground {
 
     /// The Codex conversation of a Codex process: the thread it keeps a lock on, once that thread
     /// has its file (Codex writes it with the first message). A sub-agent's thread counts as the
-    /// conversation it belongs to. Nil until then.
-    static func codexSession(_ pid: pid_t) -> String? {
+    /// conversation it belongs to. Without a lock: the conversation Codex's own list says the
+    /// process started (`codexThread(startedBy:)`). Nil until then.
+    static func codexSession(_ pid: pid_t, _ env: [String: String] = [:]) -> String? {
         let locks = SBProcesses.codexThreads(pid)
-        guard !locks.isEmpty else { return nil }
         let now = Date().timeIntervalSince1970
         lock.lock()
         let hit = codexIDs[pid]
@@ -286,11 +286,72 @@ enum SBBackground {
             let mtime = ((try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
             if best == nil || mtime > best!.mtime { best = (root, mtime) }
         }
+        // Codex on this Mac often keeps no lock in the terminal's process tree (its app server holds
+        // it), so most Codex sessions here never got an id, and once closed they could not be
+        // resumed: "No way to resume this session" (Calvin, 2026-12-29, "canvas").
+        let id = best?.id ?? codexThread(startedBy: pid, env: env)
         lock.lock()
         if codexIDs.count > 40 { codexIDs = codexIDs.filter { SBProcesses.isAlive(Int($0.key)) } }
-        codexIDs[pid] = (locks, best?.id, now)
+        codexIDs[pid] = (locks, id, now)
         lock.unlock()
-        return best?.id
+        return id
+    }
+
+    /// One of Codex's own databases: <CODEX_HOME>/<name>_<n>.sqlite (the highest n). "state" lists
+    /// the conversations (table threads); "logs" has a line for each step, with its conversation.
+    static func codexDB(_ name: String, _ env: [String: String] = [:]) -> String? {
+        let home = env["CODEX_HOME"].flatMap { $0.isEmpty ? nil : SBPaths.expand($0) } ?? agentHome + "/.codex"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []
+        let pre = name + "_"
+        let best = names.compactMap { n -> (Int, String)? in
+            guard n.hasPrefix(pre), n.hasSuffix(".sqlite"), let v = Int(n.dropFirst(pre.count).dropLast(7)) else { return nil }
+            return (v, home + "/" + n)
+        }.max { $0.0 < $1.0 }
+        return best?.1
+    }
+
+    /// Conversations a person started in Codex (not `codex exec`, not sub-agents) in a folder,
+    /// with when each started and last changed. Archived ones too: they still resume.
+    static func codexThreads(cwd: String, env: [String: String] = [:]) -> [(id: String, created: Double, updated: Double)] {
+        guard let path = codexDB("state", env), let db = SBHistory.open(path, readOnly: true) else { return [] }
+        defer { sqlite3_close(db) }
+        var out: [(id: String, created: Double, updated: Double)] = []
+        SBHistory.query(db, """
+            select id, created_at, updated_at from threads
+            where cwd = ? and source not like '{%' and source != 'exec'
+            """, [cwd]) { row in
+            let id = SBHistory.text(row, 0)
+            if !id.isEmpty { out.append((id, sqlite3_column_double(row, 1), sqlite3_column_double(row, 2))) }
+        }
+        return out
+    }
+
+    /// The conversation a Codex process started: Codex makes it in the process's folder when it
+    /// starts (within a second or two); the one made closest to the start, within a minute.
+    static func codexThread(startedBy pid: pid_t, env: [String: String]) -> String? {
+        guard let start = SBProcesses.startTime(pid), let cwd = SBProcesses.cwd(pid) else { return nil }
+        return codexThreads(cwd: cwd, env: env)
+            .filter { $0.created >= start - 5 && $0.created <= start + 60 }
+            .min { abs($0.created - start) < abs($1.created - start) }?.id
+    }
+
+    /// The conversation of a closed Codex row that never learned its id: the one Codex made in its
+    /// folder when the row first showed. Else (a row that resumed an older conversation) the only
+    /// older one of that folder that Codex's log shows at work while the row was open. Not sure: nil.
+    static func codexThread(cwd: String, from: Double, to: Double) -> String? {
+        let all = codexThreads(cwd: cwd)
+        if let made = all.filter({ $0.created >= from - 10 && $0.created <= from + 60 })
+            .min(by: { abs($0.created - from) < abs($1.created - from) }) { return made.id }
+        let older = all.filter { $0.created < from && $0.updated >= from }
+        guard !older.isEmpty, let path = codexDB("logs"), let db = SBHistory.open(path, readOnly: true) else { return nil }
+        defer { sqlite3_close(db) }
+        let busy = older.filter { t in
+            var hit = false
+            SBHistory.query(db, "select 1 from logs where thread_id = ? and ts between ? and ? limit 1",
+                            [t.id, Int64(from), Int64(to)]) { _ in hit = true }
+            return hit
+        }
+        return busy.count == 1 ? busy[0].id : nil
     }
 
     /// The conversation a Codex file belongs to (its first line, session_meta: session_id).
