@@ -89,6 +89,13 @@ final class SessionsAPI {
                 var buf = buffer
                 if let data { buf.append(data) }
                 if let req = Request(buf) {
+                    if req.path.hasPrefix("/sb/review"), req.headers["x-token"] == self.token {
+                        // The review list (SBReviewList): the `switchboard review` command, and checks.
+                        SBReviewList.shared.api(method: req.method, path: req.path, query: req.query, json: req.json) { status, body in
+                            self.respond(conn, status: status, body: body)
+                        }
+                        return
+                    }
                     if req.method == "POST", req.path == "/sb/op", req.headers["x-token"] == self.token {
                         // For checks: run an op the way the sidebar does, and answer when it is done.
                         Task { @MainActor in

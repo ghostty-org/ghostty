@@ -61,6 +61,13 @@ Commands (each takes --json for machine-readable output):
       [--login NAME] --name NAME [--column COL] "first message" | -
                                    start a new session; it shows in the sidebar and on the Board
   machines                         each machine: does it answer, load, free memory, sessions, notes
+  review add --title T [--url U] [--check TEXT] [--shot PNG] [--kind review|working|decision]
+                                   put an item on the review list for this session (prints its id;
+                                   the same url again updates that item and opens it again)
+  review update ID [--title …] [--url …] [--check …] [--shot …] [--kind …] [--reopen]
+  review done ID | reopen ID | rm ID
+  review list [--all]              this session's items, with the checks and feedback from Switchboard
+  review clear [--done]            take this session's items (or only the checked-off ones) away
 
 NAME matches a session's name (exact, else a unique part of it); KEY is its key (or its start).
 send never types into the session that runs the command, unless you give --self.
@@ -130,15 +137,15 @@ def add_mac(name):
     os.replace(tmp, CLI_CONF)
 
 
-def ssh(host, remote, timeout):
+def ssh(host, remote, timeout, data=None):
     cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % timeout, host, "--", remote]
     try:
-        return subprocess.run(cmd).returncode
+        return subprocess.run(cmd, input=data).returncode
     except FileNotFoundError:
         raise Fail("ssh is not installed here.")
 
 
-def forward(argv, changes):
+def forward(argv, changes, data=None):
     """Run this command on a Mac over ssh, with who is asking (for the --self check). A Mac that does
     not answer (asleep) or where Switchboard does not run: the next Mac. A command that changes
     something (send, new) first checks that the Mac answers, so it never runs twice."""
@@ -156,7 +163,7 @@ def forward(argv, changes):
         if changes and ssh(host, "true", 6) == 255:
             missed.append(host + " does not answer")
             continue
-        code = ssh(host, remote, 8)
+        code = ssh(host, remote, 8, data)
         if code == 255 and not changes:
             missed.append(host + " does not answer")
             continue
@@ -529,6 +536,152 @@ def cmd_new(api, a, caller):
             print("It is not on the Board column %s yet: move it when its row shows." % col[1])
 
 
+# MARK: Review list
+
+KIND_WORDS = {"review": "review", "working": "in the works", "decision": "needs an answer"}
+# Switchboard takes at most 4 MB in one request: a bigger picture is made smaller first.
+SHOT_MAX = 2900 * 1024
+
+
+def review_session(api, a, caller):
+    """The session the review command is about: --session, else the one that runs it."""
+    rows = api.payload()["s"]
+    if getattr(a, "session", None):
+        r = find(rows, a.session)
+        return r["k"], r.get("n")
+    for r in rows:
+        if caller.is_self(r):
+            return r["k"], r.get("n")
+    raise Fail("This command does not run inside a Switchboard session. Give --session NAME|KEY.", 2)
+
+
+def shot_b64(path):
+    """A screenshot file as base64, made smaller (JPEG, at most 2000 px) when it is too big to send."""
+    import base64
+    import tempfile
+    path = os.path.expanduser(path)
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as e:
+        raise Fail("Cannot read the screenshot %s: %s" % (path, e.strerror), 2)
+    if len(data) > SHOT_MAX:
+        out = os.path.join(tempfile.mkdtemp(prefix="sbshot"), "shot.jpg")
+        for cmd in (["sips", "-s", "format", "jpeg", "-s", "formatOptions", "80", "-Z", "2000", path, "--out", out],
+                    ["convert", path, "-resize", "2000x2000>", "-quality", "80", out]):
+            try:
+                if subprocess.run(cmd, capture_output=True, timeout=60).returncode == 0 and os.path.exists(out):
+                    with open(out, "rb") as f:
+                        data = f.read()
+                    break
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+        if len(data) > SHOT_MAX:
+            raise Fail("The screenshot is too big (%d KB, at most %d KB). Take a smaller one (one viewport)."
+                       % (len(data) // 1024, SHOT_MAX // 1024), 2)
+    return base64.b64encode(data).decode()
+
+
+def read_shot(a):
+    if getattr(a, "shot_b64", None) == "-":
+        return sys.stdin.read().strip()
+    if getattr(a, "shot", None) is not None:
+        return shot_b64(a.shot) if a.shot else ""
+    return None
+
+
+def review_fields(a, body):
+    for name in ("title", "url", "check", "kind"):
+        v = getattr(a, name, None)
+        if v is not None:
+            body[name] = v
+    shot = read_shot(a)
+    if shot is not None:
+        body["shot"] = shot
+    return body
+
+
+def review_line(it, name=None):
+    st = it.get("status")
+    if st == "done":
+        word = "done (checked off in Switchboard)" if it.get("doneBy") == "you" else "done"
+    elif st == "feedback":
+        word = "feedback sent: act on it"
+    else:
+        word = "open"
+    lines = ["%s  [%s] %s  (%s)%s" % (it["id"], "x" if st == "done" else " ", it.get("title"),
+                                      KIND_WORDS.get(it.get("kind"), it.get("kind")), "  " + word)]
+    if name:
+        lines.append("    session: %s" % name)
+    if it.get("url"):
+        lines.append("    url: %s" % it["url"])
+    if it.get("check"):
+        lines.append("    check: %s" % one_line(it["check"]))
+    if it.get("shot"):
+        lines.append("    screenshot: yes")
+    for f in it.get("feedback") or []:
+        stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(f.get("at") or 0))
+        how = "sent" if f.get("sent") else "NOT sent (%s)" % f.get("problem", "")
+        text = f.get("text") or "(no text)"
+        lines.append("    feedback, %s, %s: %s" % (stamp, how, one_line(text)))
+        if f.get("video"):
+            lines.append("      screen recording: %s" % f["video"])
+    return "\n".join(lines)
+
+
+def cmd_review(api, a, caller):
+    act = a.rcmd
+    if not act:
+        raise Fail("review needs an action: add, update, done, reopen, rm, list or clear. See: switchboard review -h", 2)
+    if act == "add":
+        k, name = review_session(api, a, caller)
+        res = api.call("POST", "/sb/review", review_fields(a, {"op": "add", "k": k}), timeout=40)
+        it = res["item"]
+        if a.json:
+            return out_json(dict(it, updated=res.get("updated", False)))
+        print(it["id"])
+        if res.get("updated"):
+            print("(That page was on the list already: item %s is updated and open again.)" % it["id"], file=sys.stderr)
+        return
+    if act == "update":
+        body = review_fields(a, {"op": "update", "id": a.id})
+        if a.reopen:
+            body["reopen"] = True
+        res = api.call("POST", "/sb/review", body, timeout=40)
+        return out_json(res["item"]) if a.json else print("Updated %s." % a.id)
+    if act in ("done", "reopen", "rm"):
+        res = api.call("POST", "/sb/review", {"op": act, "id": a.id})
+        if a.json:
+            return out_json(res)
+        print({"done": "Checked off %s.", "reopen": "Opened %s again.", "rm": "Removed %s."}[act] % a.id)
+        return
+    if act == "clear":
+        k, name = review_session(api, a, caller)
+        res = api.call("POST", "/sb/review", {"op": "clear", "k": k, "done": bool(a.done)})
+        if a.json:
+            return out_json(res)
+        print("Removed %d item%s of %s." % (res.get("removed", 0), "" if res.get("removed") == 1 else "s", name))
+        return
+    if act == "list":
+        names = {}
+        if a.all:
+            res = api.call("GET", "/sb/review")
+            rows = api.payload()["s"]
+            names = {r.get("k"): r.get("n") for r in rows}
+        else:
+            k, name = review_session(api, a, caller)
+            res = api.call("GET", "/sb/review?k=" + urllib.request.quote(k, safe=""))
+        items = res.get("items") or []
+        if a.json:
+            return out_json([dict(it, session=names.get(it.get("k"))) if a.all else it for it in items])
+        if not items:
+            print("No review items.")
+            return
+        for it in items:
+            print(review_line(it, names.get(it.get("k"), it.get("k")) if a.all else None))
+        return
+
+
 PROBE = r"""
 if [ -r /proc/loadavg ]; then
   echo "cpus=$(nproc)"; echo "load=$(cut -d' ' -f1-3 /proc/loadavg)"
@@ -660,7 +813,64 @@ def parser():
     sp.add_argument("message", help="the complete first message, or - to read it from stdin")
 
     add("machines", "Each machine: does it answer, load, free memory, its sessions, what it is good for.")
+
+    sp = add("review", "The review list: what this session needs the user to look at, check or answer. "
+                       "The user checks items off and sends feedback from Switchboard.")
+    rsub = sp.add_subparsers(dest="rcmd", metavar="ACTION")
+
+    def radd(name, help_text):
+        r = rsub.add_parser(name, help=help_text, description=help_text)
+        r.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
+        return r
+
+    def fields(r, new):
+        r.add_argument("--title", required=new, help="what it is, in a few words")
+        r.add_argument("--url", help="the page to look at (opens in the session's browser)")
+        r.add_argument("--check", help="what to check there (the Review: line)")
+        r.add_argument("--shot", metavar="PATH", help="a screenshot (PNG or JPEG) of the thing")
+        r.add_argument("--shot-b64", help=argparse.SUPPRESS)
+        r.add_argument("--kind", choices=["review", "working", "decision"],
+                       help="review: waits on a review (default); working: in the works; decision: needs an answer")
+
+    r = radd("add", "Put an item on the list (prints its id). The same url again updates that item and opens it again.")
+    fields(r, True)
+    r.add_argument("--session", metavar="NAME|KEY", help="another session (default: the one that runs this)")
+    r = radd("update", "Change an item.")
+    r.add_argument("id")
+    fields(r, False)
+    r.add_argument("--reopen", action="store_true", help="open it again: it asks for another look")
+    for name, text in (("done", "Check an item off (it is handled)."), ("reopen", "Open a checked-off item again."),
+                       ("rm", "Take an item off the list.")):
+        radd(name, text).add_argument("id")
+    r = radd("list", "This session's items, with the checks and feedback from Switchboard.")
+    r.add_argument("--all", action="store_true", help="every session's items")
+    r.add_argument("--session", metavar="NAME|KEY", help="another session's items")
+    r = radd("clear", "Take this session's items away.")
+    r.add_argument("--done", action="store_true", help="only the checked-off ones")
+    r.add_argument("--session", metavar="NAME|KEY", help="another session")
     return ap
+
+
+def forward_review(argv, a):
+    """review on a machine without Switchboard (om01): the Mac runs it. A screenshot's bytes go
+    over ssh on stdin (the path is this machine's, not the Mac's)."""
+    changes = a.rcmd not in ("list", None)
+    if getattr(a, "shot", None):
+        data = shot_b64(a.shot)
+        out, skip = [], False
+        for i, x in enumerate(argv):
+            if skip:
+                skip = False
+                continue
+            if x == "--shot":
+                out += ["--shot-b64", "-"]
+                skip = True
+            elif x.startswith("--shot="):
+                out += ["--shot-b64", "-"]
+            else:
+                out.append(x)
+        forward(out, True, data.encode())
+    forward(argv, changes)
 
 
 def main(argv):
@@ -670,6 +880,8 @@ def main(argv):
         ap.print_help()
         return 2
     info = local_info()
+    if info is None and not a.via and a.cmd == "review":
+        forward_review(argv, a)
     if info is None and not a.via:
         forward(argv, a.cmd in ("send", "new"))
     if info is None:
@@ -677,7 +889,7 @@ def main(argv):
     caller = Caller(a.caller_session, a.caller_claude, a.via)
     api = API(info)
     {"sessions": cmd_sessions, "show": cmd_show, "send": cmd_send, "new": cmd_new,
-     "machines": cmd_machines}[a.cmd](api, a, caller)
+     "machines": cmd_machines, "review": cmd_review}[a.cmd](api, a, caller)
     return 0
 
 

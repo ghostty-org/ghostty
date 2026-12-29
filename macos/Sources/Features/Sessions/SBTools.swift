@@ -387,6 +387,7 @@ final class SBBoard {
     /// It runs while the sessions are read, so it only saves: the sidebar hears of it after that.
     func follow(_ old: String, to new: String) {
         SBMap.shared.follow(old, to: new)
+        SBReviewList.shared.follow(old, to: new)
         var cards = (json["cards"] as? [String: Any]) ?? [:]
         guard old != new, let c = cards[old], cards[new] == nil else { return }
         cards[new] = c

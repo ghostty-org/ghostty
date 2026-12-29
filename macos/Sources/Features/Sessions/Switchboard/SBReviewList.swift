@@ -1,0 +1,409 @@
+import AppKit
+import Foundation
+import WebKit
+
+/// The review list: what each agent session says you should look at, written by the session
+/// itself (`switchboard review add …`), not read out of its conversation.
+///
+/// Each item belongs to one session: a title, the page to look at (url), what to check there (the
+/// "Review:" line), a screenshot, and a kind: review (it waits on your review), working (in the
+/// works, nothing for you yet) or decision (it needs your answer). You check items off and send
+/// feedback on one from the list (SBReviewPane); the session gets it as a message that names the
+/// item, and reads your checks and feedback back with `switchboard review list`.
+///
+/// Kept in review.json in Switchboard's data folder; screenshots and recordings in review/.
+struct SBReviewFeedback: Codable {
+    var at: Double
+    var text: String
+    /// A screen recording of the browser sent with it (its path on this Mac).
+    var video: String?
+    var sent: Bool
+    /// Why it was not sent.
+    var problem: String?
+}
+
+struct SBReviewItem: Codable {
+    var id: String
+    /// The session it belongs to.
+    var k: String
+    var title: String
+    var url: String?
+    /// What to check there.
+    var check: String?
+    /// The screenshot's file name in review/.
+    var shot: String?
+    /// review | working | decision
+    var kind: String
+    /// open | done | feedback (feedback sent; the session works on it)
+    var status: String
+    var created: Double
+    var updated: Double
+    /// Who checked it off: "you" (in the list) or "agent" (`switchboard review done`).
+    var doneBy: String?
+    var feedback: [SBReviewFeedback]?
+}
+
+@MainActor
+final class SBReviewList {
+    static let shared = SBReviewList()
+    static let kinds = ["review", "working", "decision"]
+    static var dir: String { SBPaths.data + "/review" }
+    static var path: String { SBPaths.data + "/review.json" }
+
+    private(set) var items: [SBReviewItem] = []
+    /// Goes up with each change. Pages drop a list older than the one they show.
+    private(set) var rev = 0
+    /// The pages that show the list (the left pane, its window, In this session).
+    private let pages = NSHashTable<WKWebView>.weakObjects()
+
+    private init() {
+        try? FileManager.default.createDirectory(atPath: Self.dir, withIntermediateDirectories: true)
+        if let d = FileManager.default.contents(atPath: Self.path),
+           let list = try? JSONDecoder().decode([SBReviewItem].self, from: d) {
+            items = list
+        }
+    }
+
+    // MARK: Changes
+
+    private func save(push: Bool = true) {
+        rev += 1
+        // At most 500 items: the oldest checked-off ones go first.
+        if items.count > 500 {
+            let drop = items.enumerated().filter { $0.element.status == "done" }
+                .sorted { $0.element.updated < $1.element.updated }.prefix(items.count - 500).map(\.offset)
+            for i in drop.sorted(by: >) { removeFiles(items[i]); items.remove(at: i) }
+        }
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        if let d = try? enc.encode(items) {
+            let path = Self.path
+            SBFiles.queue.async { _ = SBFiles.writeAtomic(d, path) }
+        }
+        if push { pushAll() }
+    }
+
+    private func index(_ id: String) -> Int? { items.firstIndex { $0.id == id } }
+
+    private func newID() -> String {
+        let chars = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        while true {
+            let id = "r" + String((0..<5).map { _ in chars.randomElement()! })
+            if index(id) == nil { return id }
+        }
+    }
+
+    private static func clean(_ s: Any?, _ n: Int) -> String? {
+        guard let s = s as? String else { return nil }
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : String(t.prefix(n))
+    }
+
+    /// A screenshot sent as base64 (PNG, JPEG, GIF or WebP, at most 8 MB): its file name in review/.
+    private func saveShot(_ b64: String, id: String) -> (name: String?, problem: String?) {
+        guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty else { return (nil, "The screenshot is not base64.") }
+        guard data.count <= 8 << 20 else { return (nil, "The screenshot is bigger than 8 MB.") }
+        let b = [UInt8](data.prefix(12))
+        let ext: String
+        if b.starts(with: [0x89, 0x50, 0x4E, 0x47]) { ext = "png" }
+        else if b.starts(with: [0xFF, 0xD8, 0xFF]) { ext = "jpg" }
+        else if b.starts(with: [0x47, 0x49, 0x46]) { ext = "gif" }
+        else if b.count >= 12, b[0...3] == [0x52, 0x49, 0x46, 0x46], b[8...11] == [0x57, 0x45, 0x42, 0x50] { ext = "webp" }
+        else { return (nil, "The screenshot is not a PNG, JPEG, GIF or WebP picture.") }
+        let name = "\(id)-\(Int(Date().timeIntervalSince1970 * 1000)).\(ext)"
+        guard FileManager.default.createFile(atPath: Self.dir + "/" + name, contents: data) else { return (nil, "Switchboard could not save the screenshot.") }
+        return (name, nil)
+    }
+
+    private func removeFiles(_ it: SBReviewItem) {
+        if let s = it.shot { try? FileManager.default.removeItem(atPath: Self.dir + "/" + s) }
+    }
+
+    /// Add an item, or update the one the session already has for that page (same session and
+    /// url; with no url, the same title): an agent can add the same link again without a copy.
+    /// Added again, an item is open again (it asks for another look).
+    func add(_ j: [String: Any]) -> (item: SBReviewItem?, problem: String?, updated: Bool) {
+        guard let k = Self.clean(j["k"], 300) else { return (nil, "Which session? (k)", false) }
+        guard let title = Self.clean(j["title"], 300) else { return (nil, "An item needs a title.", false) }
+        let url = Self.clean(j["url"], 4000)
+        let kind = Self.clean(j["kind"], 20) ?? "review"
+        guard Self.kinds.contains(kind) else { return (nil, "kind is review, working or decision.", false) }
+        let now = Date().timeIntervalSince1970
+        let same = items.firstIndex { $0.k == k && (url != nil ? $0.url == url : ($0.url == nil && $0.title == title)) }
+        if let i = same {
+            var it = items[i]
+            it.title = title
+            if let c = Self.clean(j["check"], 2000) { it.check = c }
+            it.kind = kind
+            it.status = "open"
+            it.doneBy = nil
+            it.updated = now
+            if let b = j["shot"] as? String, !b.isEmpty {
+                let s = saveShot(b, id: it.id)
+                guard let name = s.name else { return (nil, s.problem, false) }
+                removeFiles(it)
+                it.shot = name
+            }
+            items[i] = it
+            save()
+            return (it, nil, true)
+        }
+        let id = newID()
+        var it = SBReviewItem(id: id, k: k, title: title, url: url, check: Self.clean(j["check"], 2000), shot: nil,
+                              kind: kind, status: "open", created: now, updated: now, doneBy: nil, feedback: nil)
+        if let b = j["shot"] as? String, !b.isEmpty {
+            let s = saveShot(b, id: id)
+            guard let name = s.name else { return (nil, s.problem, false) }
+            it.shot = name
+        }
+        items.append(it)
+        save()
+        return (it, nil, false)
+    }
+
+    /// Change an item's title, url, check, kind or screenshot. `reopen`: open again (another look).
+    /// "" for url, check or shot takes it away.
+    func update(_ j: [String: Any]) -> (item: SBReviewItem?, problem: String?) {
+        guard let id = j["id"] as? String, let i = index(id) else { return (nil, "No review item with that id.") }
+        var it = items[i]
+        if let t = Self.clean(j["title"], 300) { it.title = t }
+        if let u = j["url"] as? String { it.url = Self.clean(u, 4000) }
+        if let c = j["check"] as? String { it.check = Self.clean(c, 2000) }
+        if let kind = Self.clean(j["kind"], 20) {
+            guard Self.kinds.contains(kind) else { return (nil, "kind is review, working or decision.") }
+            it.kind = kind
+        }
+        if let b = j["shot"] as? String {
+            if b.isEmpty {
+                removeFiles(it)
+                it.shot = nil
+            } else {
+                let s = saveShot(b, id: it.id)
+                guard let name = s.name else { return (nil, s.problem) }
+                removeFiles(it)
+                it.shot = name
+            }
+        }
+        if j["reopen"] as? Bool == true { it.status = "open"; it.doneBy = nil }
+        it.updated = Date().timeIntervalSince1970
+        items[i] = it
+        save()
+        return (it, nil)
+    }
+
+    /// Check an item off (`by`: "you" or "agent"), or open it again.
+    func setDone(_ id: String, _ done: Bool, by: String) -> SBReviewItem? {
+        guard let i = index(id) else { return nil }
+        items[i].status = done ? "done" : "open"
+        items[i].doneBy = done ? by : nil
+        items[i].updated = Date().timeIntervalSince1970
+        save()
+        return items[i]
+    }
+
+    func remove(_ id: String) -> Bool {
+        guard let i = index(id) else { return false }
+        removeFiles(items[i])
+        items.remove(at: i)
+        save()
+        return true
+    }
+
+    /// Take away a session's items (`onlyDone`: only the checked-off ones). How many went.
+    func clear(_ k: String, onlyDone: Bool) -> Int {
+        let gone = items.filter { $0.k == k && (!onlyDone || $0.status == "done") }
+        guard !gone.isEmpty else { return 0 }
+        gone.forEach(removeFiles)
+        let ids = Set(gone.map(\.id))
+        items.removeAll { ids.contains($0.id) }
+        save()
+        return gone.count
+    }
+
+    /// A session's key changed (its conversation id arrived): its items go with it.
+    func follow(_ old: String, to new: String) {
+        guard old != new, items.contains(where: { $0.k == old }) else { return }
+        for i in items.indices where items[i].k == old { items[i].k = new }
+        // It runs while the sessions are read: the pages hear of it after that.
+        save(push: false)
+        DispatchQueue.main.async { SBReviewList.shared.pushAll() }
+    }
+
+    // MARK: Feedback
+
+    /// The message a session gets for feedback on one of its items. It names the item (its id,
+    /// title and page) so the session knows what it is about and can answer with
+    /// `switchboard review update|done ID`.
+    static func message(_ it: SBReviewItem, _ text: String) -> String {
+        var head = "Feedback on review item \(it.id) “\(it.title)”"
+        if let u = it.url { head += " (\(u))" }
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return head + ":\n" + (body.isEmpty ? "(a screen recording, no text)" : body)
+    }
+
+    /// Send your feedback on an item to its session, typed in with Return as from the reply box. A
+    /// screen recording goes with it (to a session on another machine, copied there first).
+    func sendFeedback(_ id: String, text: String, video: String? = nil) async -> (ok: Bool, message: String) {
+        guard let it0 = items.first(where: { $0.id == id }) else { return (false, "No review item with that id.") }
+        let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8000))
+        guard !text.isEmpty || video != nil else { return (false, "Nothing to send.") }
+        SessionSwitchLog.because("the review list: feedback on \(id)")
+        var msg = Self.message(it0, text)
+        let files = video.map { [$0] } ?? []
+        let k = currentKey(it0.k)
+        var r: (ok: Bool, message: String)
+        if SBPeers.isPeer(k) {
+            // Another Mac's session: the file goes there first, its path below the message.
+            r = await SBPeers.shared.send(k, msg, files: files)
+        } else {
+            var paths = files
+            if !files.isEmpty, let e = Switchboard.shared.entry(k), e.isOpen, let sf = e.surface_id {
+                let f = await Switchboard.shared.filesFor(surface: sf, files)
+                if let p = f.paths { paths = p } else { paths = [] ; msg += "\n(The screen recording could not be copied there: \(f.problem))" }
+            }
+            if let v = paths.first { msg += "\nScreen recording of the browser: \(v)" }
+            let s = Switchboard.shared.send(k, msg)
+            r = (s.0, s.1)
+        }
+        guard let i = index(id) else { return r }
+        var fb = items[i].feedback ?? []
+        fb.append(SBReviewFeedback(at: Date().timeIntervalSince1970, text: text, video: video, sent: r.ok, problem: r.ok ? nil : r.message))
+        items[i].feedback = Array(fb.suffix(30))
+        if r.ok { items[i].status = "feedback"; items[i].doneBy = nil }
+        items[i].updated = Date().timeIntervalSince1970
+        save()
+        return r
+    }
+
+    /// The key a session has now (a key that changed is in its entry's "was").
+    func currentKey(_ k: String) -> String {
+        let sb = Switchboard.shared
+        if sb.entry(k) != nil || SBPeers.isPeer(k) { return k }
+        return sb.reg.sessions.values.first { $0.was == k }?.key ?? k
+    }
+
+    // MARK: For the pages and the API
+
+    /// The session in front: its key (another machine's session open in place of the terminal,
+    /// or the agent session of the focused terminal).
+    static func frontKey() -> String? {
+        if let k = SBPeers.shared.openKey { return k }
+        guard let sf = SessionsStore.shared.focusedSurfaceID else { return nil }
+        return Switchboard.shared.agentKey(onSurfaces: [sf])
+            ?? Switchboard.shared.reg.sessions.values.first { $0.isOpen && $0.surface_id == sf }?.key
+    }
+
+    /// A session's name, machine and whether it runs, for the list's headings.
+    private func sessionInfo(_ k: String) -> [String: Any] {
+        let key = currentKey(k)
+        if SBPeers.isPeer(key) {
+            let row = SBPeers.shared.row(key)?.row
+            return ["n": row?["n"] as? String ?? "Session", "m": SBPeers.split(key)?.machine ?? "", "o": row?["o"] as? Bool ?? false, "peer": true]
+        }
+        guard let e = Switchboard.shared.entry(key) else { return ["n": "A closed session", "m": "", "o": false, "gone": true] }
+        return ["n": e.name ?? "Session", "m": e.machine ?? "", "o": e.isOpen]
+    }
+
+    static func shotURL(_ it: SBReviewItem) -> String? {
+        guard let s = it.shot else { return nil }
+        return "sbreview://shot/\(s)"
+    }
+
+    func itemJSON(_ it: SBReviewItem, forPage: Bool) -> [String: Any] {
+        var o: [String: Any] = ["id": it.id, "k": currentKey(it.k), "title": it.title, "kind": it.kind, "status": it.status,
+                                "created": Int(it.created), "updated": Int(it.updated)]
+        if let u = it.url { o["url"] = u }
+        if let c = it.check { o["check"] = c }
+        if let d = it.doneBy { o["doneBy"] = d }
+        if forPage { if let s = Self.shotURL(it) { o["shot"] = s } }
+        else if let s = it.shot { o["shot"] = Self.dir + "/" + s }
+        o["feedback"] = (it.feedback ?? []).map { f -> [String: Any] in
+            var x: [String: Any] = ["at": Int(f.at), "text": f.text, "sent": f.sent]
+            if let v = f.video { x["video"] = v }
+            if let p = f.problem { x["problem"] = p }
+            return x
+        }
+        return o
+    }
+
+    /// Everything a page shows.
+    func pageJSON() -> [String: Any] {
+        var sessions: [String: Any] = [:]
+        for it in items { let k = currentKey(it.k); if sessions[k] == nil { sessions[k] = sessionInfo(k) } }
+        var out: [String: Any] = ["rev": rev, "now": Int(Date().timeIntervalSince1970),
+                                  "items": items.map { itemJSON($0, forPage: true) }, "sessions": sessions]
+        out["front"] = Self.frontKey() ?? ""
+        if let f = Self.frontKey(), sessions[f] == nil { out["frontInfo"] = sessionInfo(f) }
+        return out
+    }
+
+    func attach(_ web: WKWebView) {
+        pages.add(web)
+        push(web)
+    }
+
+    func push(_ web: WKWebView) {
+        guard let d = try? JSONSerialization.data(withJSONObject: pageJSON()) else { return }
+        web.evaluateJavaScript("window.SBR && SBR.set(\(String(decoding: d, as: UTF8.self)))")
+    }
+
+    func pushAll() {
+        let all = pages.allObjects
+        guard !all.isEmpty, let d = try? JSONSerialization.data(withJSONObject: pageJSON()) else { return }
+        let js = "window.SBR && SBR.set(\(String(decoding: d, as: UTF8.self)))"
+        for w in all { w.evaluateJavaScript(js) }
+    }
+
+    /// How many items wait on you (open reviews and decisions), for the pane's header.
+    var waiting: Int { items.filter { $0.status == "open" && $0.kind != "working" }.count }
+
+    // MARK: API (/sb/review…, for the `switchboard review` command and for checks)
+
+    /// GET /sb/review?k=KEY            the items (of that session), with your checks and feedback
+    /// POST /sb/review {"op": …}       add | update | done | reopen | rm | clear | check | feedback
+    func api(method: String, path: String, query: [String: String], json j: [String: Any],
+             respond: @escaping @MainActor (Int, Any) -> Void) {
+        switch (method, path) {
+        case ("GET", "/sb/review"):
+            var list = items
+            if let k = query["k"], !k.isEmpty { list = list.filter { currentKey($0.k) == currentKey(k) } }
+            if query["open"] == "1" { list = list.filter { $0.status != "done" } }
+            respond(200, ["items": list.sorted { $0.created < $1.created }.map { itemJSON($0, forPage: false) }])
+        case ("POST", "/sb/review"):
+            let op = j["op"] as? String ?? ""
+            switch op {
+            case "add":
+                let r = add(j)
+                if let it = r.item { respond(200, ["ok": true, "updated": r.updated, "item": itemJSON(it, forPage: false)]) }
+                else { respond(400, ["ok": false, "error": r.problem ?? "no"]) }
+            case "update":
+                let r = update(j)
+                if let it = r.item { respond(200, ["ok": true, "item": itemJSON(it, forPage: false)]) }
+                else { respond(400, ["ok": false, "error": r.problem ?? "no"]) }
+            case "done", "reopen", "check":
+                // done: the session checks it off; check: as your checkbox does ({"on": bool}).
+                let on = op == "done" || (op == "check" && j["on"] as? Bool != false)
+                guard let id = j["id"] as? String, let it = setDone(id, on, by: op == "check" ? "you" : "agent") else {
+                    respond(400, ["ok": false, "error": "No review item with that id."]); return
+                }
+                respond(200, ["ok": true, "item": itemJSON(it, forPage: false)])
+            case "rm":
+                if remove(j["id"] as? String ?? "") { respond(200, ["ok": true]) }
+                else { respond(400, ["ok": false, "error": "No review item with that id."]) }
+            case "clear":
+                guard let k = j["k"] as? String, !k.isEmpty else { respond(400, ["ok": false, "error": "Which session? (k)"]); return }
+                respond(200, ["ok": true, "removed": clear(k, onlyDone: j["done"] as? Bool == true)])
+            case "feedback":
+                // As the feedback box does: {"id", "text", "video"?}.
+                Task { @MainActor in
+                    let r = await self.sendFeedback(j["id"] as? String ?? "", text: j["text"] as? String ?? "", video: j["video"] as? String)
+                    respond(200, ["ok": r.ok, "message": r.message])
+                }
+            default:
+                respond(400, ["ok": false, "error": "op is add, update, done, reopen, rm, clear, check or feedback"])
+            }
+        default:
+            respond(404, ["error": "unknown endpoint"])
+        }
+    }
+}
