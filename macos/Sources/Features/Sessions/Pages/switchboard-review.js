@@ -9,6 +9,10 @@
 // A click anywhere on a card opens it (the whole title and what to check); again: closes it. The
 // title is not a link: the page opens with Open (asked 2026-12-30: "So whenever I click the card,
 // expand it."). Clicks on the card's buttons, its box and its screenshot do only their own thing.
+//
+// A link on a dev server gets a server mark (SBReviewProbe loads it in the background when its
+// session is in front): starting, ready or broken, each with its own shape. A click on it starts
+// the server (or checks again).
 (() => {
   const mode = document.body.dataset.mode || 'all';
   const bridge = (op, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({ type: 'review', op, ...d }) } catch (e) {} };
@@ -32,6 +36,17 @@
     text: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
     pics: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>',
     full: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="10" rx="1"/><path d="M3 17h18M3 21h12"/></svg>',
+    srv_ready: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></svg>',
+    srv_starting: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>',
+    srv_checking: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></svg>',
+    srv_broken: '<svg viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  };
+  // The server mark: what each state says, and what a click does.
+  const SRV = {
+    ready: ['Server ready', 'Click to check again'],
+    starting: ['Server starting', 'Wait: it boots'],
+    checking: ['Checking the server', 'Wait'],
+    broken: ['Server down', 'Click to start the server'],
   };
   // The word on a card (short) and in the counts on top.
   const KIND = { decision: 'Answer', review: 'Review', planned: 'Planned', working: 'In progress' };
@@ -86,6 +101,14 @@
   // The page of the item, in the session's browser.
   const openHTML = it => it.url ? `<button class="qb qb--go it__go" title="Open it in the session's browser">${ICON.go}Open</button>` : '';
 
+  function srvHTML(it) {
+    const v = it.srv;
+    if (!v || !SRV[v.s]) return '';
+    const [word, act] = SRV[v.s];
+    const tip = `${word}${v.why ? ': ' + v.why : ''}\nChecked ${clock(v.at)}. ${act}.`;
+    return `<button class="srv srv--${esc(v.s)}" data-srv="${esc(v.s)}" title="${esc(tip)}" aria-label="${esc(word + '. ' + act)}">${ICON['srv_' + v.s]}${v.s === 'broken' ? '<span>Down</span>' : ''}</button>`;
+  }
+
   function cbHTML(it) {
     const done = it.status === 'done';
     return `<button class="cb" role="checkbox" aria-checked="${done}" title="${done ? 'Open it again' : 'Check it off'}" aria-label="${done ? 'Done. Open it again' : 'Check it off'}">✓</button>`;
@@ -100,7 +123,7 @@
         ? `${it.check ? `<p class="it__check open">${esc(it.check)}</p>` : ''}${it.url ? `<div class="it__acts">${openHTML(it)}</div>` : ''}`
         : '';
       return `<div class="tile__pic">${pic}<span class="tile__badge">${badge(it)}</span></div>
-        <div class="tile__row">${cbHTML(it)}${titleHTML(it)}</div>${more}`;
+        <div class="tile__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}</div>${more}`;
     }
     const st = stateLine(it);
     const meta = [`<span class="ago" title="${esc(new Date(it.updated * 1000).toLocaleString())}">${ago(it.updated)}</span>`];
@@ -118,7 +141,7 @@
     }
     // Two rows: the title row, then what to check (one line; a click shows it all), when and what
     // happened, and the buttons.
-    let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${badge(it)}</div>`;
+    let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}${badge(it)}</div>`;
     const chk = it.check ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${esc(it.check)}</p>` : '';
     h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
     // Full view, or an open card: its screenshot under it.
@@ -358,6 +381,14 @@
       bridge('check', { id, on });
       return;
     }
+    const sv = t.closest('[data-srv]');
+    if (sv && it) {
+      if (sv.dataset.srv === 'starting' || sv.dataset.srv === 'checking') return;
+      it.srv = { s: 'starting', why: 'Starting the server…', at: Math.floor(Date.now() / 1000) };
+      render();
+      bridge('warm', { id });
+      return;
+    }
     const a = t.closest('.it__go');
     if (a && it) { e.preventDefault(); bridge('link', { k: it.k, url: it.url }); return }
     const img = t.closest('.it__shot');
@@ -454,6 +485,7 @@
                               chips: [...root.querySelectorAll('.sum__k')].map(b => b.textContent.trim()),
                               replies: [...root.querySelectorAll('article.it')].filter(a => !a.querySelector('.reply').hidden).map(a => a.dataset.id),
                               open: [...root.querySelectorAll('article.it.is-open')].map(a => a.dataset.id),
+                              srv: Object.fromEntries([...root.querySelectorAll('article.it')].map(a => [a.dataset.id, a.querySelector('.srv')?.dataset.srv || ''])),
                               urlsShown: root.textContent.includes('://') });
     },
   };

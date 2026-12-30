@@ -32,6 +32,7 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
         width = UserDefaults.standard.object(forKey: "sessions.review.width") as? Double ?? 380
         super.init()
         waiting = SBReviewList.shared.waiting
+        SBReviewProbe.shared.start()
     }
 
     /// ⌘⇧L: the pane on the left opens or closes; while the list floats, its window closes.
@@ -150,6 +151,10 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
                 open(key)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { SessionsLinkOpener.open(url) }
             }
+        case "warm":
+            // The server mark on a card: start the link's server and check it again (SBReviewProbe).
+            guard let id = body["id"] as? String else { return }
+            SBReviewProbe.shared.warm(id)
         case "dictate":
             // macOS dictation, in the box that has the keyboard (the page focused it).
             web.window?.makeFirstResponder(web)

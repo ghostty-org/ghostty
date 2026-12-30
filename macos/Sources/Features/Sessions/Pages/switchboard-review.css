@@ -62,6 +62,17 @@ html,body{margin:0;min-height:100%;background:var(--bg)}
 .it__title{flex:1 1 auto;min-width:0;margin:0;font-size:13px;font-weight:700;line-height:18px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}
 .it.is-open .it__title{white-space:normal;overflow-wrap:anywhere}
 .is-done .it__title{text-decoration:line-through;color:var(--muted)}
+/* The server mark: a shape per state (color is never the only sign), the word on broken. */
+.srv{flex:none;display:inline-flex;align-items:center;gap:3px;height:18px;min-width:18px;padding:0 2px;border:1px solid transparent;border-radius:4px;background:none;cursor:pointer;font:inherit;font-size:11px;font-weight:800;line-height:1}
+.srv svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.srv:hover{border-color:var(--line2)}
+.srv--ready{color:var(--done)}
+.srv--checking{color:var(--faint);cursor:default}
+.srv--starting{color:var(--muted);cursor:default}
+.srv--starting svg{animation:srv-spin 1.1s linear infinite}
+.srv--broken{color:var(--needs);background:var(--needs-soft);padding:0 5px 0 3px}
+@keyframes srv-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.srv--starting svg{animation:none}}
 .tag{flex:none;display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:700;border-radius:4px;padding:0 5px;height:18px;white-space:nowrap}
 .tag svg{width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
 .tag--review{color:var(--accent);background:var(--accent-soft)}

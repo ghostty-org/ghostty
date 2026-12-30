@@ -334,6 +334,8 @@ final class SBReviewList {
         if let c = it.check { o["check"] = c }
         if let d = it.doneBy { o["doneBy"] = d }
         if forPage { if let s = Self.shotURL(it) { o["shot"] = s } }
+        // Is the link's server up (SBReviewProbe)? For the page and for `switchboard review list`.
+        if let srv = SBReviewProbe.shared.pageState(it.url) { o["srv"] = srv }
         else if let s = it.shot { o["shot"] = Self.dir + "/" + s }
         o["feedback"] = (it.feedback ?? []).map { f -> [String: Any] in
             var x: [String: Any] = ["at": Int(f.at), "text": f.text, "sent": f.sent]
@@ -401,11 +403,11 @@ final class SBReviewList {
             switch op {
             case "add":
                 let r = add(j)
-                if let it = r.item { respond(200, ["ok": true, "updated": r.updated, "item": itemJSON(it, forPage: false)]) }
+                if let it = r.item { SBReviewProbe.shared.changed(it); respond(200, ["ok": true, "updated": r.updated, "item": itemJSON(it, forPage: false)]) }
                 else { respond(400, ["ok": false, "error": r.problem ?? "no"]) }
             case "update":
                 let r = update(j)
-                if let it = r.item { respond(200, ["ok": true, "item": itemJSON(it, forPage: false)]) }
+                if let it = r.item { SBReviewProbe.shared.changed(it); respond(200, ["ok": true, "item": itemJSON(it, forPage: false)]) }
                 else { respond(400, ["ok": false, "error": r.problem ?? "no"]) }
             case "done", "reopen", "check":
                 // done: the session checks it off; check: as your checkbox does ({"on": bool}).
@@ -468,6 +470,7 @@ final class SBReviewList {
             s["zoom"] = (SBReviewZoom.current?.state as Any?) ?? NSNull()
             s["rec"] = SBReviewRecorder.shared.pageState
             s["mics"] = SBReviewRecorder.shared.micState
+            s["probe"] = SBReviewProbe.shared.debugState
             respond(200, s)
         case ("GET", "/sb/review/snap"):
             // For checks: a picture of a list page (?where=dock|float|session), with
@@ -498,6 +501,14 @@ final class SBReviewList {
             var out: [String: Any] = ["zoom": (SBReviewZoom.current?.state as Any?) ?? NSNull()]
             if j["png"] as? Bool == true, let d = SBReviewZoom.current?.png() { out["png"] = d.base64EncodedString() }
             respond(200, out)
+        case ("POST", "/sb/review/probe"):
+            // For checks: {"k"}: check that session's first links now; {"id", "warm": true}: as a
+            // click on the card's server mark; {"url"}: check one link.
+            let p = SBReviewProbe.shared
+            if let k = j["k"] as? String { p.check(session: currentKey(k)) }
+            if let id = j["id"] as? String, j["warm"] as? Bool == true { p.warm(id) }
+            if let u = j["url"] as? String { p.check(u) }
+            respond(200, p.debugState)
         case ("POST", "/sb/review/js"):
             // For checks: run JS in a list page ({"where", "js"}), its result.
             guard let web = SBReviewPane.shared.web(j["where"] as? String ?? "dock") else { respond(404, ["error": "that page is not open"]); return }
