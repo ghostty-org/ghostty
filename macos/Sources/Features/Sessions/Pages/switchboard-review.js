@@ -4,7 +4,11 @@
 //
 // Compact first (asked 2026-12-29: "I want to have a quick sense of like how much is there here?
 // What kind of things are there?"): a count per kind on top (a click filters), three views (Text,
-// Pictures, Full), the title is the link (no address written out), the reply box opens on Reply.
+// Pictures, Full), the reply box opens on Reply.
+//
+// A click anywhere on a card opens it (the whole title and what to check); again: closes it. The
+// title is not a link: the page opens with Open (asked 2026-12-30: "So whenever I click the card,
+// expand it."). Clicks on the card's buttons, its box and its screenshot do only their own thing.
 (() => {
   const mode = document.body.dataset.mode || 'all';
   const bridge = (op, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({ type: 'review', op, ...d }) } catch (e) {} };
@@ -40,7 +44,7 @@
   const nodes = new Map();   // item id → its card (kept, so a half-typed feedback stays)
   const pending = {};        // item id → {text, bad} while it sends, or why it did not
   const replying = new Set();  // items whose reply box is open
-  const expanded = new Set();  // items whose check text shows in full
+  const expanded = new Set();  // open cards: the whole title and what to check
   let showDone = localStorage.getItem('rv.done') === '1';
   let filter = localStorage.getItem('rv.filter') || '';
   let kindFilter = localStorage.getItem('rv.kind') || '';
@@ -76,11 +80,11 @@
   }
 
   function titleHTML(it) {
-    const t = esc(it.title);
-    return it.url
-      ? `<a class="it__title it__go" href="${esc(it.url)}" title="Open it in the session's browser">${t}<span class="go">${ICON.go}</span></a>`
-      : `<span class="it__title">${t}</span>`;
+    return `<span class="it__title">${esc(it.title)}</span>`;
   }
+
+  // The page of the item, in the session's browser.
+  const openHTML = it => it.url ? `<button class="qb qb--go it__go" title="Open it in the session's browser">${ICON.go}Open</button>` : '';
 
   function cbHTML(it) {
     const done = it.status === 'done';
@@ -92,14 +96,18 @@
       const pic = it.shot
         ? `<img class="it__shot" src="${esc(it.shot)}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`
         : `<div class="it__noshot" aria-hidden="true">${ICON[it.kind] || ''}</div>`;
+      const more = expanded.has(it.id)
+        ? `${it.check ? `<p class="it__check open">${esc(it.check)}</p>` : ''}${it.url ? `<div class="it__acts">${openHTML(it)}</div>` : ''}`
+        : '';
       return `<div class="tile__pic">${pic}<span class="tile__badge">${badge(it)}</span></div>
-        <div class="tile__row">${cbHTML(it)}${titleHTML(it)}</div>`;
+        <div class="tile__row">${cbHTML(it)}${titleHTML(it)}</div>${more}`;
     }
     const st = stateLine(it);
     const meta = [`<span class="ago" title="${esc(new Date(it.updated * 1000).toLocaleString())}">${ago(it.updated)}</span>`];
     if (withSession) meta.push(`<span>${esc(info(it.k).n)}</span>`);
     if (st) meta.push(`<span class="st${st.bad ? ' bad' : ''}">${esc(st.text)}</span>`);
     const acts = [];
+    if (it.url) acts.push(openHTML(it));
     if (it.status !== 'done') {
       if (it.kind === 'planned') {
         acts.push(`<button class="qb" data-quick="start" title="Tell the session to start on it now">${ICON.play}Start now</button>`);
@@ -111,7 +119,7 @@
     // Two rows: the title row, then what to check (one line; a click shows it all), when and what
     // happened, and the buttons.
     let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${badge(it)}</div>`;
-    const chk = it.check ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}" title="${expanded.has(it.id) ? 'Show less' : esc(it.check)}">${esc(it.check)}</p>` : '';
+    const chk = it.check ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${esc(it.check)}</p>` : '';
     h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
     if (view === 'full' && it.shot) h += `<img class="it__shot" src="${esc(it.shot)}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`;
     return h;
@@ -142,7 +150,9 @@
       });
       nodes.set(it.id, n);
     }
-    n.className = `it it--${it.kind} v-${view}` + (it.status === 'done' ? ' is-done' : '') + (it.status === 'feedback' ? ' is-sent' : '');
+    n.className = `it it--${it.kind} v-${view}` + (it.status === 'done' ? ' is-done' : '') + (it.status === 'feedback' ? ' is-sent' : '') + (expanded.has(it.id) ? ' is-open' : '');
+    n.setAttribute('aria-expanded', expanded.has(it.id));
+    n.title = expanded.has(it.id) ? 'Click to show less' : 'Click to show all';
     const draft = (n.querySelector('textarea').value || '').trim();
     const sig = JSON.stringify([it, withSession, view, Math.floor((D.now || 0) / 60), D.sessions && D.sessions[it.k], pending[it.id],
                                 replying.has(it.id), expanded.has(it.id), !!draft]);
@@ -358,9 +368,9 @@
       bridge('quick', { id, what: q.dataset.quick });
       return;
     }
-    const chk = t.closest('.it__check');
-    if (chk && it) {
-      if (window.getSelection && String(window.getSelection()).length) return;   // selecting text
+    // Anywhere else on a card: open or close it. Not its controls, and not when you selected text.
+    if (it && !t.closest('button, a, textarea, input, select, .reply')) {
+      if (window.getSelection && String(window.getSelection()).length) return;
       if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
       render();
       return;
@@ -442,6 +452,7 @@
                               groups: [...root.querySelectorAll('.grp__name')].map(b => b.textContent),
                               chips: [...root.querySelectorAll('.sum__k')].map(b => b.textContent.trim()),
                               replies: [...root.querySelectorAll('article.it')].filter(a => !a.querySelector('.reply').hidden).map(a => a.dataset.id),
+                              open: [...root.querySelectorAll('article.it.is-open')].map(a => a.dataset.id),
                               urlsShown: root.textContent.includes('://') });
     },
   };
