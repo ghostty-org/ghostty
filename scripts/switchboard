@@ -61,7 +61,7 @@ Commands (each takes --json for machine-readable output):
       [--login NAME] --name NAME [--column COL] "first message" | -
                                    start a new session; it shows in the sidebar and on the Board
   machines                         each machine: does it answer, load, free memory, sessions, notes
-  review add --title T [--url U] [--check TEXT] [--shot PNG] [--kind review|working|decision]
+  review add --title T [--url U] [--check TEXT] [--shot PNG] [--kind review|decision|planned|working]
                                    put an item on the review list for this session (prints its id;
                                    the same url again updates that item and opens it again)
   review update ID [--title …] [--url …] [--check …] [--shot …] [--kind …] [--reopen]
@@ -538,7 +538,7 @@ def cmd_new(api, a, caller):
 
 # MARK: Review list
 
-KIND_WORDS = {"review": "review", "working": "in the works", "decision": "needs an answer"}
+KIND_WORDS = {"review": "review", "decision": "needs an answer", "planned": "planned", "working": "in progress"}
 # Switchboard takes at most 4 MB in one request: a bigger picture is made smaller first.
 SHOT_MAX = 2900 * 1024
 
@@ -829,8 +829,9 @@ def parser():
         r.add_argument("--check", help="what to check there (the Review: line)")
         r.add_argument("--shot", metavar="PATH", help="a screenshot (PNG or JPEG) of the thing")
         r.add_argument("--shot-b64", help=argparse.SUPPRESS)
-        r.add_argument("--kind", choices=["review", "working", "decision"],
-                       help="review: waits on a review (default); working: in the works; decision: needs an answer")
+        r.add_argument("--kind", choices=["review", "decision", "planned", "working"],
+                       help="review: waits on a review (default); decision: needs an answer; planned: not started "
+                            "(the list offers Start now and Write a PRD); working: in progress")
 
     r = radd("add", "Put an item on the list (prints its id). The same url again updates that item and opens it again.")
     fields(r, True)

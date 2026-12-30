@@ -156,6 +156,17 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
             if !NSApp.sendAction(Selector(("startDictation:")), to: nil, from: web) {
                 NSSound.beep()
             }
+        case "quick":
+            // Start now / Write a PRD on a planned item: a message to its session.
+            guard let id = body["id"] as? String, let what = body["what"] as? String else { return }
+            Task { @MainActor in
+                let r = await list.sendQuick(id, what)
+                sent(web, id, r.ok, r.message)
+            }
+        case "zoom":
+            // A screenshot, big over the whole Switchboard window (arrows: the others on the page).
+            let files = body["files"] as? [String] ?? []
+            SBReviewZoom.show(files: files, at: (body["i"] as? NSNumber)?.intValue ?? 0, from: web)
         case "rec":
             // The record button: start, or stop and send (SBReviewRecorder).
             guard let id = body["id"] as? String else { return }

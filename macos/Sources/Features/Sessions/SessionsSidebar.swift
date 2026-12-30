@@ -740,6 +740,9 @@ struct SessionsSidebarContainer<Content: View>: View {
     @AppStorage("sessions.browser.bigwidth") private var bigWidth: Double = 1440
     /// In this session's (⌘I) own width, as you dragged it last (its own: the browser can show next to it).
     @AppStorage("sessions.sessionpane.width") private var sessionWidth: Double = 360
+    /// ⌘I's width while the sessions sidebar is hidden (0: not dragged yet, so its width with the
+    /// sidebar plus the sidebar's: the room the sidebar gave up goes to ⌘I, not to the terminal).
+    @AppStorage("sessions.sessionpane.widthNoSidebar") private var sessionWidthNoSide: Double = 0
     @State private var dragStart: Double?
     @State private var paneDragStart: Double?
     @State private var sessionDragStart: Double?
@@ -829,7 +832,12 @@ struct SessionsSidebarContainer<Content: View>: View {
     /// ⌘I's width when it shows alone on the right: its own, never so wide that the terminal
     /// gets less than 420 points (nor narrower than 320).
     private func sessionAlone(total: CGFloat) -> CGFloat {
-        max(320, min(CGFloat(sessionWidth), paneMost(total: total)))
+        if visible { return max(320, min(CGFloat(sessionWidth), paneMost(total: total))) }
+        // Sidebar hidden (asked 2026-12-29: "now I hide the left sidebar … this guy gets more
+        // space … there's no need for the terminal to be this big"): the terminal keeps 520 points.
+        let want = sessionWidthNoSide > 0 ? sessionWidthNoSide : sessionWidth + Double(width) + 7
+        let most = total - leftWidth(total: total) - EdgeHandle.width - 520
+        return max(320, min(CGFloat(want), most))
     }
 
     /// ⌘I's and the browser's widths when both show: what you dragged each to; when the terminal
@@ -937,7 +945,8 @@ struct SessionsSidebarContainer<Content: View>: View {
                 ResizeHandle { dx in
                     if alone {
                         if sessionDragStart == nil { sessionDragStart = Double(sessionAlone(total: total)) }
-                        sessionWidth = min(1400, max(320, (sessionDragStart ?? sessionWidth) - dx))
+                        let w = min(1400, max(320, (sessionDragStart ?? sessionWidth) - dx))
+                        if visible { sessionWidth = w } else { sessionWidthNoSide = w }
                     } else {
                         if paneDragStart == nil { paneDragStart = Double(paneShown(total: total)) }
                         paneWidth = min(1400, max(320, (paneDragStart ?? paneWidth) - dx))

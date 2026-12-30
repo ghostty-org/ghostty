@@ -6,8 +6,9 @@ import WebKit
 /// itself (`switchboard review add …`), not read out of its conversation.
 ///
 /// Each item belongs to one session: a title, the page to look at (url), what to check there (the
-/// "Review:" line), a screenshot, and a kind: review (it waits on your review), working (in the
-/// works, nothing for you yet) or decision (it needs your answer). You check items off and send
+/// "Review:" line), a screenshot, and a kind: review (it waits on your review), decision (it needs
+/// your answer), planned (not started: the list offers Start now and Write a PRD) or working (in
+/// progress, nothing for you yet). You check items off and send
 /// feedback on one from the list (SBReviewPane); the session gets it as a message that names the
 /// item, and reads your checks and feedback back with `switchboard review list`.
 ///
@@ -32,7 +33,7 @@ struct SBReviewItem: Codable {
     var check: String?
     /// The screenshot's file name in review/.
     var shot: String?
-    /// review | working | decision
+    /// review | decision | planned | working (working: in progress)
     var kind: String
     /// open | done | feedback (feedback sent; the session works on it)
     var status: String
@@ -46,7 +47,7 @@ struct SBReviewItem: Codable {
 @MainActor
 final class SBReviewList {
     static let shared = SBReviewList()
-    static let kinds = ["review", "working", "decision"]
+    static let kinds = ["review", "decision", "planned", "working"]
     static var dir: String { SBPaths.data + "/review" }
     static var path: String { SBPaths.data + "/review.json" }
 
@@ -127,7 +128,7 @@ final class SBReviewList {
         guard let title = Self.clean(j["title"], 300) else { return (nil, "An item needs a title.", false) }
         let url = Self.clean(j["url"], 4000)
         let kind = Self.clean(j["kind"], 20) ?? "review"
-        guard Self.kinds.contains(kind) else { return (nil, "kind is review, working or decision.", false) }
+        guard Self.kinds.contains(kind) else { return (nil, "kind is review, decision, planned or working.", false) }
         let now = Date().timeIntervalSince1970
         let same = items.firstIndex { $0.k == k && (url != nil ? $0.url == url : ($0.url == nil && $0.title == title)) }
         if let i = same {
@@ -170,7 +171,7 @@ final class SBReviewList {
         if let u = j["url"] as? String { it.url = Self.clean(u, 4000) }
         if let c = j["check"] as? String { it.check = Self.clean(c, 2000) }
         if let kind = Self.clean(j["kind"], 20) {
-            guard Self.kinds.contains(kind) else { return (nil, "kind is review, working or decision.") }
+            guard Self.kinds.contains(kind) else { return (nil, "kind is review, decision, planned or working.") }
             it.kind = kind
         }
         if let b = j["shot"] as? String {
@@ -241,14 +242,31 @@ final class SBReviewList {
         return head + ":\n" + (body.isEmpty ? "(a screen recording, no text)" : body)
     }
 
+    /// The quick buttons on a planned item: what each sends to its session, and the word the card
+    /// keeps for it. "start": Start now; "prd": Write a PRD.
+    static func quick(_ it: SBReviewItem, _ what: String) -> (message: String, label: String)? {
+        switch what {
+        case "start": return ("Start now on review item \(it.id) “\(it.title)”.", "Start now")
+        case "prd": return ("Write a project outline (PRD) for review item \(it.id) “\(it.title)” to kick it off.", "Write a PRD")
+        default: return nil
+        }
+    }
+
+    /// A quick button on a planned item: its message goes to the item's session.
+    func sendQuick(_ id: String, _ what: String) async -> (ok: Bool, message: String) {
+        guard let it = items.first(where: { $0.id == id }), let q = Self.quick(it, what) else { return (false, "No review item with that id.") }
+        return await sendFeedback(id, text: q.label, raw: q.message)
+    }
+
     /// Send your feedback on an item to its session, typed in with Return as from the reply box. A
-    /// screen recording goes with it (to a session on another machine, copied there first).
-    func sendFeedback(_ id: String, text: String, video: String? = nil) async -> (ok: Bool, message: String) {
+    /// screen recording goes with it (to a session on another machine, copied there first). `raw`:
+    /// this message instead of the feedback one (a quick button; `text` is what the card shows).
+    func sendFeedback(_ id: String, text: String, video: String? = nil, raw: String? = nil) async -> (ok: Bool, message: String) {
         guard let it0 = items.first(where: { $0.id == id }) else { return (false, "No review item with that id.") }
         let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8000))
         guard !text.isEmpty || video != nil else { return (false, "Nothing to send.") }
         SessionSwitchLog.because("the review list: feedback on \(id)")
-        var msg = Self.message(it0, text)
+        var msg = raw ?? Self.message(it0, text)
         let files = video.map { [$0] } ?? []
         let k = currentKey(it0.k)
         var r: (ok: Bool, message: String)
@@ -333,6 +351,7 @@ final class SBReviewList {
         var out: [String: Any] = ["rev": rev, "now": Int(Date().timeIntervalSince1970),
                                   "items": items.map { itemJSON($0, forPage: true) }, "sessions": sessions]
         out["front"] = Self.frontKey() ?? ""
+        out["zoom"] = true   // a screenshot zooms over the whole window (SBReviewZoom)
         if let f = Self.frontKey(), sessions[f] == nil { out["frontInfo"] = sessionInfo(f) }
         // The recorder needs macOS 15: before, the record buttons and the microphone list stay away.
         if #available(macOS 15.0, *) {
@@ -361,7 +380,8 @@ final class SBReviewList {
     }
 
     /// How many items wait on you (open reviews and decisions), for the pane's header.
-    var waiting: Int { items.filter { $0.status == "open" && $0.kind != "working" }.count }
+    /// Reviews and decisions you have not answered (planned and in-progress work does not wait on you).
+    var waiting: Int { items.filter { $0.status == "open" && ($0.kind == "review" || $0.kind == "decision") }.count }
 
     // MARK: API (/sb/review…, for the `switchboard review` command and for checks)
 
@@ -414,6 +434,8 @@ final class SBReviewList {
             let pane = SBReviewPane.shared
             if let d = j["docked"] as? Bool { pane.setDocked(d) }
             if let f = j["floating"] as? Bool { pane.setFloating(f) }
+            // {"sidebar": false}: the sessions sidebar hidden, as ⌘S does (for the width checks).
+            if let v = j["sidebar"] as? Bool { UserDefaults.standard.set(v, forKey: "sessions.sidebar.visible") }
             respond(200, pane.state)
         case ("GET", "/sb/review/state"):
             var s = SBReviewPane.shared.state
@@ -422,6 +444,7 @@ final class SBReviewList {
             s["front"] = Self.frontKey() ?? NSNull()
             s["dictation"] = SBReviewPane.dictationHandler() ?? NSNull()
             s["opened"] = Array(SessionsLinkOpener.lastOpened.suffix(5))
+            s["zoom"] = (SBReviewZoom.current?.state as Any?) ?? NSNull()
             s["rec"] = SBReviewRecorder.shared.pageState
             s["mics"] = SBReviewRecorder.shared.micState
             respond(200, s)
@@ -442,6 +465,18 @@ final class SBReviewList {
                 }
               }
             }
+        case ("POST", "/sb/review/zoom"):
+            // For checks: the big screenshot's keys ({"key": "next" | "prev" | "close"}).
+            guard let z = SBReviewZoom.current else { respond(404, ["error": "no screenshot shows"]); return }
+            switch j["key"] as? String ?? "" {
+            case "next": z.step(1)
+            case "prev": z.step(-1)
+            case "close": z.close()
+            default: break
+            }
+            var out: [String: Any] = ["zoom": (SBReviewZoom.current?.state as Any?) ?? NSNull()]
+            if j["png"] as? Bool == true, let d = SBReviewZoom.current?.png() { out["png"] = d.base64EncodedString() }
+            respond(200, out)
         case ("POST", "/sb/review/js"):
             // For checks: run JS in a list page ({"where", "js"}), its result.
             guard let web = SBReviewPane.shared.web(j["where"] as? String ?? "dock") else { respond(404, ["error": "that page is not open"]); return }
