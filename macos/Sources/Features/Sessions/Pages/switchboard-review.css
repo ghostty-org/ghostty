@@ -150,3 +150,26 @@ html,body{margin:0;min-height:100%;background:var(--bg)}
 .mic__b:disabled{opacity:.35;cursor:default}
 .mic__b:not(:disabled):hover{background:var(--bg)}
 .mic__add{width:100%}
+
+/* Ship it: a red rubber stamp with rough ink. It slams down from 3x, rests, then shrinks into the
+   card's SHIPPED mark. The ink is a little brighter in dark mode. */
+:root{--ink-red:#c8102e}
+@media (prefers-color-scheme:dark){:root{--ink-red:#ff4d5e}}
+.qb--ship{color:var(--ink-red);border-color:color-mix(in srgb,var(--ink-red) 45%,transparent)}
+.qb--ship:hover{border-color:var(--ink-red);color:var(--ink-red)}
+.qb--ship:disabled{opacity:.5;cursor:default}
+.stampfly{position:fixed;inset:0;z-index:20;display:grid;place-items:center;pointer-events:none}
+.shipstamp{color:var(--ink-red);border:7px solid currentColor;border-radius:16px;padding:10px 26px 12px;
+  font:900 clamp(44px,15vw,96px)/1 -apple-system,"SF Pro Rounded",system-ui,sans-serif;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap;
+  transform:rotate(-12deg) scale(1);opacity:.92;
+  -webkit-mask-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' seed='7'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -5 3.9'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");mask-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' seed='7'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -5 3.9'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");-webkit-mask-size:240px;mask-size:240px;
+  animation:stamp-slam .25s cubic-bezier(.3,1.55,.55,1) both}
+.shipstamp span{display:block;transform:translateY(1px)}
+@keyframes stamp-slam{from{transform:rotate(-12deg) scale(3);opacity:.25}to{transform:rotate(-12deg) scale(1);opacity:.92}}
+.shipstamp--away{transition:transform .42s cubic-bezier(.5,0,.75,0),opacity .42s ease-in;opacity:.85}
+.it.thud{animation:thud .3s ease-out}
+@keyframes thud{0%{transform:none}25%{transform:translateY(3px) scale(.985)}55%{transform:translateY(-1px)}80%{transform:translate(1px,0)}100%{transform:none}}
+.shipmark{flex:none;align-self:center;color:var(--ink-red);border:1.5px solid currentColor;border-radius:4px;padding:1px 4px;
+  font:900 9.5px/1.2 -apple-system,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;transform:rotate(-8deg);
+  -webkit-mask-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' seed='7'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -5 3.9'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");mask-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' seed='7'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -5 3.9'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");-webkit-mask-size:120px;mask-size:120px}
+@media (prefers-reduced-motion:reduce){.shipstamp,.it.thud{animation:none}.shipstamp--away{transition:none}}

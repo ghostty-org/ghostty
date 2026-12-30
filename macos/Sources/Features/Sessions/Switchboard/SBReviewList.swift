@@ -252,6 +252,18 @@ final class SBReviewList {
         }
     }
 
+    /// Ship it on an item: the session merges its PR (the message `merge pr` starts that skill).
+    static func shipMessage(_ it: SBReviewItem) -> String {
+        "Ship it! merge pr for review item \(it.id) “\(it.title)”" + (it.url.map { " (\($0))" } ?? "")
+    }
+
+    /// Ship it: its message goes to the item's session, and the card shows it as sent.
+    func sendShip(_ id: String) async -> (ok: Bool, message: String) {
+        guard let it = items.first(where: { $0.id == id }) else { return (false, "No review item with that id.") }
+        let msg = Self.shipMessage(it)
+        return await sendFeedback(id, text: msg, raw: msg)
+    }
+
     /// A quick button on a planned item: its message goes to the item's session.
     func sendQuick(_ id: String, _ what: String) async -> (ok: Bool, message: String) {
         guard let it = items.first(where: { $0.id == id }), let q = Self.quick(it, what) else { return (false, "No review item with that id.") }
@@ -428,8 +440,14 @@ final class SBReviewList {
                     let r = await self.sendFeedback(j["id"] as? String ?? "", text: j["text"] as? String ?? "", video: j["video"] as? String)
                     respond(200, ["ok": r.ok, "message": r.message])
                 }
+            case "ship":
+                // As the card's Ship it button does: {"id"}.
+                Task { @MainActor in
+                    let r = await self.sendShip(j["id"] as? String ?? "")
+                    respond(200, ["ok": r.ok, "message": r.message])
+                }
             default:
-                respond(400, ["ok": false, "error": "op is add, update, done, reopen, rm, clear, check or feedback"])
+                respond(400, ["ok": false, "error": "op is add, update, done, reopen, rm, clear, check, feedback or ship"])
             }
         case ("POST", "/sb/review/pane"):
             // For checks: the pane on the left and the list's window, as ⌘⇧L and Float do.

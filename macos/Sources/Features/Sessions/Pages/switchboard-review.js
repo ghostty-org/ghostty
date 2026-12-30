@@ -13,6 +13,11 @@
 // A link on a dev server gets a server mark (SBReviewProbe loads it in the background when its
 // session is in front): starting, ready or broken, each with its own shape. A click on it starts
 // the server (or checks again).
+//
+// Ship it (on items waiting on your review): a big rubber stamp slams onto the list, then shrinks
+// into a small SHIPPED mark on the card, and the session gets "Ship it! merge pr for review item …"
+// (asked 2026-12-30: "Let's add a ShipIt button ... a big animation of a stamp coming in ... the
+// same as saying "Merge PR" to that thing. So we make it a little bit fun here.").
 (() => {
   const mode = document.body.dataset.mode || 'all';
   const bridge = (op, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({ type: 'review', op, ...d }) } catch (e) {} };
@@ -36,6 +41,7 @@
     text: '<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
     pics: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>',
     full: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="10" rx="1"/><path d="M3 17h18M3 21h12"/></svg>',
+    ship: '<svg viewBox="0 0 24 24"><path d="M9 3h6v5l3 4H6l3-4z"/><path d="M4 15h16v3H4zM6 21h12"/></svg>',
     srv_ready: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></svg>',
     srv_starting: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>',
     srv_checking: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/></svg>',
@@ -59,6 +65,10 @@
   const nodes = new Map();   // item id → its card (kept, so a half-typed feedback stays)
   const pending = {};        // item id → {text, bad} while it sends, or why it did not
   const replying = new Set();  // items whose reply box is open
+  const shipping = new Set();  // items whose Ship it stamp is on its way (one click sends once)
+  const SHIP_RE = /^Ship it! merge pr for review item /;
+  const shipped = it => (it.feedback || []).some(f => f.sent && SHIP_RE.test(f.text || ''));
+  const shipText = it => `Ship it! merge pr for review item ${it.id} “${it.title}”` + (it.url ? ` (${it.url})` : '');
   const expanded = new Set();  // open cards: the whole title and what to check
   let showDone = localStorage.getItem('rv.done') === '1';
   let filter = localStorage.getItem('rv.filter') || '';
@@ -137,11 +147,14 @@
         acts.push(`<button class="qb" data-quick="prd" title="Ask the session for a project outline (PRD) to kick it off">${ICON.doc}Write a PRD</button>`);
       }
       const draft = (nodes.get(it.id)?.querySelector('textarea')?.value || '').trim();
+      if (it.kind === 'review' && !shipped(it))
+        acts.push(`<button class="qb qb--ship" data-ship title="Ship it: tell the session to merge the PR"${shipping.has(it.id) ? ' disabled' : ''}>${ICON.ship}Ship it</button>`);
       acts.push(`<button class="qb qb--reply${replying.has(it.id) ? ' on' : ''}" data-op="reply" aria-expanded="${replying.has(it.id)}">${ICON.reply}${draft && !replying.has(it.id) ? 'Reply (draft)' : 'Reply'}</button>`);
     }
     // Two rows: the title row, then what to check (one line; a click shows it all), when and what
     // happened, and the buttons.
-    let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}${badge(it)}</div>`;
+    const mark = shipped(it) ? '<span class="shipmark" title="You said: Ship it">Shipped</span>' : '';
+    let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}${mark}${badge(it)}</div>`;
     const chk = it.check ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${esc(it.check)}</p>` : '';
     h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
     // Full view, or an open card: its screenshot under it.
@@ -191,6 +204,51 @@
     rec.innerHTML = recOn ? `${ICON.stop}<span class="t"></span>` : ICON.rec;
     rec.title = recOn ? 'Stop the recording and send it' : (D.rec && D.rec.problem) || 'Record the browser with your voice; click again to stop and send';
     return n;
+  }
+
+  // Ship it: the stamp slams down (~250 ms), the card thuds and the message goes; the stamp stays
+  // a moment, then shrinks into the card's SHIPPED mark. Reduced motion: only the mark.
+  function ship(it) {
+    const id = it.id;
+    if (shipping.has(id) || shipped(it)) return;
+    shipping.add(id);
+    const go = () => {
+      pending[id] = { text: 'Sending…' };
+      // Shown at once (the list from Switchboard confirms it): the mark and "Sent: …".
+      it.feedback = [...(it.feedback || []), { at: Math.floor(Date.now() / 1000), text: shipText(it), sent: true }];
+      it.status = 'feedback';
+      render();
+      bridge('ship', { id });
+    };
+    if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) { go(); return }
+    const fly = document.createElement('div');
+    fly.className = 'stampfly';
+    fly.setAttribute('aria-hidden', 'true');
+    fly.innerHTML = '<div class="shipstamp"><span>Ship it</span></div>';
+    document.body.appendChild(fly);
+    const stamp = fly.firstChild;
+    setTimeout(() => {
+      nodes.get(id)?.classList.add('thud');
+      go();
+      setTimeout(() => nodes.get(id)?.classList.remove('thud'), 320);
+    }, 250);
+    setTimeout(() => {
+      // Into the card's mark (or its place).
+      const target = nodes.get(id)?.querySelector('.shipmark') || nodes.get(id)?.querySelector('.it__row');
+      const a = stamp.getBoundingClientRect();
+      let dx = 0, dy = 0, sc = 0.15;
+      if (target && target.isConnected) {
+        const b = target.getBoundingClientRect();
+        dx = (b.left + b.width / 2) - (a.left + a.width / 2);
+        dy = (b.top + b.height / 2) - (a.top + a.height / 2);
+        if (target.classList.contains('shipmark')) sc = Math.max(0.08, b.width / a.width);
+      }
+      stamp.style.animation = 'none';   // the slam's end state would hold the transform
+      void stamp.offsetWidth;
+      stamp.classList.add('shipstamp--away');
+      stamp.style.transform = `translate(${dx}px, ${dy}px) rotate(-8deg) scale(${sc})`;
+      setTimeout(() => fly.remove(), 450);
+    }, 250 + 700);
   }
 
   function send(id) {
@@ -381,6 +439,8 @@
       bridge('check', { id, on });
       return;
     }
+    const sh = t.closest('[data-ship]');
+    if (sh && it) { ship(it); return }
     const sv = t.closest('[data-srv]');
     if (sv && it) {
       if (sv.dataset.srv === 'starting' || sv.dataset.srv === 'checking') return;
@@ -473,6 +533,7 @@
       const n = nodes.get(id), ta = n && n.querySelector('textarea');
       if (ta) { ta.disabled = false; if (ok) { ta.value = ''; ta.style.height = '' } }
       if (ok) replying.delete(id);
+      if (!ok) shipping.delete(id);
       delete pending[id];
       if (!ok) pending[id] = { text: 'Not sent: ' + (message || 'the session did not take it.'), bad: true };
       render();
@@ -485,6 +546,8 @@
                               chips: [...root.querySelectorAll('.sum__k')].map(b => b.textContent.trim()),
                               replies: [...root.querySelectorAll('article.it')].filter(a => !a.querySelector('.reply').hidden).map(a => a.dataset.id),
                               open: [...root.querySelectorAll('article.it.is-open')].map(a => a.dataset.id),
+                              shipped: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('.shipmark')).map(a => a.dataset.id),
+                              stamp: !!document.querySelector('.stampfly'),
                               srv: Object.fromEntries([...root.querySelectorAll('article.it')].map(a => [a.dataset.id, a.querySelector('.srv')?.dataset.srv || ''])),
                               urlsShown: root.textContent.includes('://') });
     },

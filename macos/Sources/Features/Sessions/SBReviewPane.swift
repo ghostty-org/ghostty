@@ -151,6 +151,13 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
                 open(key)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { SessionsLinkOpener.open(url) }
             }
+        case "ship":
+            // Ship it: "Ship it! merge pr for review item …" to its session, as a reply goes.
+            guard let id = body["id"] as? String else { return }
+            Task { @MainActor in
+                let r = await list.sendShip(id)
+                sent(web, id, r.ok, r.message)
+            }
         case "warm":
             // The server mark on a card: start the link's server and check it again (SBReviewProbe).
             guard let id = body["id"] as? String else { return }
