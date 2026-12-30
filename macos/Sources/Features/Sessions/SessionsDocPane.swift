@@ -35,6 +35,7 @@ final class SessionsDocPanes: ObservableObject {
         // A File is over the browser: close it, so the page you opened is in front. In this session
         // (⌘I) stays: it shows next to the browser.
         if tool == SBToolPage.Kind.file.rawValue { tool = nil }
+        SBLayout.shared.browserAsked()   // a link: the layout may hide the sidebar again
         browser(ws, create: true)?.open(url)
     }
 

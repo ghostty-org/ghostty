@@ -437,6 +437,27 @@ final class SBReviewList {
             // {"sidebar": false}: the sessions sidebar hidden, as ⌘S does (for the width checks).
             if let v = j["sidebar"] as? Bool { UserDefaults.standard.set(v, forKey: "sessions.sidebar.visible") }
             respond(200, pane.state)
+        case ("GET", "/sb/review/layout"), ("POST", "/sb/review/layout"):
+            // For checks: the window's layout now (SBLayout). POST {"key": "i" | "s" | "1" | "2"}:
+            // what that key does, for when a page has the keyboard (a test copy's synthetic keys do
+            // not come back from a page that leaves them).
+            switch j["key"] as? String ?? "" {
+            case "i": SBLayout.toggleSession()
+            case "s": SBLayout.toggleSidebar()
+            case "1", "2": SBLayout.showSidebar(); SessionsWeb.shared.setColumns(j["key"] as? String == "1" ? 1 : 2)
+            default: break
+            }
+            // {"frame": [x, y, w, h]}: the window you work in gets that frame (as a person drags it).
+            if let f = j["frame"] as? [Double], f.count == 4, let w = SBLayout.frontWindow() {
+                w.setFrame(NSRect(x: f[0], y: f[1], width: f[2], height: f[3]), display: true)
+            }
+            // {"appearance": "light" | "dark"}: that window's look.
+            if let a = j["appearance"] as? String, let w = SBLayout.frontWindow() {
+                w.appearance = NSAppearance(named: a == "dark" ? .darkAqua : .aqua)
+            }
+            // {"pick": key}: go to that session as a click on it in the sidebar does.
+            if let k = j["pick"] as? String { SessionsStore.shared.open(key: k, via: "a check (as a click in the sidebar)") }
+            respond(200, SBLayout.shared.state())
         case ("GET", "/sb/review/state"):
             var s = SBReviewPane.shared.state
             s["pages"] = pages.allObjects.count

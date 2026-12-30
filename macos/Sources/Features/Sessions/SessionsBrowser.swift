@@ -958,6 +958,8 @@ extension SessionsDocPanes {
             if !event.isARepeat { b.reopenClosed() }
             return true
         }
+        // ⌘L ⌘B ⌘\: the layout may hide the sidebar again (SBLayout).
+        if ch == "l" || ch == "b" || ch == "\\" { SBLayout.shared.browserAsked() }
         switch ch {
         case "l":
             if event.isARepeat { return true }

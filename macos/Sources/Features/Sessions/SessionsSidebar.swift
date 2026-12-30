@@ -275,11 +275,9 @@ final class SessionsStore: ObservableObject {
         // monitor does it before any page sees the key, so a page never gets ⌘S (no web editor's
         // Save). (Calvin, 2026-12-06: "Make switchboard always take Cmd-S even when browser is in
         // focus.")
+        // Where the layout hid the sidebar (SBLayout), ⌘S shows it over the layout, and again hides it.
         if mods == .command, key == "s" {
-            return once {
-                let d = UserDefaults.standard, k = "sessions.sidebar.visible"
-                d.set(!(d.object(forKey: k) as? Bool ?? true), forKey: k)
-            }
+            return once { SBLayout.toggleSidebar() }
         }
         // ⌥⌘N: a new session with a plain shell (no agent).
         if mods == [.command, .option], key == "n" {
@@ -299,24 +297,25 @@ final class SessionsStore: ObservableObject {
         case "p", "o":
             // ⌘O (open) or ⌘P: search, to get to a session; nothing found → a new one.
             return {
-                UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
+                SBLayout.showSidebar()
                 SessionsWeb.shared.focusSearch()
             }
         case "i":
-            // ⌘I: In this session (⌘⇧B: the Board). The same key again closes it.
-            return once { SessionsDocPanes.shared.toggle(.session) }
+            // ⌘I: In this session (⌘⇧B: the Board). The same key again closes it. In Review on a
+            // laptop-size window it swaps with the terminal next to the big browser (SBLayout).
+            return once { SBLayout.toggleSession() }
         case "n":
             // ⌘N: the New session form. Holding the keys down must not open a row of them.
             return once {
-                UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
+                SBLayout.showSidebar()
                 SessionsWeb.shared.openNewForm()
             }
         case "1", "2":
             // ⌘1 ⌘2: the sidebar shows one column or two, as its 1 | 2 switch (the same width
-            // change, the same stored value). A hidden sidebar shows.
+            // change, the same stored value). A hidden sidebar shows, also where the layout hid it.
             let n = key == "1" ? 1 : 2
             return once {
-                UserDefaults.standard.set(true, forKey: "sessions.sidebar.visible")
+                SBLayout.showSidebar()
                 SessionsWeb.shared.setColumns(n)
             }
         case let c? where c.count == 1 && "3456789".contains(c):
@@ -334,6 +333,7 @@ final class SessionsStore: ObservableObject {
     func start() {
         guard timer == nil else { return }
         Switchboard.shared.start()
+        SBLayout.shared.start()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
@@ -686,6 +686,7 @@ final class SessionsStore: ObservableObject {
         // A session of this Mac: another machine's conversation (SBPeers) gives way.
         SBPeers.shared.close()
         picked = k
+        SBLayout.shared.sessionPicked()   // the sidebar does not go away under you
         pageHasYou = false   // another session: the keys are the terminal's again
         if let sf, let view = SessionsAPI.surface(id: sf) {
             SessionsAPI.focus(view)
@@ -736,8 +737,15 @@ struct SessionsSidebarContainer<Content: View>: View {
     @AppStorage("sessions.sidebar.visible") private var visible = true
     @AppStorage("sessions.sidebar.width") private var width: Double = 460
     @AppStorage("sessions.docpane.width") private var paneWidth: Double = 560
-    /// Bigger's own width (with its handle), as you dragged it last.
-    @AppStorage("sessions.browser.bigwidth") private var bigWidth: Double = 1440
+    /// Bigger: how much wider than the layout makes it you dragged it (its left edge), as last.
+    @AppStorage("sessions.browser.bigextra") private var bigExtra: Double = 0
+    /// The terminal's width next to the browser: on a laptop-size window, and on a big display.
+    /// The browser gets the rest (dragging the browser's edge sets these).
+    @AppStorage("sessions.layout.term.compact") private var termCompact: Double = 440
+    @AppStorage("sessions.layout.term.wide") private var termWide: Double = 600
+    /// The sidebar on a laptop-size window is at most this wide (two columns, narrower).
+    @AppStorage("sessions.sidebar.compactMax") private var compactMax: Double = 400
+    @ObservedObject private var lay = SBLayout.shared
     /// In this session's (⌘I) own width, as you dragged it last (its own: the browser can show next to it).
     @AppStorage("sessions.sessionpane.width") private var sessionWidth: Double = 360
     /// ⌘I's width while the sessions sidebar is hidden (0: not dragged yet, so its width with the
@@ -769,7 +777,15 @@ struct SessionsSidebarContainer<Content: View>: View {
     }
 
     private var withSidebar: some View {
-        GeometryReader { geo in layout(total: geo.size.width) }
+        GeometryReader { geo in
+            layout(total: geo.size.width)
+                .onAppear { report(total: geo.size.width) }
+                .onChange(of: geo.size.width) { report(total: $0) }
+                .onChange(of: sidebarShown) { _ in report(total: geo.size.width) }
+                .onChange(of: sideWidth) { _ in report(total: geo.size.width) }
+                .onChange(of: shownBrowser?.big) { _ in report(total: geo.size.width) }
+                .onChange(of: leftWidth(total: geo.size.width)) { _ in report(total: geo.size.width) }
+        }
             // Bigger (⌘\): a width at the right edge of the window, drawn over whatever is to its
             // left (the terminal, the sidebar too). Nothing under it moves or resizes; it is only
             // covered (Calvin, 2026-11-29: "it just has a width and it just covers up whatever it
@@ -778,23 +794,26 @@ struct SessionsSidebarContainer<Content: View>: View {
             // window if that's what I wanted to"). It is never narrower than the browser at its normal
             // width, so it always covers that place.
             // In this session (⌘I) next to it: its column directly left of the big browser, so both show.
+            // Review (SBLayout): on a laptop-size window one pane next to it, In this session or the
+            // terminal (⌘I swaps them); on a big display the terminal and In this session. By default
+            // it takes all the room right of that pane; drag its edge for more.
             .overlay {
                 if panes.tool == nil || panes.tool == SBToolPage.Kind.board.rawValue || panes.tool == SBToolPage.Kind.map.rawValue || sessionBeside, let b = shownBrowser, b.big {
                     GeometryReader { geo in
                         let total = geo.size.width
-                        let beside = sessionBeside
-                        let both = besideWidths(total: total)
-                        let least = min(total, (beside ? both.browser : paneShown(total: total)) + EdgeHandle.width)
-                        let side = beside ? both.session + 7 : 0
-                        let w = max(least, min(total - side, CGFloat(bigWidth)))
+                        let g = bigGeometry(total: total)
                         HStack(spacing: 0) {
                             Color.clear.allowsHitTesting(false)
-                            if beside { sessionColumn(total: total, width: both.session, browser: both.browser) }
+                            if g.session > 0 {
+                                // On a laptop-size window it covers the terminal: its divider too.
+                                sessionColumn(total: total, width: g.session, browser: g.browser)
+                                    .background(lay.compact ? Color(nsColor: .windowBackgroundColor) : .clear)
+                            }
                             BigBrowserView(browser: b) { dx in
-                                if bigDragStart == nil { bigDragStart = Double(w) }
-                                bigWidth = Double(max(least, min(total - side, CGFloat(bigDragStart ?? bigWidth) - dx)).rounded())
+                                if bigDragStart == nil { bigDragStart = Double(g.browser) }
+                                bigExtra = Double((CGFloat(bigDragStart ?? 0) - dx - g.base).rounded())
                             } ended: { bigDragStart = nil }
-                                .frame(width: w)
+                                .frame(width: g.browser)
                         }
                     }
                 }
@@ -832,24 +851,63 @@ struct SessionsSidebarContainer<Content: View>: View {
     /// ⌘I's width when it shows alone on the right: its own, never so wide that the terminal
     /// gets less than 420 points (nor narrower than 320).
     private func sessionAlone(total: CGFloat) -> CGFloat {
-        if visible { return max(320, min(CGFloat(sessionWidth), paneMost(total: total))) }
+        if sidebarShown { return max(320, min(CGFloat(sessionWidth), paneMost(total: total))) }
         // Sidebar hidden (asked 2026-12-29: "now I hide the left sidebar … this guy gets more
         // space … there's no need for the terminal to be this big"): the terminal keeps 520 points.
-        let want = sessionWidthNoSide > 0 ? sessionWidthNoSide : sessionWidth + Double(width) + 7
+        let want = sessionWidthNoSide > 0 ? sessionWidthNoSide : sessionWidth + Double(sideWidth) + 7
         let most = total - leftWidth(total: total) - EdgeHandle.width - 520
         return max(320, min(CGFloat(want), most))
     }
 
-    /// ⌘I's and the browser's widths when both show: what you dragged each to; when the terminal
-    /// would get less than 420 points, ⌘I gives way first (down to 320), then the browser (down to
-    /// its least).
-    private func besideWidths(total: CGFloat) -> (session: CGFloat, browser: CGFloat) {
-        let room = paneMost(total: total) - 7
-        var s = max(320, CGFloat(sessionWidth))
-        var b = max(SessionBrowser.minWidth, CGFloat(paneWidth))
-        if s + b > room { s = max(320, room - b) }
-        if s + b > room { b = max(SessionBrowser.minWidth, room - s) }
-        return (s, b)
+    /// The widths with the browser at its normal size: the terminal its own (440 points on a
+    /// laptop-size window, 600 on a big display, or what you dragged), In this session its own, and
+    /// the browser the rest (design A, 2026-12-29: the browser gets the room the sidebar gave
+    /// up). Short of room the browser gives way first (down to its least), then In this
+    /// session (down to 320), then the terminal (down to 320).
+    private func browseWidths(total: CGFloat, beside: Bool) -> (session: CGFloat, browser: CGFloat, term: CGFloat) {
+        let room = total - leftWidth(total: total) - EdgeHandle.width
+        let gap: CGFloat = beside ? 7 : 0
+        let minB = SessionBrowser.minWidth, minT: CGFloat = 320
+        var s: CGFloat = beside ? max(320, CGFloat(sessionWidth)) : 0
+        if beside && room - gap - s - minB < minT { s = max(320, room - gap - minB - minT) }
+        let t = max(minT, min(CGFloat(lay.compact ? termCompact : termWide), room - gap - s - minB))
+        return (s, max(minB, room - gap - s - t), t)
+    }
+
+    /// Bigger's place: where it starts, In this session's column left of it (0: none), its width,
+    /// and its width before your drag. On a laptop-size window it starts right of the sidebar strip
+    /// with In this session, or right of the terminal (⌘I swaps them); on a big display right of
+    /// the terminal, with In this session when that is open. The terminal keeps its size (Bigger
+    /// is drawn over the window), so ⌘\ never re-wraps it.
+    private func bigGeometry(total: CGFloat) -> (session: CGFloat, browser: CGFloat, base: CGFloat) {
+        let left = leftWidth(total: total)
+        let under = browseWidths(total: total, beside: sessionBeside)
+        let withSession = sessionBeside && (!lay.compact || lay.companion == "session")
+        let start = lay.compact && withSession ? left : left + under.term
+        let least = SessionBrowser.minWidth + EdgeHandle.width
+        let s: CGFloat = withSession ? max(320, min(CGFloat(sessionWidth), total - start - 7 - least)) : 0
+        let side: CGFloat = withSession ? s + 7 : 0
+        let base = max(least, total - start - side)
+        return (s, max(least, min(total - side, base + CGFloat(bigExtra))), base)
+    }
+
+    /// The sidebar shows: you have it on (⌘S), and the layout does not hide it (SBLayout: the
+    /// browser on a laptop-size window, or Bigger), or you brought it back over the layout.
+    private var sidebarShown: Bool { visible && !lay.hidesSidebar(shownBrowser) }
+
+    /// The sidebar's width: on a laptop-size window at most 400 points (two narrower columns).
+    private var sideWidth: CGFloat { lay.compact ? min(CGFloat(width), CGFloat(compactMax)) : CGFloat(width) }
+
+    /// The layout learns the window's width and where the sidebar ends.
+    private func report(total: CGFloat, tries: Int = 20) {
+        let window = surfaceIDs.lazy.compactMap { SessionsAPI.surface(id: $0)?.window }.first
+        // The terminal joins its window a moment after the window opens: try again until it has.
+        guard let ws = sessionID, window != nil else {
+            if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { report(total: total, tries: tries - 1) } }
+            return
+        }
+        lay.report(ws: ws, window: window, total: total,
+                   side: .init(onScreen: sidebarShown, width: sidebarShown ? sideWidth : 0, right: leftWidth(total: total)))
     }
 
     /// ⌘I's column next to the browser, with its handle on the left (drag: its own width).
@@ -867,13 +925,13 @@ struct SessionsSidebarContainer<Content: View>: View {
 
     /// The width of the sidebar and its divider (or the thin show-sidebar strip).
     private func leftWidth(total: CGFloat) -> CGFloat {
-        (visible ? CGFloat(width) + 7 : 22) + (review.docked ? reviewShown(total: total) + 7 : 0)
+        (sidebarShown ? sideWidth + 7 : 22) + (review.docked ? reviewShown(total: total) + 7 : 0)
     }
 
     /// The review list's width next to the sidebar: what you dragged it to, but the terminal keeps
     /// 320 points (the list gets no narrower than 260: in a small window, float it instead).
     private func reviewShown(total: CGFloat) -> CGFloat {
-        let side = visible ? CGFloat(width) + 7 : 22
+        let side = sidebarShown ? sideWidth + 7 : 22
         return max(260, min(CGFloat(review.width), total - side - 7 - 320))
     }
 
@@ -885,15 +943,15 @@ struct SessionsSidebarContainer<Content: View>: View {
 
     private func layout(total: CGFloat) -> some View {
         HStack(spacing: 0) {
-            if visible {
+            if sidebarShown {
                 ZStack(alignment: .topTrailing) {
                     // A dropdown open (the New session form, the Deploy question): the page is
                     // wider than its column, over the window (outside its column it is clear, so
                     // the window shows through).
                     SessionsWebSidebar()
-                        .frame(width: form.pageWidth(sidebar: CGFloat(width), total: total), alignment: .leading)
-                        .frame(width: width, alignment: .leading)
-                    Button { visible = false } label: {
+                        .frame(width: form.pageWidth(sidebar: sideWidth, total: total), alignment: .leading)
+                        .frame(width: sideWidth, alignment: .leading)
+                    Button { SBLayout.toggleSidebar() } label: {
                         Image(systemName: "sidebar.left").font(.system(size: 12)).foregroundStyle(.secondary)
                             .padding(8)
                     }
@@ -901,15 +959,16 @@ struct SessionsSidebarContainer<Content: View>: View {
                     .help("Hide the sessions sidebar (⌘S)")
                     .opacity(form.open ? 0 : 1)
                 }
-                    .frame(width: width)
+                    .frame(width: sideWidth)
                     .background(Color(nsColor: .windowBackgroundColor))
                     .zIndex(form.isWide ? 10 : 0)   // over the terminal while a dropdown is open
                 ResizeHandle { dx in
-                    if dragStart == nil { dragStart = width }
+                    if dragStart == nil { dragStart = Double(sideWidth) }
                     width = min(1000, max(300, (dragStart ?? width) + dx))
+                    if lay.compact { compactMax = width }
                 } ended: { dragStart = nil }
             } else {
-                Button { visible = true } label: {
+                Button { SBLayout.toggleSidebar() } label: {
                     Image(systemName: "sidebar.left").font(.system(size: 12)).foregroundStyle(.secondary)
                         .frame(width: 22).frame(maxHeight: .infinity, alignment: .top).padding(.top, 10)
                 }
@@ -946,7 +1005,7 @@ struct SessionsSidebarContainer<Content: View>: View {
                     if alone {
                         if sessionDragStart == nil { sessionDragStart = Double(sessionAlone(total: total)) }
                         let w = min(1400, max(320, (sessionDragStart ?? sessionWidth) - dx))
-                        if visible { sessionWidth = w } else { sessionWidthNoSide = w }
+                        if sidebarShown { sessionWidth = w } else { sessionWidthNoSide = w }
                     } else {
                         if paneDragStart == nil { paneDragStart = Double(paneShown(total: total)) }
                         paneWidth = min(1400, max(320, (paneDragStart ?? paneWidth) - dx))
@@ -961,18 +1020,18 @@ struct SessionsSidebarContainer<Content: View>: View {
             // keeps its size.
             else if let b = shownBrowser {
                 let beside = sessionBeside
-                let both = besideWidths(total: total)
-                let w = beside ? both.browser : paneShown(total: total)
+                let both = browseWidths(total: total, beside: beside)
+                let w = both.browser
                 if beside {
                     if b.big { Color.clear.frame(width: both.session + 7) }
                     else { sessionColumn(total: total, width: both.session, browser: both.browser) }
                 }
                 EdgeHandle(name: "normal") { dx in
-                    // Start from the width on screen (it can be less than the saved one), and save
-                    // the width you see. ⌘I next to it gives way first, down to 320.
-                    if paneDragStart == nil { paneDragStart = Double(w) }
-                    let most = max(SessionBrowser.minWidth, paneMost(total: total) - (beside ? 7 + 320 : 0))
-                    paneWidth = Double(max(SessionBrowser.minWidth, min(most, CGFloat(paneDragStart ?? paneWidth) - dx)).rounded())
+                    // The browser's edge sets the terminal's width (the browser gets the rest), for
+                    // this size of window: laptop-size or big display.
+                    if paneDragStart == nil { paneDragStart = Double(both.term) }
+                    let t = Double(max(320, CGFloat(paneDragStart ?? 0) + dx).rounded())
+                    if lay.compact { termCompact = t } else { termWide = t }
                 } ended: { paneDragStart = nil }
                 if b.big {
                     Color.clear.frame(width: w)
