@@ -835,7 +835,26 @@ class TerminalController: BaseTerminalController, TabGroupCloseCoordinator.Contr
             }
         }
 
+        selectSessionNeighborBeforeClose()
         window.close()
+    }
+
+    /// Switchboard: closing one tab of a session that has more tabs keeps you on that session.
+    /// Every session is a tab of the one window, so AppKit put any tab of the window in front
+    /// after a close, often another session's (Calvin, 2026-12-30: "when I do that, stay on that
+    /// session. Don't move."). So the tab next to it in the session goes in front first: the one
+    /// to its right, or to its left when it was the last. Only for the tab in front; the
+    /// session's last tab still lets AppKit pick.
+    private func selectSessionNeighborBeforeClose() {
+        guard let window, let group = window.tabGroup, (group.selectedWindow ?? window) === window else { return }
+        let tabs = sessionTabWindows
+        guard tabs.count > 1, let i = tabs.firstIndex(of: window) else { return }
+        let next = i + 1 < tabs.count ? tabs[i + 1] : tabs[i - 1]
+        // The tab in front sets the frame you see (see newTab's shownFrame).
+        if next.frame != window.frame { next.setFrame(window.frame, display: false) }
+        SessionSwitchLog.did("a tab of the session closed: its neighbor tab goes in front")
+        group.selectedWindow = next
+        next.makeKeyAndOrderFront(nil)
     }
 
     private func closeOtherTabsImmediately() {
