@@ -121,7 +121,8 @@
     let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${badge(it)}</div>`;
     const chk = it.check ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${esc(it.check)}</p>` : '';
     h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
-    if (view === 'full' && it.shot) h += `<img class="it__shot" src="${esc(it.shot)}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`;
+    // Full view, or an open card: its screenshot under it.
+    if ((view === 'full' || expanded.has(it.id)) && it.shot) h += `<img class="it__shot" src="${esc(it.shot)}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`;
     return h;
   }
 
