@@ -9456,11 +9456,14 @@ pub const MacAppIcon = union(enum) {
 
     pub const Tag = std.meta.Tag(MacAppIcon);
 
-    /// The values offered by shell completions for the given target.
-    /// Every tag is also valid on its own, without a path or style. The
+    /// The values listed in diagnostics. Every tag is also valid on its
+    /// own, without a path or style.
+    pub const valid_values = @typeInfo(Tag).@"enum".field_names;
+
+    /// The values offered by shell completions for the given target. The
     /// icon only exists on macOS so other targets get no values.
     pub fn completions(comptime os: std.Target.Os.Tag) []const [:0]const u8 {
-        return if (os == .macos) @typeInfo(Tag).@"enum".field_names else &.{};
+        return if (os == .macos) valid_values else &.{};
     }
 
     /// The style of a `custom-style` icon.
@@ -12219,6 +12222,29 @@ test "macos-icon: invalid custom-style keeps the previous value" {
         try testing.expectEqual(.custom, std.meta.activeTag(cfg.@"macos-icon"));
         try cfg.finalize();
         try testing.expectEqualStrings("/tmp/icon.icns", cfg.@"macos-icon".custom.?);
+    }
+}
+
+test "macos-icon: invalid values are reported" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    inline for (.{
+        .{
+            "--macos-icon=foo",
+            "invalid value \"foo\", valid values are: official, blueprint, chalkboard, " ++
+                "microchip, glass, holographic, paper, retro, xray, custom, custom-style",
+        },
+        .{
+            "--macos-icon",
+            "value required, valid values are: official, ",
+        },
+    }) |case| {
+        var cfg = try Config.default(alloc);
+        defer cfg.deinit();
+        var it: TestIterator = .{ .data = &.{case[0]} };
+        try cfg.loadIter(alloc, &it);
+        try testExpectDiagnostics(&cfg, &.{.{ "macos-icon", case[1] }});
     }
 }
 

@@ -292,6 +292,16 @@ fn formatValues(
                         try writer.print("{s}", .{field});
                     }
                 },
+
+                // Union tags can opt in by declaring their valid values.
+                .@"union" => if (@hasDecl(f_type, "valid_values")) {
+                    try writer.print(", valid values are: ", .{});
+                    for (f_type.valid_values, 0..) |v, i| {
+                        if (i != 0) try writer.print(", ", .{});
+                        try writer.print("{s}", .{v});
+                    }
+                },
+
                 else => {},
             }
             break;
