@@ -252,6 +252,11 @@ final class SessionsStore: ObservableObject {
         if mods == [.command, .shift], key == "i" {
             return once { SessionsDocPanes.shared.toggle(.map) }
         }
+        // ⌘⇧L: the review list (what every session asks you to look at), on the left; the same
+        // key again closes it (or its window, while it floats).
+        if mods == [.command, .shift], key == "l" {
+            return once { SBReviewPane.shared.toggle() }
+        }
         // ⌘J: Conversation | Terminal for the session in front (also while the browser is
         // open: its note is ⌘⇧J). (Calvin, 2026-12-04: "Why not just command j? Make all the
         // keyboard commands as simple as possible.")
@@ -743,6 +748,8 @@ struct SessionsSidebarContainer<Content: View>: View {
     @ObservedObject private var form = SessionsFormState.shared
     @ObservedObject private var conv = SBConvView.shared
     @ObservedObject private var peers = SBPeers.shared
+    @ObservedObject private var review = SBReviewPane.shared
+    @State private var reviewDragStart: Double?
     let surfaceIDs: [String]
     /// Off for the quick terminal: the sidebar and panel belong to the session window.
     let enabled: Bool
@@ -809,7 +816,7 @@ struct SessionsSidebarContainer<Content: View>: View {
 
     /// The widest the pane gets: the terminal keeps 420 points.
     private func paneMost(total: CGFloat) -> CGFloat {
-        total - leftWidth - EdgeHandle.width - 420
+        total - leftWidth(total: total) - EdgeHandle.width - 420
     }
 
     /// In this session (⌘I) with the session's browser showing: its own column between the
@@ -851,7 +858,16 @@ struct SessionsSidebarContainer<Content: View>: View {
     }
 
     /// The width of the sidebar and its divider (or the thin show-sidebar strip).
-    private var leftWidth: CGFloat { visible ? CGFloat(width) + 7 : 22 }
+    private func leftWidth(total: CGFloat) -> CGFloat {
+        (visible ? CGFloat(width) + 7 : 22) + (review.docked ? reviewShown(total: total) + 7 : 0)
+    }
+
+    /// The review list's width next to the sidebar: what you dragged it to, but the terminal keeps
+    /// 320 points (the list gets no narrower than 260: in a small window, float it instead).
+    private func reviewShown(total: CGFloat) -> CGFloat {
+        let side = visible ? CGFloat(width) + 7 : 22
+        return max(260, min(CGFloat(review.width), total - side - 7 - 320))
+    }
 
     /// The browser of this window's session, while it has tabs and is not in a window of its own.
     private var shownBrowser: SessionBrowser? {
@@ -891,6 +907,15 @@ struct SessionsSidebarContainer<Content: View>: View {
                 }
                 .buttonStyle(.plain)
                 .help("Show the sessions sidebar (⌘S)")
+            }
+            // The review list (⌘⇧L): next to the sidebar, unless it floats in its own window.
+            if review.docked {
+                ReviewPaneView(page: review.dockPage, floating: false)
+                    .frame(width: reviewShown(total: total))
+                ResizeHandle { dx in
+                    if reviewDragStart == nil { reviewDragStart = Double(reviewShown(total: total)) }
+                    review.setWidth((reviewDragStart ?? review.width) + dx)
+                } ended: { reviewDragStart = nil }
             }
             VStack(spacing: 0) {
                 WebBanner()

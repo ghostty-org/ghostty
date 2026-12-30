@@ -9,8 +9,8 @@ import WebKit
 ///   Waiting, Later…), so a session that waits for a deploy is parked, not forgotten.
 /// - The Map (⌘⇧I): every running session, here and on the other machines, as a little building
 ///   on an island, one district per machine. Drag one to move it; it stays there (map.json).
-/// - In this session (⌘I): what the session in front works on: its topics, what is done and
-///   open in each, the link to check, what was put off for later.
+/// - In this session (⌘I): the review list of the session in front, as the session wrote it
+///   (`switchboard review add`): what to look at, check or answer (SBReviewList, SBReviewPane).
 ///
 /// - Changes (a click on the files chip in the panel): what the session changed, file by file,
 ///   as on GitHub: a file tree, the diff of each file, search.
@@ -28,6 +28,8 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     init(_ kind: Kind) {
         self.kind = kind
         let config = WKWebViewConfiguration()
+        // In this session shows the review list of the session in front, with its screenshots.
+        if kind == .session { SBReviewShots.register(config) }
         let web = WKWebView(frame: .zero, configuration: config)
         web.setValue(false, forKey: "drawsBackground")
         webView = web
@@ -177,6 +179,9 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                     _ = try? await self.webView.evaluateJavaScript("window.SB && SB.setTurns(\(String(decoding: d, as: UTF8.self)))")
                 }
             }
+        case "review":
+            // In this session: the review list of the session in front (SBReviewPane).
+            SBReviewPane.handle(body, web: webView)
         default:
             break
         }

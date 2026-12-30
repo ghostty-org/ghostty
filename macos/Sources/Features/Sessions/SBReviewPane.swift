@@ -1,0 +1,320 @@
+import AppKit
+import SwiftUI
+import WebKit
+
+/// The review list on screen (SBReviewList keeps it): every session's items in a pane on the left,
+/// next to the sidebar (⌘⇧L), or in a window of its own that floats over Switchboard's windows
+/// (Float in its header). In this session (⌘I) shows the items of the session in front, with the
+/// same page (Pages/switchboard-review.js).
+///
+/// Each item: its screenshot (click: larger), title, what to check, its link (opens in that
+/// session's browser), a checkbox, and a feedback box: Enter sends it to the session as a message
+/// that names the item. The microphone button starts macOS dictation in the box; the record button
+/// records the browser with your voice (SBReviewRecorder) and sends the video.
+///
+/// Nothing here comes to the front by itself: a new item only updates the list.
+@MainActor
+final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
+    static let shared = SBReviewPane()
+
+    @Published private(set) var docked: Bool
+    @Published var width: Double
+    @Published private(set) var floating = false
+    /// Open reviews and decisions, for the header.
+    @Published var waiting = 0
+    /// The pane's page; it moves into the window in front, like the sidebar.
+    private(set) lazy var dockPage = SBReviewPage()
+    private var floatPage: SBReviewPage?
+    private var panel: NSPanel?
+
+    private override init() {
+        docked = UserDefaults.standard.bool(forKey: "sessions.review.docked")
+        width = UserDefaults.standard.object(forKey: "sessions.review.width") as? Double ?? 380
+        super.init()
+        waiting = SBReviewList.shared.waiting
+    }
+
+    /// ⌘⇧L: the pane on the left opens or closes; while the list floats, its window closes.
+    func toggle() {
+        if floating { setFloating(false) } else { setDocked(!docked) }
+    }
+
+    func setDocked(_ on: Bool) {
+        if on, floating { closePanel() }
+        docked = on
+        UserDefaults.standard.set(on, forKey: "sessions.review.docked")
+        if on { SBReviewList.shared.attach(dockPage.webView) }
+    }
+
+    func setWidth(_ w: Double) {
+        width = min(900, max(300, w))
+        UserDefaults.standard.set(width, forKey: "sessions.review.width")
+    }
+
+    /// The list in its own window, over Switchboard's windows (it hides while you are in another
+    /// app). The pane on the left closes meanwhile.
+    func setFloating(_ on: Bool) {
+        guard on else { closePanel(); return }
+        if docked { docked = false; UserDefaults.standard.set(false, forKey: "sessions.review.docked") }
+        floating = true
+        let p = panel ?? makePanel()
+        panel = p
+        if let fp = floatPage { SBReviewList.shared.attach(fp.webView) }
+        p.orderFront(nil)
+    }
+
+    private func makePanel() -> NSPanel {
+        let page = floatPage ?? SBReviewPage()
+        floatPage = page
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 680),
+                        styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+        p.title = "Review"
+        p.isFloatingPanel = true
+        p.level = .floating
+        p.hidesOnDeactivate = true
+        p.isReleasedWhenClosed = false
+        p.becomesKeyOnlyIfNeeded = true
+        p.minSize = NSSize(width: 300, height: 260)
+        p.contentView = NSHostingView(rootView: ReviewPaneView(page: page, floating: true))
+        p.delegate = self
+        if !p.setFrameUsingName("SwitchboardReviewList") {
+            // First time: at the left of the window you work in.
+            if let w = NSApp.keyWindow ?? NSApp.mainWindow {
+                p.setFrameTopLeftPoint(NSPoint(x: w.frame.minX + 24, y: w.frame.maxY - 60))
+            } else {
+                p.center()
+            }
+        }
+        p.setFrameAutosaveName("SwitchboardReviewList")
+        return p
+    }
+
+    private func closePanel() {
+        floating = false
+        panel?.orderOut(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        floating = false
+    }
+
+    var state: [String: Any] {
+        ["docked": docked, "floating": floating, "width": width, "waiting": waiting,
+         "panelVisible": panel?.isVisible ?? false, "dockInWindow": docked && dockPage.webView.window != nil]
+    }
+
+    /// A page of the list, for checks: dock, float or session (In this session).
+    func web(_ place: String) -> WKWebView? {
+        switch place {
+        case "dock": return docked ? dockPage.webView : nil
+        case "float": return floating ? floatPage?.webView : nil
+        case "session": return SessionsDocPanes.madeToolPage(.session)?.webView
+        default: return nil
+        }
+    }
+
+    /// The responder that would take macOS dictation now (nil: none would), for checks.
+    static func dictationHandler() -> String? {
+        NSApp.target(forAction: Selector(("startDictation:")), to: nil, from: nil).map { String(describing: type(of: $0)) }
+    }
+
+    // MARK: What a page sends
+
+    /// {type: "review", op, …} from a list page (the pane, its window, or In this session).
+    static func handle(_ body: [String: Any], web: WKWebView) {
+        let list = SBReviewList.shared
+        switch body["op"] as? String ?? "" {
+        case "hello":
+            list.attach(web)
+        case "check":
+            guard let id = body["id"] as? String else { return }
+            _ = list.setDone(id, body["on"] as? Bool != false, by: "you")
+        case "feedback":
+            guard let id = body["id"] as? String else { return }
+            let text = body["text"] as? String ?? ""
+            Task { @MainActor in
+                let r = await list.sendFeedback(id, text: text)
+                sent(web, id, r.ok, r.message)
+            }
+        case "open":
+            guard let k = body["k"] as? String else { return }
+            open(k)
+        case "link":
+            // The page opens in that session's browser: a running session comes in front first. A
+            // session that does not run is not started for it: the page opens in the browser in front.
+            guard let k = body["k"] as? String, let s = body["url"] as? String, let url = URL(string: s) else { return }
+            let key = list.currentKey(k)
+            if SBReviewList.frontKey() == key || !running(key) {
+                SessionsLinkOpener.open(url)
+            } else {
+                open(key)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { SessionsLinkOpener.open(url) }
+            }
+        case "dictate":
+            // macOS dictation, in the box that has the keyboard (the page focused it).
+            web.window?.makeFirstResponder(web)
+            if !NSApp.sendAction(Selector(("startDictation:")), to: nil, from: web) {
+                NSSound.beep()
+            }
+        case "dock":
+            shared.setDocked(true)
+        case "float":
+            shared.setFloating(true)
+        default:
+            break
+        }
+    }
+
+    /// Tell the page whether its feedback went.
+    static func sent(_ web: WKWebView, _ id: String, _ ok: Bool, _ message: String) {
+        guard let d = try? JSONSerialization.data(withJSONObject: [id, message]) else { return }
+        web.evaluateJavaScript("(a => window.SBR && SBR.sent(a[0], \(ok), a[1]))(\(String(decoding: d, as: UTF8.self)))")
+    }
+
+    static func running(_ key: String) -> Bool {
+        if SBPeers.isPeer(key) { return SBPeers.shared.row(key)?.row["o"] as? Bool ?? false }
+        return Switchboard.shared.entry(key)?.isOpen ?? false
+    }
+
+    /// Go to a session: one of this Mac's, or another machine's (its conversation in place of the terminal).
+    static func open(_ k: String) {
+        let key = SBReviewList.shared.currentKey(k)
+        if SBPeers.isPeer(key) {
+            SessionSwitchLog.because("the review list: open a session of another machine")
+            SBPeers.shared.open(key)
+        } else {
+            SessionsStore.shared.open(key: key, via: "the review list")
+        }
+    }
+}
+
+/// One page of the list (all sessions), in the pane on the left or in the list's window.
+@MainActor
+final class SBReviewPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    let webView: WKWebView
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        SBReviewShots.register(config)
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.setValue(false, forKey: "drawsBackground")
+        webView = web
+        super.init()
+        config.userContentController.add(WeakHandler(self), name: "sessions")
+        web.navigationDelegate = self
+        if let url = Bundle.main.url(forResource: "switchboard-review", withExtension: "html") {
+            web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], body["type"] as? String == "review" else { return }
+        SBReviewPane.handle(body, web: webView)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        // The page itself loads from the app; a link the page did not take goes to the browser.
+        if action.navigationType == .linkActivated, let url = action.request.url {
+            decisionHandler(.cancel)
+            if url.scheme == "http" || url.scheme == "https" { SessionsLinkOpener.open(url) }
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    private final class WeakHandler: NSObject, WKScriptMessageHandler {
+        weak var target: SBReviewPage?
+        init(_ t: SBReviewPage) { target = t }
+        func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
+            MainActor.assumeIsolated { target?.userContentController(c, didReceive: m) }
+        }
+    }
+}
+
+/// sbreview://shot/<file>: an item's screenshot, from review/ in Switchboard's data folder.
+final class SBReviewShots: NSObject, WKURLSchemeHandler {
+    static let shared = SBReviewShots()
+
+    static func register(_ config: WKWebViewConfiguration) {
+        config.setURLSchemeHandler(shared, forURLScheme: "sbreview")
+    }
+
+    func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+        guard let url = task.request.url, url.host == "shot" else {
+            task.didFailWithError(URLError(.fileDoesNotExist)); return
+        }
+        let name = url.lastPathComponent
+        let path = SBPaths.data + "/review/" + name
+        guard !name.hasPrefix("."), !name.contains("/"), let data = FileManager.default.contents(atPath: path) else {
+            task.didFailWithError(URLError(.fileDoesNotExist)); return
+        }
+        let ext = (name as NSString).pathExtension.lowercased()
+        let mime = ["png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"][ext] ?? "application/octet-stream"
+        task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
+        task.didReceive(data)
+        task.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+}
+
+/// The list's pane: its name, how many items wait on you, Float (or Dock) and Close, then the page.
+struct ReviewPaneView: View {
+    let page: SBReviewPage
+    let floating: Bool
+    @ObservedObject private var pane = SBReviewPane.shared
+
+    private var hint: some View {
+        Text("⌘⇧L").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary).fixedSize()
+    }
+
+    @ViewBuilder private var waits: some View {
+        if pane.waiting > 0 {
+            Text("\(pane.waiting) wait\(pane.waiting == 1 ? "s" : "") on you")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).fixedSize()
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Review").font(.system(size: 13, weight: .semibold)).fixedSize()
+                // In a narrow pane the shortcut goes first, then the count; the buttons keep their words.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { hint; waits }
+                    waits
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .layoutPriority(1)   // offered the room before the spacer, so it shows what fits
+                Spacer(minLength: 4)
+                Button {
+                    if floating { pane.setDocked(true) } else { pane.setFloating(true) }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: floating ? "sidebar.left" : "macwindow.on.rectangle").font(.system(size: 12, weight: .semibold))
+                        Text(floating ? "Dock" : "Float").font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
+                    }
+                    .padding(.horizontal, 8).frame(minHeight: 30).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(floating ? "Put the list back on the left of the window" : "Show the list in its own window, over the browser")
+                if !floating {
+                    Button { pane.setDocked(false) } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                            Text("Close").font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize()
+                        }
+                        .padding(.horizontal, 8).frame(minHeight: 30).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close (⌘⇧L)")
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 44)
+            Divider()
+            ToolWebHolderView(web: page.webView)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}

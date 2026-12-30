@@ -348,6 +348,7 @@ final class SBReviewList {
     }
 
     func pushAll() {
+        SBReviewPane.shared.waiting = waiting
         let all = pages.allObjects
         guard !all.isEmpty, let d = try? JSONSerialization.data(withJSONObject: pageJSON()) else { return }
         let js = "window.SBR && SBR.set(\(String(decoding: d, as: UTF8.self)))"
@@ -361,6 +362,7 @@ final class SBReviewList {
 
     /// GET /sb/review?k=KEY            the items (of that session), with your checks and feedback
     /// POST /sb/review {"op": …}       add | update | done | reopen | rm | clear | check | feedback
+    /// POST /sb/review/pane, GET /sb/review/state, GET /sb/review/snap, POST /sb/review/js: checks
     func api(method: String, path: String, query: [String: String], json j: [String: Any],
              respond: @escaping @MainActor (Int, Any) -> Void) {
         switch (method, path) {
@@ -401,6 +403,45 @@ final class SBReviewList {
                 }
             default:
                 respond(400, ["ok": false, "error": "op is add, update, done, reopen, rm, clear, check or feedback"])
+            }
+        case ("POST", "/sb/review/pane"):
+            // For checks: the pane on the left and the list's window, as ⌘⇧L and Float do.
+            let pane = SBReviewPane.shared
+            if let d = j["docked"] as? Bool { pane.setDocked(d) }
+            if let f = j["floating"] as? Bool { pane.setFloating(f) }
+            respond(200, pane.state)
+        case ("GET", "/sb/review/state"):
+            var s = SBReviewPane.shared.state
+            s["pages"] = pages.allObjects.count
+            s["rev"] = rev
+            s["front"] = Self.frontKey() ?? NSNull()
+            s["dictation"] = SBReviewPane.dictationHandler() ?? NSNull()
+            s["opened"] = Array(SessionsLinkOpener.lastOpened.suffix(5))
+            respond(200, s)
+        case ("GET", "/sb/review/snap"):
+            // For checks: a picture of a list page (?where=dock|float|session), with
+            // &appearance=dark|light the page alone in that look (back to its window's after).
+            guard let web = SBReviewPane.shared.web(query["where"] ?? "dock") else { respond(404, ["error": "that page is not open"]); return }
+            let look = query["appearance"].map { NSAppearance(named: $0 == "dark" ? .darkAqua : .aqua) }
+            let before = web.appearance
+            if let look { web.appearance = look }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (look == nil ? 0 : 0.6)) {
+              web.takeSnapshot(with: nil) { img, _ in
+                MainActor.assumeIsolated {
+                    if look != nil { web.appearance = before }
+                    guard let tiff = img?.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+                          let png = rep.representation(using: .png, properties: [:]) else { respond(500, ["error": "no image"]); return }
+                    respond(200, ["png": png.base64EncodedString(), "width": web.bounds.width, "height": web.bounds.height])
+                }
+              }
+            }
+        case ("POST", "/sb/review/js"):
+            // For checks: run JS in a list page ({"where", "js"}), its result.
+            guard let web = SBReviewPane.shared.web(j["where"] as? String ?? "dock") else { respond(404, ["error": "that page is not open"]); return }
+            web.evaluateJavaScript(j["js"] as? String ?? "") { r, e in
+                MainActor.assumeIsolated {
+                    respond(200, ["result": r.map { "\($0)" } ?? NSNull(), "error": e.map { "\($0)" } ?? NSNull()])
+                }
             }
         default:
             respond(404, ["error": "unknown endpoint"])
