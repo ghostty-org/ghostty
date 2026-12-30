@@ -1,7 +1,9 @@
 #!/bin/sh
 # One-time setup on a build Mac for the Chrome engine (outside the repo, not in git):
 #   1. CEF's binary distribution for macOS arm64 into ~/code/cef/cef156, checked by its SHA-1,
-#      and its libcef_dll_wrapper built with cmake.
+#      and its libcef_dll_wrapper built with cmake. This prebuilt CEF has no H.264/AAC, so MP4
+#      video does not play; the app Switchboard ships uses build-cef-codecs.sh's CEF instead
+#      (same version and API, put in the same place; this step then leaves it alone).
 #   2. The 1Password extension from the Chrome Web Store, unpacked, with the store's public key
 #      in its manifest (so its ID is the store's, aeblfdkhhhdcdjpifhhbdiojplfjncoa).
 # Then build.sh puts both into a built app. Needs cmake (brew install cmake).
