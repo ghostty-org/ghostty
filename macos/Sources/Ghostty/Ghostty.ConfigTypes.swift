@@ -31,14 +31,15 @@ extension Ghostty {
         /// `custom-style=<style>`
         case customStyle(MacOSIconStyle)
 
-        /// The icons that are fully described by their name.
+        /// The icons that are fully described by their name, in the order
+        /// the About window cycles through them.
         static let builtIn: [MacOSIcon] = [
             .official,
             .blueprint,
             .chalkboard,
+            .microchip,
             .glass,
             .holographic,
-            .microchip,
             .paper,
             .retro,
             .xray,
