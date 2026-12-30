@@ -280,6 +280,7 @@ final class SBRemote {
         case "put": put(c, msg)
         case "op": op(c, msg)
         case "search": search(c, msg)
+        case "route": route(c, msg)
         default: reply(c, msg, ok: false, "Unknown request “\(t)”.")
         }
     }
@@ -785,6 +786,34 @@ final class SBRemote {
                 if ok { notePhoneSend(cid, all) } else { phoneSends[cid] = nil }
             }
             reply(c, msg, ok: ok, ok ? "Sent." : "That terminal is gone.", extra: ["text": all])
+        }
+    }
+
+    /// The share sheet: {text, files, k?, cid?}. With "k", the same as `send`. Without, Switchboard
+    /// decides where it goes (SBShareRoute): the reply names the session ("k", "name"), whether it
+    /// started a new one ("started", "sf"), and why ("reason").
+    private func route(_ c: Client, _ msg: [String: Any]) {
+        if let k = msg["k"] as? String, !k.isEmpty { return sendText(c, msg) }
+        let cid = (msg["cid"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
+        if let cid, let seen = phoneSends[cid] {
+            guard let typed = seen.text else { return reply(c, msg, ok: false, "Still sending it.", extra: ["busy": true]) }
+            return reply(c, msg, ok: true, "Sent.", extra: ["text": typed, "dup": true])
+        }
+        let text = (msg["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = Self.phoneFiles(msg)
+        guard !text.isEmpty || !files.isEmpty else { return reply(c, msg, ok: false, "Nothing to send.") }
+        if let cid { notePhoneSend(cid, nil) }
+        Task {
+            let d = await SBShareRoute.route(text: text, files: files)
+            if let cid {
+                if d.ok { notePhoneSend(cid, d.message) } else { phoneSends[cid] = nil }
+            }
+            var extra: [String: Any] = ["reason": d.reason, "started": d.started]
+            if let k = d.key { extra["k"] = k }
+            if let n = d.name { extra["name"] = n }
+            if let sf = d.surface { extra["sf"] = sf }
+            if let t = d.text { extra["text"] = t }
+            reply(c, msg, ok: d.ok, d.message, extra: extra)
         }
     }
 
