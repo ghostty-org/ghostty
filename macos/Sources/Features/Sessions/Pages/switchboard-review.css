@@ -173,3 +173,23 @@ html,body{margin:0;min-height:100%;background:var(--bg)}
   font:900 9.5px/1.2 -apple-system,system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;transform:rotate(-8deg);
   -webkit-mask-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' seed='7'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -5 3.9'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");mask-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='240' height='240'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' seed='7'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -5 3.9'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");-webkit-mask-size:120px;mask-size:120px}
 @media (prefers-reduced-motion:reduce){.shipstamp,.it.thud{animation:none}.shipstamp--away{transition:none}}
+
+/* Options (A, B, C…): one button each, the letter in a badge, the text, "My pick" on the session's
+   pick and "✓ You picked" on yours (words, not only color). Collapsed: one line each, cut with "…"
+   (the tooltip has it all); open: the whole text. */
+.opts{flex-basis:100%;display:flex;flex-direction:column;gap:4px;min-width:0}
+.opt{display:flex;align-items:flex-start;gap:7px;width:100%;min-width:0;text-align:left;padding:4px 7px 4px 4px;border:1px solid var(--line2);border-radius:7px;background:var(--surface);color:var(--ink);font:inherit;font-size:12.5px;line-height:18px;cursor:pointer}
+.opt:hover{border-color:var(--accent);background:var(--sunk)}
+.opt:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.opt:disabled{cursor:default;opacity:.7}
+.opt__l{flex:none;display:grid;place-items:center;width:18px;height:18px;border-radius:5px;background:var(--sunk);border:1px solid var(--line2);font-size:11px;font-weight:800;color:var(--ink)}
+.opt__t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.it.is-open .opt__t{white-space:normal;overflow-wrap:anywhere}
+.opt__pick,.opt__you{flex:none;align-self:center;font-size:10.5px;font-weight:800;border-radius:4px;padding:0 5px;line-height:16px;white-space:nowrap}
+.opt__pick{color:var(--ink2);border:1px dashed var(--line2)}
+.opt__you{color:var(--done);background:var(--done-soft)}
+.opt.on{border-color:var(--done);border-width:2px;padding:3px 6px 3px 3px}
+.opt.on .opt__l{background:var(--done);border-color:var(--done);color:var(--surface)}
+.opts--compact{flex-direction:row;flex-wrap:wrap;flex:none}
+.opts--compact .opt{width:auto;padding:2px 5px 2px 2px;align-items:center}
+.opts--compact .opt__pick,.opts--compact .opt__you{font-size:10px;padding:0 3px}

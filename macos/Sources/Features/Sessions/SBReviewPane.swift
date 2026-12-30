@@ -151,6 +151,14 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
                 open(key)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { SessionsLinkOpener.open(url) }
             }
+        case "answer":
+            // An option on a card (A, B…): the answer goes to its session, as a reply goes.
+            guard let id = body["id"] as? String, let label = body["label"] as? String else { return }
+            let text = body["text"] as? String ?? ""
+            Task { @MainActor in
+                let r = await list.sendAnswer(id, label: label, text: text)
+                sent(web, id, r.ok, r.message)
+            }
         case "ship":
             // Ship it: "Ship it! merge pr for review item …" to its session, as a reply goes.
             guard let id = body["id"] as? String else { return }

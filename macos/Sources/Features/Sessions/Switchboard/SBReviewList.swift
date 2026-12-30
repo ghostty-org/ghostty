@@ -42,6 +42,15 @@ struct SBReviewItem: Codable {
     /// Who checked it off: "you" (in the list) or "agent" (`switchboard review done`).
     var doneBy: String?
     var feedback: [SBReviewFeedback]?
+    /// The answers to pick from on a decision (A, B, C…). Without them the page reads them from
+    /// the check text ("- A (my pick): …" lines).
+    var options: [SBReviewOption]?
+}
+
+struct SBReviewOption: Codable {
+    var label: String
+    var text: String
+    var pick: Bool?
 }
 
 @MainActor
@@ -100,6 +109,16 @@ final class SBReviewList {
         return t.isEmpty ? nil : String(t.prefix(n))
     }
 
+    /// {"options": [{"label": "A", "text": "…", "pick": true}, …]}: at most 8, a label of 1–3
+    /// characters each. [] takes them away; nil: not given.
+    private static func options(_ v: Any?) -> [SBReviewOption]? {
+        guard let a = v as? [Any] else { return nil }
+        return a.prefix(8).compactMap { x -> SBReviewOption? in
+            guard let d = x as? [String: Any], let l = clean(d["label"], 3), let t = clean(d["text"], 600) else { return nil }
+            return SBReviewOption(label: l, text: t, pick: d["pick"] as? Bool == true ? true : nil)
+        }
+    }
+
     /// A screenshot sent as base64 (PNG, JPEG, GIF or WebP, at most 8 MB): its file name in review/.
     private func saveShot(_ b64: String, id: String) -> (name: String?, problem: String?) {
         guard let data = Data(base64Encoded: b64, options: .ignoreUnknownCharacters), !data.isEmpty else { return (nil, "The screenshot is not base64.") }
@@ -135,6 +154,7 @@ final class SBReviewList {
             var it = items[i]
             it.title = title
             if let c = Self.clean(j["check"], 2000) { it.check = c }
+            if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
             it.kind = kind
             it.status = "open"
             it.doneBy = nil
@@ -152,6 +172,7 @@ final class SBReviewList {
         let id = newID()
         var it = SBReviewItem(id: id, k: k, title: title, url: url, check: Self.clean(j["check"], 2000), shot: nil,
                               kind: kind, status: "open", created: now, updated: now, doneBy: nil, feedback: nil)
+        if let o = Self.options(j["options"]), !o.isEmpty { it.options = o }
         if let b = j["shot"] as? String, !b.isEmpty {
             let s = saveShot(b, id: id)
             guard let name = s.name else { return (nil, s.problem, false) }
@@ -170,6 +191,7 @@ final class SBReviewList {
         if let t = Self.clean(j["title"], 300) { it.title = t }
         if let u = j["url"] as? String { it.url = Self.clean(u, 4000) }
         if let c = j["check"] as? String { it.check = Self.clean(c, 2000) }
+        if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
         if let kind = Self.clean(j["kind"], 20) {
             guard Self.kinds.contains(kind) else { return (nil, "kind is review, decision, planned or working.") }
             it.kind = kind
@@ -264,6 +286,19 @@ final class SBReviewList {
         return await sendFeedback(id, text: msg, raw: msg)
     }
 
+    /// An option clicked on a card (A, B…): its message goes to the item's session, and the card
+    /// shows "You picked A" (a second, other pick: "You changed to B").
+    func sendAnswer(_ id: String, label: String, text: String) async -> (ok: Bool, message: String) {
+        guard let it = items.first(where: { $0.id == id }) else { return (false, "No review item with that id.") }
+        let label = String(label.trimmingCharacters(in: .whitespaces).prefix(3))
+        let text = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+        guard !label.isEmpty else { return (false, "Which option?") }
+        let before = (it.feedback ?? []).last { $0.sent && ($0.text.hasPrefix("You picked ") || $0.text.hasPrefix("You changed to ")) }
+        let change = it.status == "feedback" && before != nil
+        let msg = "Answer to review item \(it.id) “\(it.title)”: " + (change ? "changed to " : "") + label + (text.isEmpty ? "" : " — " + text)
+        return await sendFeedback(id, text: (change ? "You changed to " : "You picked ") + label, raw: msg)
+    }
+
     /// A quick button on a planned item: its message goes to the item's session.
     func sendQuick(_ id: String, _ what: String) async -> (ok: Bool, message: String) {
         guard let it = items.first(where: { $0.id == id }), let q = Self.quick(it, what) else { return (false, "No review item with that id.") }
@@ -344,6 +379,9 @@ final class SBReviewList {
                                 "created": Int(it.created), "updated": Int(it.updated)]
         if let u = it.url { o["url"] = u }
         if let c = it.check { o["check"] = c }
+        if let opts = it.options {
+            o["options"] = opts.map { op -> [String: Any] in ["label": op.label, "text": op.text, "pick": op.pick == true] }
+        }
         if let d = it.doneBy { o["doneBy"] = d }
         if forPage { if let s = Self.shotURL(it) { o["shot"] = s } }
         // Is the link's server up (SBReviewProbe)? For the page and for `switchboard review list`.
@@ -438,6 +476,12 @@ final class SBReviewList {
                 // As the feedback box does: {"id", "text", "video"?}.
                 Task { @MainActor in
                     let r = await self.sendFeedback(j["id"] as? String ?? "", text: j["text"] as? String ?? "", video: j["video"] as? String)
+                    respond(200, ["ok": r.ok, "message": r.message])
+                }
+            case "answer":
+                // As a click on a card's option does: {"id", "label", "text"}.
+                Task { @MainActor in
+                    let r = await self.sendAnswer(j["id"] as? String ?? "", label: j["label"] as? String ?? "", text: j["text"] as? String ?? "")
                     respond(200, ["ok": r.ok, "message": r.message])
                 }
             case "ship":

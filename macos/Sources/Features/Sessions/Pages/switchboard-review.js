@@ -18,6 +18,11 @@
 // into a small SHIPPED mark on the card, and the session gets "Ship it! merge pr for review item …"
 // (asked 2026-12-30: "Let's add a ShipIt button ... a big animation of a stamp coming in ... the
 // same as saying "Merge PR" to that thing. So we make it a little bit fun here.").
+//
+// Options (A, B, C…) are buttons (asked 2026-12-30: "When a card like this has enumerated options
+// like A, B, C, make each option clickable."). They come from the item's options, or else from its
+// check text: lines like "- A (my pick): yes, …" or "- B: no, …". A click sends "Answer to review
+// item ID “TITLE”: A — text" to the session; the card says "You picked A".
 (() => {
   const mode = document.body.dataset.mode || 'all';
   const bridge = (op, d = {}) => { try { window.webkit.messageHandlers.sessions.postMessage({ type: 'review', op, ...d }) } catch (e) {} };
@@ -68,6 +73,40 @@
   const shipping = new Set();  // items whose Ship it stamp is on its way (one click sends once)
   const SHIP_RE = /^Ship it! merge pr for review item /;
   const shipped = it => (it.feedback || []).some(f => f.sent && SHIP_RE.test(f.text || ''));
+  // The options of an item: its own, or the "- A (my pick): …" lines of its check text (2 or more,
+  // starting with A). `rest`: the check text without those lines.
+  const OPT_RE = /^\s*[-*•]\s+\**([A-Z])\**\s*(?:\(([^)]*)\))?\s*\**\s*[:.—–]\s*(.+?)\s*$/;
+  function optionsOf(it) {
+    if (Array.isArray(it.options) && it.options.length) return { opts: it.options.map(o => ({ label: o.label, text: o.text, pick: !!o.pick })), rest: it.check || '' };
+    const lines = String(it.check || '').split('\n'), opts = [], rest = [];
+    for (const l of lines) {
+      const m = l.match(OPT_RE);
+      if (m) opts.push({ label: m[1], text: m[3], pick: /pick|recommend/i.test(m[2] || '') });
+      else rest.push(l);
+    }
+    if (opts.length < 2 || opts[0].label !== 'A') return { opts: [], rest: it.check || '' };
+    return { opts, rest: rest.join('\n').trim() };
+  }
+  // The option you picked (sent, and the session has not changed the item since).
+  const ANS_RE = /^You (?:picked|changed to) (\S+)$/;
+  function answered(it) {
+    if (it.status !== 'feedback') return '';
+    const f = (it.feedback || []).filter(x => x.sent && ANS_RE.test(x.text || '')).pop();
+    return f ? f.text.match(ANS_RE)[1] : '';
+  }
+  function optsHTML(it, compact) {
+    const { opts } = optionsOf(it);
+    if (!opts.length) return '';
+    const mine = answered(it), busy = !!pending[it.id];
+    const rows = opts.map(o => {
+      const on = mine === o.label;
+      const tip = `${o.label}${o.pick ? ' (the session\'s pick)' : ''}: ${o.text}`;
+      return `<button class="opt${on ? ' on' : ''}${o.pick ? ' pick' : ''}" data-opt="${esc(o.label)}" aria-pressed="${on}" title="${esc(on ? 'You picked this. ' + tip : 'Answer ' + tip)}"${busy ? ' disabled' : ''}>`
+        + `<span class="opt__l">${esc(o.label)}</span>${compact ? '' : `<span class="opt__t">${esc(o.text)}</span>`}`
+        + `${o.pick ? '<span class="opt__pick">My pick</span>' : ''}${on ? '<span class="opt__you">✓ You picked</span>' : ''}</button>`;
+    }).join('');
+    return `<div class="opts${compact ? ' opts--compact' : ''}" role="group" aria-label="Answers">${rows}</div>`;
+  }
   const shipText = it => `Ship it! merge pr for review item ${it.id} “${it.title}”` + (it.url ? ` (${it.url})` : '');
   const expanded = new Set();  // open cards: the whole title and what to check
   let showDone = localStorage.getItem('rv.done') === '1';
@@ -130,10 +169,10 @@
         ? `<img class="it__shot" src="${esc(it.shot)}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`
         : `<div class="it__noshot" aria-hidden="true">${ICON[it.kind] || ''}</div>`;
       const more = expanded.has(it.id)
-        ? `${it.check ? `<p class="it__check open">${esc(it.check)}</p>` : ''}${it.url ? `<div class="it__acts">${openHTML(it)}</div>` : ''}`
+        ? `${optionsOf(it).rest ? `<p class="it__check open">${esc(optionsOf(it).rest)}</p>` : ''}${it.url ? `<div class="it__acts">${openHTML(it)}</div>` : ''}`
         : '';
       return `<div class="tile__pic">${pic}<span class="tile__badge">${badge(it)}</span></div>
-        <div class="tile__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}</div>${more}`;
+        <div class="tile__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}</div>${optsHTML(it, true)}${more}`;
     }
     const st = stateLine(it);
     const meta = [`<span class="ago" title="${esc(new Date(it.updated * 1000).toLocaleString())}">${ago(it.updated)}</span>`];
@@ -155,8 +194,10 @@
     // happened, and the buttons.
     const mark = shipped(it) ? '<span class="shipmark" title="You said: Ship it">Shipped</span>' : '';
     let h = `<div class="it__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}${mark}${badge(it)}</div>`;
-    const chk = it.check ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${esc(it.check)}</p>` : '';
-    h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
+    const oo = optionsOf(it), checkText = oo.opts.length ? oo.rest : it.check;
+    const chk = checkText ? `<p class="it__check${expanded.has(it.id) ? ' open' : ''}">${esc(checkText)}</p>` : '';
+    const opts = oo.opts.length ? optsHTML(it, false) : '';
+    h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}${opts}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
     // Full view, or an open card: its screenshot under it.
     if ((view === 'full' || expanded.has(it.id)) && it.shot) h += `<img class="it__shot" src="${esc(it.shot)}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`;
     return h;
@@ -212,6 +253,7 @@
     const id = it.id;
     if (shipping.has(id) || shipped(it)) return;
     shipping.add(id);
+    freeze();
     const go = () => {
       pending[id] = { text: 'Sending…' };
       // Shown at once (the list from Switchboard confirms it): the mark and "Sent: …".
@@ -257,6 +299,7 @@
     const text = ta.value.trim();
     if (!text) return;
     ta.disabled = true;
+    freeze();
     pending[id] = { text: 'Sending…' };
     render();
     bridge('feedback', { id, text });
@@ -278,8 +321,21 @@
     return g;
   }
 
-  const sortItems = list => list.slice().sort((a, b) =>
-    ((a.status === 'feedback') - (b.status === 'feedback')) || ((ORDER[a.kind] ?? 9) - (ORDER[b.kind] ?? 9)) || (b.updated - a.updated));
+  // After you answer, ship or reply, the cards keep their places for 4 seconds: a sent card goes to
+  // the end of its list, and a second click (a double-click) must not land on the next card's button.
+  let frozen = null, frozenUntil = 0;
+  function freeze() {
+    frozen = [...root.querySelectorAll('article.it')].map(a => a.dataset.id);
+    frozenUntil = Date.now() + 4000;
+    setTimeout(() => { if (frozen && Date.now() >= frozenUntil) { frozen = null; render() } }, 4050);
+  }
+  const frozenAt = id => { const i = frozen ? frozen.indexOf(id) : -1; return i < 0 ? 1e9 : i };
+  const isFrozen = () => frozen && Date.now() < frozenUntil;
+  const sortItems = list => {
+    const base = list.slice().sort((a, b) =>
+      ((a.status === 'feedback') - (b.status === 'feedback')) || ((ORDER[a.kind] ?? 9) - (ORDER[b.kind] ?? 9)) || (b.updated - a.updated));
+    return isFrozen() ? base.sort((a, b) => frozenAt(a.id) - frozenAt(b.id)) : base;
+  };
 
   // The counts per kind (a click shows only that kind; again: all), and the view switch.
   function toolbar(open) {
@@ -345,7 +401,9 @@
       }
       const byK = new Map();
       for (const it of shown) { if (!byK.has(it.k)) byK.set(it.k, []); byK.get(it.k).push(it) }
-      const groups = [...byK.entries()].sort((a, b) => Math.max(...b[1].map(x => x.updated)) - Math.max(...a[1].map(x => x.updated)));
+      const groups = [...byK.entries()].sort((a, b) => isFrozen()
+        ? Math.min(...a[1].map(x => frozenAt(x.id))) - Math.min(...b[1].map(x => frozenAt(x.id)))
+        : Math.max(...b[1].map(x => x.updated)) - Math.max(...a[1].map(x => x.updated)));
       for (const [k, list] of groups) out.push(group(k, sortItems(list)));
       const done = items.filter(it => !isOpen(it) && (!filter || it.k === filter)).sort((a, b) => b.updated - a.updated);
       if (done.length) out.push(doneBar(done.length));
@@ -437,6 +495,21 @@
       it.doneBy = on ? 'you' : null;
       render();
       bridge('check', { id, on });
+      return;
+    }
+    const ob = t.closest('[data-opt]');
+    if (ob && it) {
+      const label = ob.dataset.opt;
+      if (pending[id] || answered(it) === label) return;   // sending, or already this one
+      const o = optionsOf(it).opts.find(x => x.label === label);
+      if (!o) return;
+      const change = !!answered(it);
+      freeze();
+      pending[id] = { text: 'Sending…' };
+      it.status = 'feedback';
+      it.feedback = [...(it.feedback || []), { at: Math.floor(Date.now() / 1000), text: (change ? 'You changed to ' : 'You picked ') + label, sent: true }];
+      render();
+      bridge('answer', { id, label, text: o.text });
       return;
     }
     const sh = t.closest('[data-ship]');
@@ -546,6 +619,7 @@
                               chips: [...root.querySelectorAll('.sum__k')].map(b => b.textContent.trim()),
                               replies: [...root.querySelectorAll('article.it')].filter(a => !a.querySelector('.reply').hidden).map(a => a.dataset.id),
                               open: [...root.querySelectorAll('article.it.is-open')].map(a => a.dataset.id),
+                              opts: Object.fromEntries([...root.querySelectorAll('article.it')].map(a => [a.dataset.id, [...a.querySelectorAll('.opt')].map(b => b.dataset.opt + (b.classList.contains('pick') ? '*' : '') + (b.classList.contains('on') ? '!' : ''))])),
                               shipped: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('.shipmark')).map(a => a.dataset.id),
                               stamp: !!document.querySelector('.stampfly'),
                               srv: Object.fromEntries([...root.querySelectorAll('article.it')].map(a => [a.dataset.id, a.querySelector('.srv')?.dataset.srv || ''])),
