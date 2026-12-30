@@ -189,6 +189,15 @@
       const done = items.filter(it => !isOpen(it) && (!filter || it.k === filter)).sort((a, b) => b.updated - a.updated);
       if (done.length) out.push(doneBar(done.length));
       if (showDone) for (const it of done.slice(0, 30)) out.push(card(it, true));
+      if (D.mics) out.push(micBox());
+    }
+    // Why a recording did not start (or has no sound), above the list.
+    if (D.rec && D.rec.problem) {
+      const p = document.createElement('p');
+      p.className = 'rv__note';
+      p.setAttribute('role', 'status');
+      p.textContent = D.rec.problem;
+      out.splice(mode === 'front' ? 1 : 1, 0, p);
     }
     // Cards of items that are gone.
     const live = new Set(items.map(it => it.id));
@@ -200,6 +209,30 @@
     }
     tick();
   }
+
+  // The microphones for recordings, in your order: the first one connected records your voice.
+  let micsOpen = localStorage.getItem('rv.mics') === '1';
+  function micBox() {
+    const m = D.mics, order = m.order || [], connected = m.connected || [];
+    const has = name => connected.some(c => c.toLowerCase().includes(name.toLowerCase()));
+    const box = document.createElement('section');
+    box.className = 'mics';
+    const head = `<button class="donebar" data-op="toggleMics" aria-expanded="${micsOpen}">${micsOpen ? '▾' : '▸'} Microphone for recordings${m.using ? ': ' + esc(m.using) : ''}</button>`;
+    if (!micsOpen) { box.innerHTML = head; return box }
+    const rows = order.map((name, i) => {
+      const using = m.using && m.using.toLowerCase().includes(name.toLowerCase());
+      const state = using ? '<span class="mic__st mic__st--use">● In use</span>' : has(name) ? '<span class="mic__st">Connected</span>' : '<span class="mic__st mic__st--off">Not connected</span>';
+      return `<li class="mic" data-i="${i}"><span class="mic__n">${i + 1}.</span><span class="mic__name">${esc(name)}</span>${state}
+        <button class="mic__b" data-mic="up" ${i === 0 ? 'disabled' : ''} title="Move up" aria-label="Move ${esc(name)} up">↑</button>
+        <button class="mic__b" data-mic="down" ${i === order.length - 1 ? 'disabled' : ''} title="Move down" aria-label="Move ${esc(name)} down">↓</button>
+        <button class="mic__b" data-mic="rm" title="Remove" aria-label="Remove ${esc(name)}">×</button></li>`;
+    }).join('');
+    const extra = connected.filter(c => !order.some(n => c.toLowerCase().includes(n.toLowerCase())));
+    const add = extra.length ? `<select class="mic__add" aria-label="Add a microphone"><option value="">Add a connected microphone…</option>${extra.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select>` : '';
+    box.innerHTML = `${head}<p class="mics__help">The first connected microphone in this list records your voice. A name matches every microphone whose name contains it.</p><ol class="mics__list">${rows}</ol>${add}`;
+    return box;
+  }
+  function setMics(order) { D.mics.order = order; render(); bridge('mics', { order }) }
 
   function doneBar(n) {
     const b = document.createElement('button');
@@ -252,8 +285,25 @@
       return;
     }
     if (op && op.dataset.op === 'dock') bridge('dock');
+    if (op && op.dataset.op === 'toggleMics') {
+      micsOpen = !micsOpen;
+      localStorage.setItem('rv.mics', micsOpen ? '1' : '0');
+      render();
+      return;
+    }
+    const mb = t.closest('[data-mic]');
+    if (mb && D.mics) {
+      const i = +mb.closest('.mic').dataset.i, o = D.mics.order.slice();
+      if (mb.dataset.mic === 'rm') o.splice(i, 1);
+      else { const j = mb.dataset.mic === 'up' ? i - 1 : i + 1; [o[i], o[j]] = [o[j], o[i]] }
+      setMics(o);
+    }
   });
   root.addEventListener('change', e => {
+    if (e.target.classList.contains('mic__add')) {
+      if (e.target.value) setMics([...D.mics.order, e.target.value]);
+      return;
+    }
     if (e.target.tagName === 'SELECT') {
       filter = e.target.value;
       localStorage.setItem('rv.filter', filter);

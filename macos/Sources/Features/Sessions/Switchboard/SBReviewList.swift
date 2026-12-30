@@ -334,6 +334,11 @@ final class SBReviewList {
                                   "items": items.map { itemJSON($0, forPage: true) }, "sessions": sessions]
         out["front"] = Self.frontKey() ?? ""
         if let f = Self.frontKey(), sessions[f] == nil { out["frontInfo"] = sessionInfo(f) }
+        // The recorder needs macOS 15: before, the record buttons and the microphone list stay away.
+        if #available(macOS 15.0, *) {
+            out["rec"] = SBReviewRecorder.shared.pageState
+            out["mics"] = SBReviewRecorder.shared.micState
+        }
         return out
     }
 
@@ -417,6 +422,8 @@ final class SBReviewList {
             s["front"] = Self.frontKey() ?? NSNull()
             s["dictation"] = SBReviewPane.dictationHandler() ?? NSNull()
             s["opened"] = Array(SessionsLinkOpener.lastOpened.suffix(5))
+            s["rec"] = SBReviewRecorder.shared.pageState
+            s["mics"] = SBReviewRecorder.shared.micState
             respond(200, s)
         case ("GET", "/sb/review/snap"):
             // For checks: a picture of a list page (?where=dock|float|session), with

@@ -156,6 +156,14 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
             if !NSApp.sendAction(Selector(("startDictation:")), to: nil, from: web) {
                 NSSound.beep()
             }
+        case "rec":
+            // The record button: start, or stop and send (SBReviewRecorder).
+            guard let id = body["id"] as? String else { return }
+            SBReviewRecorder.shared.toggle(id, text: body["text"] as? String ?? "", web: web)
+        case "mics":
+            // The microphone list, in your order ({"order": [names]}).
+            if let order = body["order"] as? [String] { SBReviewRecorder.shared.micOrder = order }
+            list.pushAll()
         case "dock":
             shared.setDocked(true)
         case "float":
