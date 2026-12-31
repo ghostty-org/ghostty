@@ -460,7 +460,7 @@ final class SBReviewList {
 
     func push(_ web: WKWebView) {
         guard let d = try? JSONSerialization.data(withJSONObject: pageJSON()) else { return }
-        web.evaluateJavaScript("window.SBR && SBR.set(\(String(decoding: d, as: UTF8.self)))")
+        web.callPage("SBR", "set", json: [String(decoding: d, as: UTF8.self)])
     }
 
     func pushAll() {

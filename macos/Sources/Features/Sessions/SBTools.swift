@@ -64,7 +64,7 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     private func sendFile() {
         guard loaded, let f = file, let d = try? JSONSerialization.data(withJSONObject: f) else { return }
-        webView.evaluateJavaScript("window.SB && SB.setFile(\(String(decoding: d, as: UTF8.self)))")
+        webView.callPage("SB", "setFile", json: [String(decoding: d, as: UTF8.self)])
     }
 
     /// Changes: the session it shows, and its changes once read (sent to the page when it is ready).
@@ -89,7 +89,7 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     private func sendChanges(_ r: [String: Any]) {
         guard loaded, let d = try? JSONSerialization.data(withJSONObject: r) else { return }
-        webView.evaluateJavaScript("window.SB && SB.setChanges(\(String(decoding: d, as: UTF8.self)))")
+        webView.callPage("SB", "setChanges", json: [String(decoding: d, as: UTF8.self)])
     }
 
     /// The sessions, the board and the session in front, for the page.
@@ -102,7 +102,7 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             extra["mapRev"] = SBMap.shared.rev
         }
         guard let e = try? JSONSerialization.data(withJSONObject: extra) else { return }
-        webView.evaluateJavaScript("window.SB && SB.setData(\(json), \(String(decoding: e, as: UTF8.self)))")
+        webView.callPage("SB", "setData", json: [json, String(decoding: e, as: UTF8.self)])
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

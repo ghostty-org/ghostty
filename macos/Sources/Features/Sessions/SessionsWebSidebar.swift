@@ -2,6 +2,21 @@ import AppKit
 import SwiftUI
 import WebKit
 
+extension WKWebView {
+    /// Call `window.<obj>.<method>(…)` in the page with JSON data, each argument a JSON text the
+    /// page parses. The script is the same text for every call, so WebKit compiles it once. A
+    /// script with the data written into it (`evaluateJavaScript("X.setData({…})")`) is a new
+    /// program each time, and the page's process kept them: the sidebar, sent all the sessions
+    /// dozens of times a minute, grew to about 200 MB with 30 sessions open (M4, 2026-12-31).
+    func callPage(_ obj: String, _ method: String, json args: [String]) {
+        var named: [String: Any] = [:]
+        for (i, a) in args.enumerated() { named["a\(i)"] = a }
+        let list = args.indices.map { "JSON.parse(a\($0))" }.joined(separator: ", ")
+        callAsyncJavaScript("if (window.\(obj) && \(obj).\(method)) \(obj).\(method)(\(list))",
+                            arguments: named, in: nil, in: .page, completionHandler: nil)
+    }
+}
+
 /// The sessions sidebar and the panel above the terminal, as two web pages shipped
 /// in the app (Pages/switchboard-sidebar.html, Pages/switchboard-panel.html). The
 /// session tracker (Switchboard) sends them the sessions; they ask it to search.
@@ -89,7 +104,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         guard let data = try? JSONSerialization.data(withJSONObject: ["k": k, "jump": jump as Any? ?? NSNull()] as [String: Any]),
               let json = String(data: data, encoding: .utf8) else { return }
         sendUnsent()
-        webView.evaluateJavaScript("window.Conv && Conv.show(\(json))")
+        webView.callPage("Conv", "show", json: [json])
         // The reply box gets the keyboard, not the terminal under the view (after the session
         // switch, which gives its terminal the keyboard).
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
@@ -131,7 +146,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         }
         unsent = nil
         let fn = path == "sidebar" ? "Sessions" : path == "conv" ? "Conv" : "Banner"
-        webView.evaluateJavaScript("window.\(fn) && \(fn).setData && \(fn).setData(\(json))")
+        webView.callPage(fn, "setData", json: [json])
     }
 
     /// The page is shown again (in a window, not hidden): the data it missed meanwhile.
@@ -145,7 +160,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
     private func sendUnsent() {
         guard let json = unsent else { return }
         unsent = nil
-        webView.evaluateJavaScript("window.Conv && Conv.setData && Conv.setData(\(json))")
+        webView.callPage("Conv", "setData", json: [json])
     }
 
     // MARK: Banner context (which window, its terminals, its tabs, update)
