@@ -7,7 +7,7 @@
 //!
 //! We use two textures:
 //!
-//!   - `texture`: `GL_SRGB8_ALPHA8`. We render to this. With
+//!   - `DrawTarget.texture`: `GL_SRGB8_ALPHA8`. We render to this. With
 //!     `GL_FRAMEBUFFER_SRGB` enabled, the GPU automatically converts linear
 //!     shader output to sRGB on write. This is required for the
 //!     linear-blending color pipeline to produce correct output.
@@ -35,13 +35,68 @@ pub const Options = struct {
     height: usize,
 };
 
-/// The framebuffer we render to.
-framebuffer: gl.Framebuffer,
+pub const DrawTarget = struct {
+    /// The framebuffer we render to.
+    framebuffer: gl.Framebuffer,
+    /// The sRGB color attachment texture we render to.
+    texture: gl.Texture,
 
-/// The sRGB color attachment texture we render to.
-texture: gl.Texture,
+    width: usize,
+    height: usize,
 
-/// A plain RGBA8 texture + framebuffer that we blit `texture` into for
+    pub fn init(opts: Options) !DrawTarget {
+        const texture = try gl.Texture.create();
+        errdefer texture.destroy();
+        {
+            const bound_tex = try texture.bind(.@"2d");
+            defer bound_tex.unbind();
+            try bound_tex.parameter(.min_filter, .nearest);
+            try bound_tex.parameter(.mag_filter, .nearest);
+            try bound_tex.parameter(.wrap_s, .clamp_to_edge);
+            try bound_tex.parameter(.wrap_t, .clamp_to_edge);
+            try bound_tex.image2D(
+                0,
+                .srgba,
+                @intCast(opts.width),
+                @intCast(opts.height),
+                .rgba,
+                .unsigned_byte,
+                null,
+            );
+            try bound_tex.parameter(.base_level, 0);
+            try bound_tex.parameter(.max_level, 0);
+        }
+
+        const fbo = try gl.Framebuffer.create();
+        errdefer fbo.destroy();
+        {
+            const bound_fbo = try fbo.bind(.framebuffer);
+            defer bound_fbo.unbind();
+            try bound_fbo.texture2D(.color0, .@"2d", texture, 0);
+            switch (bound_fbo.checkStatus()) {
+                .complete => {},
+                else => |status| {
+                    log.warn("render framebuffer incomplete status={}", .{status});
+                    return error.FramebufferIncomplete;
+                },
+            }
+        }
+
+        return .{
+            .framebuffer = fbo,
+            .texture = texture,
+            .width = opts.width,
+            .height = opts.height,
+        };
+    }
+
+    pub fn deinit(self: *DrawTarget) void {
+        self.framebuffer.destroy();
+        self.texture.destroy();
+    }
+};
+
+/// A plain RGBA8 texture + framebuffer that we blit `DrawTarget.texture` into for
 /// dma-buf export. Mesa can't export sRGB textures, so we blit the
 /// already-sRGB-encoded pixels into this non-sRGB texture and export it.
 export_texture: gl.Texture,
@@ -53,43 +108,6 @@ width: usize,
 height: usize,
 
 pub fn init(opts: Options) !Self {
-    const texture = try gl.Texture.create();
-    errdefer texture.destroy();
-    {
-        const bound_tex = try texture.bind(.@"2d");
-        defer bound_tex.unbind();
-        try bound_tex.parameter(.min_filter, .nearest);
-        try bound_tex.parameter(.mag_filter, .nearest);
-        try bound_tex.parameter(.wrap_s, .clamp_to_edge);
-        try bound_tex.parameter(.wrap_t, .clamp_to_edge);
-        try bound_tex.image2D(
-            0,
-            .srgba,
-            @intCast(opts.width),
-            @intCast(opts.height),
-            .rgba,
-            .unsigned_byte,
-            null,
-        );
-        try bound_tex.parameter(.base_level, 0);
-        try bound_tex.parameter(.max_level, 0);
-    }
-
-    const fbo = try gl.Framebuffer.create();
-    errdefer fbo.destroy();
-    {
-        const bound_fbo = try fbo.bind(.framebuffer);
-        defer bound_fbo.unbind();
-        try bound_fbo.texture2D(.color0, .@"2d", texture, 0);
-        switch (bound_fbo.checkStatus()) {
-            .complete => {},
-            else => |status| {
-                log.warn("render framebuffer incomplete status={}", .{status});
-                return error.FramebufferIncomplete;
-            },
-        }
-    }
-
     // --- Export texture (plain RGBA8, for dma-buf export) ---
     const export_texture = try gl.Texture.create();
     errdefer export_texture.destroy();
@@ -129,8 +147,6 @@ pub fn init(opts: Options) !Self {
     }
 
     return .{
-        .framebuffer = fbo,
-        .texture = texture,
         .export_framebuffer = export_fbo,
         .export_texture = export_texture,
         .width = opts.width,
@@ -139,8 +155,6 @@ pub fn init(opts: Options) !Self {
 }
 
 pub fn deinit(self: *Self) void {
-    self.framebuffer.destroy();
-    self.texture.destroy();
     self.export_framebuffer.destroy();
     self.export_texture.destroy();
 }
@@ -149,8 +163,9 @@ pub fn exportDmabuf(
     self: *const Self,
     display: *egl.Display,
     context: *egl.Context,
+    draw_framebuffer: gl.Framebuffer,
 ) !Dmabuf {
-    try self.blitToExport();
+    try self.blitToExport(draw_framebuffer);
 
     const image: *egl.Image = try .create(
         display,
@@ -193,7 +208,7 @@ pub fn exportDmabuf(
 /// OpenGL stores the bottom row first, but consumers of the frame expect
 /// the top row first. Swapping the destination Y bounds of the blit flips
 /// the image as part of the copy.
-fn blitToExport(self: *const Self) !void {
+fn blitToExport(self: *const Self, draw_framebuffer: gl.Framebuffer) !void {
     // We disable GL_FRAMEBUFFER_SRGB while doing this blit, otherwise
     // the values may be linearized as they're copied, but even though
     // the draw framebuffer has a linear internal format, the values in
@@ -203,7 +218,7 @@ fn blitToExport(self: *const Self) !void {
         log.err("Error re-enabling GL_FRAMEBUFFER_SRGB, err={}", .{err});
     };
 
-    const read_bind = try self.framebuffer.bind(.read);
+    const read_bind = try draw_framebuffer.bind(.read);
     defer read_bind.unbind();
 
     const draw_bind = try self.export_framebuffer.bind(.draw);
@@ -230,13 +245,17 @@ fn blitToExport(self: *const Self) !void {
 /// i.e. `width * 4` bytes per row, containing sRGB-encoded values:
 /// `GL_FRAMEBUFFER_SRGB` has no effect on `ReadPixels`, so the stored
 /// values are returned verbatim.
-pub fn readPixelsAlloc(self: *const Self, alloc: std.mem.Allocator) ![]u8 {
-    const flip_succeeded = if (self.blitToExport()) |_| true else |err| blk: {
+pub fn readPixelsAlloc(
+    self: *const Self,
+    alloc: std.mem.Allocator,
+    draw_framebuffer: gl.Framebuffer,
+) ![]u8 {
+    const flip_succeeded = if (self.blitToExport(draw_framebuffer)) |_| true else |err| blk: {
         log.warn("export blit failed, flipping on the CPU err={}", .{err});
         break :blk false;
     };
 
-    const fb = if (flip_succeeded) self.export_framebuffer else self.framebuffer;
+    const fb = if (flip_succeeded) self.export_framebuffer else draw_framebuffer;
     const bind = try fb.bind(.read);
     defer bind.unbind();
 

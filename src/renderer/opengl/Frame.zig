@@ -16,10 +16,13 @@ const Health = @import("../../renderer.zig").Health;
 const log = std.log.scoped(.opengl);
 
 /// Options for beginning a frame.
-pub const Options = struct {};
+pub const Options = struct {
+    draw_framebuffer: gl.Framebuffer,
+};
 
 renderer: *Renderer,
 target: *Target,
+draw_framebuffer: gl.Framebuffer,
 
 /// Begin encoding a frame.
 pub fn begin(
@@ -30,11 +33,10 @@ pub fn begin(
     /// The target is presented via the provided renderer's API when completed.
     target: *Target,
 ) !Self {
-    _ = opts;
-
     return .{
         .renderer = renderer,
         .target = target,
+        .draw_framebuffer = opts.draw_framebuffer,
     };
 }
 
@@ -44,8 +46,10 @@ pub inline fn renderPass(
     self: *const Self,
     attachments: []const RenderPass.Options.Attachment,
 ) RenderPass {
-    _ = self;
-    return RenderPass.begin(.{ .attachments = attachments });
+    return RenderPass.begin(.{
+        .attachments = attachments,
+        .draw_framebuffer = self.draw_framebuffer,
+    });
 }
 
 /// Complete this frame and present the target.
@@ -67,6 +71,7 @@ pub fn complete(self: *const Self, sync: bool) void {
         const presentation_health = self.renderer.presentationHealth();
         const frame = self.renderer.api.present(
             self.target.*,
+            self.draw_framebuffer,
             presentation_health,
         ) catch |err| {
             log.warn("failed to present render target: err={}", .{err});
@@ -85,6 +90,9 @@ pub fn complete(self: *const Self, sync: bool) void {
     } else null;
 
     // Sync after frame draw AND frame present GL calls.
+    // This blocks until submitted operations have completed,
+    // the shared write texture owned by DrawTarget relies on
+    // work being completed synchronously and is not thread safe.
     gl.finish();
 
     // At this point the ExportedFrame is finished and can be shared

@@ -15,6 +15,7 @@ const Buffer = @import("buffer.zig").Buffer;
 pub const Options = struct {
     /// Color attachments for this render pass.
     attachments: []const Attachment,
+    draw_framebuffer: gl.Framebuffer,
 
     /// Describes a color attachment.
     pub const Attachment = struct {
@@ -44,6 +45,7 @@ pub const Step = struct {
 };
 
 attachments: []const Options.Attachment,
+draw_framebuffer: gl.Framebuffer,
 
 step_number: usize = 0,
 
@@ -53,6 +55,7 @@ pub fn begin(
 ) Self {
     return .{
         .attachments = opts.attachments,
+        .draw_framebuffer = opts.draw_framebuffer,
     };
 }
 
@@ -69,7 +72,7 @@ pub fn step(self: *Self, s: Step) void {
     defer vaobind.unbind();
 
     const fbobind = switch (self.attachments[0].target) {
-        .target => |t| t.framebuffer.bind(.framebuffer) catch return,
+        .target => self.draw_framebuffer.bind(.framebuffer) catch return,
         .texture => |t| bind: {
             const fbobind = s.pipeline.fbo.bind(.framebuffer) catch return;
             fbobind.texture2D(.color0, t.target, t.texture, 0) catch {
