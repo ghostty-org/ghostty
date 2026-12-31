@@ -430,9 +430,8 @@ pub const ImageStorage = struct {
         }
 
         // If this would put us over the limit, then evict.
-        const total_bytes = self.total_bytes - old_len + new_len;
-        if (total_bytes > self.total_limit) {
-            const req_bytes = total_bytes - self.total_limit;
+        const req_bytes = self.excessBytes(self.total_bytes - old_len, new_len);
+        if (req_bytes > 0) {
             log.info("evicting images to make space for {} bytes", .{req_bytes});
             if (!self.evictImageExcept(io, alloc, s, req_bytes, img.id)) {
                 log.warn("failed to evict enough images for required bytes", .{});
@@ -472,6 +471,16 @@ pub const ImageStorage = struct {
         self.markMutated(io);
         gop.value_ptr.generation = self.generation;
         gop.value_ptr.transmission = self.generation;
+    }
+
+    /// How far `used` plus `len` bytes are over the limit, or zero if they
+    /// fit. `len` alone must fit. The two are never added up, because the
+    /// sum can overflow if the limit is close to the largest usize.
+    fn excessBytes(self: *const ImageStorage, used: usize, len: usize) usize {
+        assert(len <= self.total_limit);
+        // Converting an image to RGBA can take storage over the limit.
+        if (used > self.total_limit) return used - self.total_limit + len;
+        return len -| (self.total_limit - used);
     }
 
     /// Add an image whose pixels have not arrived yet. `img.data` must be
@@ -1211,9 +1220,8 @@ pub const ImageStorage = struct {
     ) Allocator.Error!void {
         if (bytes > self.total_limit) return error.OutOfMemory;
 
-        const total_bytes = self.total_bytes + bytes;
-        if (total_bytes > self.total_limit) {
-            const req_bytes = total_bytes - self.total_limit;
+        const req_bytes = self.excessBytes(self.total_bytes, bytes);
+        if (req_bytes > 0) {
             // Excess this large cannot be recovered by evicting other
             // images (evictImageExcept also requires it).
             if (req_bytes > self.total_limit) return error.OutOfMemory;
@@ -2399,6 +2407,18 @@ fn stars() []u8 {
     const result = std.testing.allocator.alloc(u8, 64) catch @panic("OOM");
     @memset(result, '*');
     return result;
+}
+
+test "storage: excess bytes match the wide sum" {
+    const testing = std.testing;
+    const max = std.math.maxInt(usize);
+    const values = [_]usize{ 0, 1, 2, 3, 100, max / 2, max / 2 + 1, max - 1, max };
+    for (values) |limit| for (values) |used| for (values) |len| {
+        if (len > limit) continue;
+        const s: ImageStorage = .{ .total_limit = limit };
+        const expected = (@as(u128, used) + len) -| limit;
+        try testing.expectEqual(expected, s.excessBytes(used, len));
+    };
 }
 
 test "storage: add placement with zero placement id" {
