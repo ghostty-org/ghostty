@@ -2564,6 +2564,13 @@ enum SBReview {
     /// One reader per conversation, kept, so a second look reads only what is new.
     nonisolated(unsafe) private static var readers: [String: SBConversation.Reader] = [:]
     private static let queue = DispatchQueue(label: "switchboard.review")
+    /// The conversations read last, newest at the end (on `queue`): only the newest 8 readers stay.
+    nonisolated(unsafe) private static var used: [String] = []
+    nonisolated private static func touch(_ id: String) {
+        used.removeAll { $0 == id }
+        used.append(id)
+        while used.count > 8 { readers.removeValue(forKey: used.removeFirst()) }
+    }
 
     /// A Review: its sentence (can be empty) and its bullets.
     struct Found: Equatable {
@@ -2601,6 +2608,7 @@ enum SBReview {
             queue.async {
                 let id = kind + ":" + sid
                 if let r = readers[id] {
+                    touch(id)
                     _ = r.poll()
                     cont.resume(returning: r.items)
                     return
@@ -2612,6 +2620,7 @@ enum SBReview {
                 guard let path else { cont.resume(returning: []); return }
                 let r = SBConversation.Reader(path: path, kind: kind, machine: on)
                 readers[id] = r
+                touch(id)
                 cont.resume(returning: r.start())
             }
         }

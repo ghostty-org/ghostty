@@ -59,6 +59,15 @@ final class SBConvView: ObservableObject {
     /// One reader per conversation, kept, so each look reads only what is new.
     nonisolated(unsafe) private static var readers: [String: SBConversation.Reader] = [:]
     private static let queue = DispatchQueue(label: "switchboard.conv")
+    /// The conversations looked at last, newest at the end (on `queue`). A reader keeps up to
+    /// 5,000 messages of up to 40 MB of transcript, and one stayed for every conversation you
+    /// ever opened. Only the newest 6 stay now; a look at another one reads it again.
+    nonisolated(unsafe) private static var used: [String] = []
+    nonisolated private static func touch(_ id: String) {
+        used.removeAll { $0 == id }
+        used.append(id)
+        while used.count > 6 { readers.removeValue(forKey: used.removeFirst()) }
+    }
 
     /// The session's items for the page. `fresh`: all of them (the page has none yet); else only
     /// new ones and tool calls whose result came.
@@ -74,6 +83,7 @@ final class SBConvView: ObservableObject {
             Self.queue.async {
                 let id = kind + ":" + sid
                 if let r = Self.readers[id] {
+                    Self.touch(id)
                     let changed = r.poll() ?? []
                     cont.resume(returning: (fresh ? r.items : changed).map(Self.json))
                     return
@@ -86,6 +96,7 @@ final class SBConvView: ObservableObject {
                 // Read far back, so a topic from hours ago (Show in conversation) is there.
                 let r = SBConversation.Reader(path: path, kind: kind, machine: on, long: true)
                 Self.readers[id] = r
+                Self.touch(id)
                 cont.resume(returning: r.start().map(Self.json))
             }
         }
