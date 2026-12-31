@@ -2113,7 +2113,8 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * library's default attributes.
    *
    * Set to NULL to answer with the library's default attributes (a VT220
-   * with ANSI color). The default replies are CSI ? 62 ; 22 c to CSI c,
+   * with selective erase, horizontal scrolling, and ANSI color). The
+   * default replies are CSI ? 62 ; 6 ; 21 ; 22 c to CSI c,
    * CSI > 1 ; 0 ; 0 c to CSI > c, and DCS ! | 00000000 ST to CSI = c.
    *
    * Input type: GhosttyTerminalDeviceAttributesFn

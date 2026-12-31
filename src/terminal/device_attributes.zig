@@ -43,7 +43,11 @@ pub const Primary = struct {
     conformance_level: ConformanceLevel = .vt220,
 
     /// Optional feature attributes.
-    features: []const Feature = &.{.ansi_color},
+    features: []const Feature = &.{
+        .selective_erase,
+        .horizontal_scrolling,
+        .ansi_color,
+    },
 
     /// DA1 feature attribute codes.
     pub const Feature = enum(u16) {
@@ -175,7 +179,7 @@ test "primary default" {
     var buf: [64]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buf);
     try (Primary{}).encode(&writer);
-    try testing.expectEqualStrings("\x1b[?62;22c", writer.buffered());
+    try testing.expectEqualStrings("\x1b[?62;6;21;22c", writer.buffered());
 }
 
 test "primary with clipboard" {
