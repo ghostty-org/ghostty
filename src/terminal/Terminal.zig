@@ -2183,6 +2183,7 @@ pub fn print(self: *Terminal, c: u21) !void {
             if (!emoji) return;
         }
 
+        self.screens.active.cursorMarkDirty();
         try self.screens.active.appendGrapheme(prev, c);
         return;
     }
@@ -6789,7 +6790,7 @@ test "Terminal: VS16 doesn't make character with 2027 disabled" {
     }
 }
 
-test "Terminal: ignored VS16 doesn't mark dirty" {
+test "Terminal: VS16 marks dirty with 2027 disabled" {
     var t = try init(testing.io, testing.allocator, .{ .rows = 5, .cols = 5 });
     defer t.deinit(testing.allocator);
 
@@ -6800,8 +6801,10 @@ test "Terminal: ignored VS16 doesn't mark dirty" {
     try testing.expect(t.isDirty(.{ .screen = .{ .x = 0, .y = 0 } }));
 
     t.clearDirty();
-    try t.print(0xFE0F); // VS16 to make wide
-    try testing.expect(!t.isDirty(.{ .screen = .{ .x = 0, .y = 0 } }));
+    // VS16 changes presentation even though the cell remains narrow.
+    try t.print(0xFE0F);
+    try testing.expect(t.isDirty(.{ .screen = .{ .x = 0, .y = 0 } }));
+    try testing.expectEqual(Cell.Wide.narrow, t.screens.active.cursorCellLeft(1).wide);
 }
 
 test "Terminal: print invalid VS16 non-grapheme" {
