@@ -216,6 +216,8 @@ final class SBBoard {
     private(set) var json: [String: Any] { didSet { ready() } }
     /// Goes up with each save. A page drops a board older than its own last change.
     private(set) var rev = 0
+    /// Goes up with every change of `json` (rows made from the Board are made again).
+    private(set) var version = 0
 
     static let start: [String: Any] = [
         "cols": [
@@ -249,6 +251,7 @@ final class SBBoard {
     private var prioColumnName: [String: String] = [:]
 
     private func ready() {
+        version &+= 1
         cards = (json["cards"] as? [String: [String: Any]]) ?? [:]
         rawCols = (json["cols"] as? [[String: Any]]) ?? []
         columns = rawCols.compactMap { c in

@@ -41,6 +41,16 @@ enum SBLogins {
     /// the logins for each of its rows, and a file check for each was 3% of the main thread.
     private static var dirsCheckedAt: Double = 0
     private static let dirsLock = NSLock()
+    /// Goes up when the logins or a login's email change (what `short` says may change).
+    private static var changes = 0
+    static var version: Int {
+        dirsLock.lock(); defer { dirsLock.unlock() }
+        return changes
+    }
+    private static func changed() {
+        dirsLock.lock(); defer { dirsLock.unlock() }
+        changes &+= 1
+    }
     /// Look at logins.json at the next ask (a phone that connects gets the newest list).
     static func refresh() {
         dirsLock.lock(); defer { dirsLock.unlock() }
@@ -59,6 +69,7 @@ enum SBLogins {
            let list = try? JSONSerialization.jsonObject(with: data) as? [String] {
             for d in list.map({ norm($0) }) where !out.contains(d) { out.append(d) }
         }
+        if out != dirsRead.list { changes &+= 1 }
         dirsRead = (at, out)
         return out
     }
@@ -87,7 +98,7 @@ enum SBLogins {
            let acc = j["oauthAccount"] as? [String: Any] {
             email = acc["emailAddress"] as? String
         }
-        if let email { cache[dir] = email; missAt[dir] = nil } else { missAt[dir] = t }
+        if let email { cache[dir] = email; missAt[dir] = nil; changed() } else { missAt[dir] = t }
         return email ?? dir
     }
 

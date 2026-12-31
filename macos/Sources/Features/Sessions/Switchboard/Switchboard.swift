@@ -63,13 +63,15 @@ final class Switchboard {
     private var details: [String: (model: String?, cwd: String?)] = [:]
     /// The work tree of each folder sessions work in ("machine|folder"), looked at once a minute,
     /// and which one each open session works in.
-    private var worktrees: [String: (at: Double, info: SBWorktree.Info?)] = [:]
-    private var worktreeOf: [String: String] = [:]
+    private var worktrees: [String: (at: Double, info: SBWorktree.Info?)] = [:] { didSet { worktreesGen &+= 1 } }
+    private var worktreeOf: [String: String] = [:] { didSet { if worktreeOf != oldValue { worktreesGen &+= 1 } } }
     private var worktreeAt: Double = 0
     private var worktreeLooking = false
     /// Files each Claude conversation changed with its Edit and Write tools (absolute paths), for
     /// sessions in a shared checkout.
-    private var edits: [String: Set<String>] = [:]
+    private var edits: [String: Set<String>] = [:] { didSet { worktreesGen &+= 1 } }
+    /// Goes up when what the work trees show may have changed (a row's work tree and its uncommitted files).
+    private var worktreesGen = 0
     private var editsLooking = false
     /// The conversations that run on each other machine (in tmux there), by machine name, so
     /// one with no terminal here shows as running there. Looked at every 30 s.
@@ -570,7 +572,8 @@ final class Switchboard {
         if changed { save() }
         writeSlotOwners()
         worktreeOf = of
-        worktrees = worktrees.filter { k, _ in of.values.contains(k) }
+        let usedTrees = Set(of.values)
+        if worktrees.keys.contains(where: { !usedTrees.contains($0) }) { worktrees = worktrees.filter { k, _ in usedTrees.contains(k) } }
         let stale = Set(every.filter { k, t in now - (worktrees[k]?.at ?? 0) >= t }.keys)
         // Sessions in a shared checkout: the files each one changed (its transcript), for its own count.
         let sharedSids: [String] = reg.sessions.values.compactMap { e in
@@ -1465,6 +1468,46 @@ final class Switchboard {
 
     // MARK: Feeding the pages
 
+    /// What a row of a session that does not run shows, apart from its entry: made again only
+    /// when one of these changed.
+    private struct RowInputs: Equatable {
+        let e: SBEntry
+        let note: String?
+        let seen: Double
+        let elsewhere: Bool
+        let loginMove: String?
+        let worktrees: Int
+        let board: Int
+        let logins: Int
+    }
+
+    /// The rows of sessions that do not run (closed, pinned, archived: most of the list), with
+    /// what they were made from. Each scan made all of them again, also with nothing changed
+    /// (the QA copy used 27.5% CPU with no session open, 2026-12-30). A running session's row
+    /// is always made again: its screen, links, brief and pull requests change on their own.
+    private var stillRows: [String: (inputs: RowInputs, row: [String: Any])] = [:]
+    private var stillRowsUsed: [String: (inputs: RowInputs, row: [String: Any])] = [:]
+
+    private func row(_ e: SBEntry) -> [String: Any] {
+        guard !e.isOpen else { return compact(e) }
+        let inputs = RowInputs(e: e, note: restartNote(e), seen: macSeen[e.key] ?? 0,
+                               elsewhere: elsewhereKeys.contains(e.key) || runsOnMachine(e),
+                               loginMove: loginMoves[e.key], worktrees: worktreesGen,
+                               board: SBBoard.shared.version, logins: SBLogins.version)
+        if let c = stillRows[e.key], c.inputs == inputs {
+            stillRowsUsed[e.key] = c
+            return c.row
+        }
+        let r = compact(e)
+        stillRowsUsed[e.key] = (inputs, r)
+        return r
+    }
+
+    /// The note a row shows during and after a Restart (under its old key too, `was`), while it lasts.
+    private func restartNote(_ e: SBEntry) -> String? {
+        (restartNotes[e.key] ?? e.was.flatMap { restartNotes[$0] }).flatMap { now < $0.until ? $0.text : nil }
+    }
+
     private func compact(_ e: SBEntry) -> [String: Any] {
         let s = e.summary
         let st = e.state ?? stateOf(e)
@@ -1482,7 +1525,7 @@ final class Switchboard {
         }
         // During and after a Restart, the row says how it went.
         // (A row that got its conversation id since has the note under its old key, `was`.)
-        let note = (restartNotes[e.key] ?? e.was.flatMap { restartNotes[$0] }).flatMap { now < $0.until ? $0.text : nil }
+        let note = restartNote(e)
         if let note { ns = note }
         var name = e.name ?? "untitled"
         if name.isEmpty { name = "untitled" }
@@ -1601,9 +1644,13 @@ final class Switchboard {
     func payloadObject() -> [String: Any] {
         prKeys = []
         namesMemo = [:]
+        stillRowsUsed = [:]
         defer {
             namesMemo = nil
             namesIndex = nil
+            // Rows no longer listed are let go.
+            stillRows = stillRowsUsed
+            stillRowsUsed = [:]
             SBPRs.refresh(Array(prKeys))
         }
         // A session that never did anything (closed right away) counts from when it closed or began,
@@ -1633,7 +1680,7 @@ final class Switchboard {
                 let st = SBMachines.status[m.name]
                 return ["n": m.name, "ok": st.map { $0.ok as Any } ?? NSNull(), "msg": st?.message ?? ""]
             },
-            "s": rows.map(compact), "ot": [], "grp": [], "use": usageWithSignIns,
+            "s": rows.map(row), "ot": [], "grp": [], "use": usageWithSignIns,
             "lfull": fullLogins, "lroom": loginWithRoom ?? NSNull(),
             // The logins whose sign-in stopped working (use[d].out says since when).
             "lout": signedOutLogins,
