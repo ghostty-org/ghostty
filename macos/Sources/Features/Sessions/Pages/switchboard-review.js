@@ -13,6 +13,11 @@
 // the browser. ... I don't want to have a separate link to open it."). Clicks on the card's
 // buttons, its box and its screenshot do only their own thing.
 //
+// What you answered, shipped or replied to is off your list: its box is checked and it moves to
+// "With the session" under your list, until the session puts it back for another look (asked
+// 2026-12-30: "as soon as I'm done with something, I say, "Ship it." It should be checked off ...
+// for the purposes of me, it's done. So I want to see it checked off."). Unchecking it puts it back.
+//
 // A link on a dev server gets a server mark (SBReviewProbe loads it in the background when its
 // session is in front): starting, ready or broken, each with its own shape. A click on it starts
 // the server (or checks again).
@@ -123,6 +128,7 @@
   const shipText = it => `Ship it! merge pr for review item ${it.id} “${it.title}”` + (it.url ? ` (${it.url})` : '');
   const expanded = new Set();  // open cards: the whole title and what to check
   let showDone = localStorage.getItem('rv.done') === '1';
+  let showSent = localStorage.getItem('rv.sent') !== '0';
   let filter = localStorage.getItem('rv.filter') || '';
   let kindFilter = localStorage.getItem('rv.kind') || '';
   let view = localStorage.getItem('rv.view') || 'text';
@@ -138,6 +144,8 @@
   };
   const info = k => (D.sessions && D.sessions[k]) || (k === D.front && D.frontInfo) || { n: 'Session', m: '' };
   const isOpen = it => it.status !== 'done';
+  const isSent = it => it.status === 'feedback';
+  const waits = it => it.status === 'open' || (isSent(it) && isFrozen() && frozen.includes(it.id));
   const shotFile = it => it.shot ? decodeURIComponent(String(it.shot).split('/').pop()) : '';
 
   function stateLine(it) {
@@ -171,8 +179,10 @@
   }
 
   function cbHTML(it) {
-    const done = it.status === 'done';
-    return `<button class="cb" role="checkbox" aria-checked="${done}" title="${done ? 'Open it again' : 'Check it off'}" aria-label="${done ? 'Done. Open it again' : 'Check it off'}">✓</button>`;
+    const done = it.status === 'done', sent = isSent(it), on = done || sent;
+    const tip = done ? 'Open it again' : sent ? 'Off your list: the session has it. Click to put it back on your list' : 'Check it off';
+    const label = done ? 'Done. Open it again' : sent ? 'Checked off, with the session. Put it back on your list' : 'Check it off';
+    return `<button class="cb${sent ? ' cb--sent' : ''}" role="checkbox" aria-checked="${on}" title="${tip}" aria-label="${label}">✓</button>`;
   }
 
   function bodyHTML(it, withSession) {
@@ -334,8 +344,8 @@
   function group(k, items) {
     const g = document.createElement('section');
     g.className = 'grp';
-    const s = info(k), open = items.filter(isOpen).length;
-    g.innerHTML = `<h2 class="grp__head"><button class="grp__name" data-k="${esc(k)}" title="Go to this session">${esc(s.n)}</button>${s.m ? `<span class="grp__m">${esc(s.m)}</span>` : ''}${s.o === false ? '<span class="grp__m">not running</span>' : ''}<span class="grp__count">${open} open</span></h2>`;
+    const s = info(k), open = items.filter(waits).length;
+    g.innerHTML = `<h2 class="grp__head"><button class="grp__name" data-k="${esc(k)}" title="Go to this session">${esc(s.n)}</button>${s.m ? `<span class="grp__m">${esc(s.m)}</span>` : ''}${s.o === false ? '<span class="grp__m">not running</span>' : ''}${open ? `<span class="grp__count">${open} open</span>` : ''}</h2>`;
     g.appendChild(cards(items, false));
     return g;
   }
@@ -359,13 +369,11 @@
   // The counts per kind (a click shows only that kind; again: all), and the view switch.
   function toolbar(open) {
     const n = {};
-    for (const it of open) if (it.status !== 'feedback') n[it.kind] = (n[it.kind] || 0) + 1;
-    const sent = open.filter(it => it.status === 'feedback').length;
+    for (const it of open) n[it.kind] = (n[it.kind] || 0) + 1;
     const kinds = Object.keys(ORDER).filter(k => n[k]);
-    if (kindFilter && !n[kindFilter] && !(kindFilter === 'sent' && sent)) kindFilter = '';
+    if (kindFilter && !n[kindFilter]) kindFilter = '';
     const chip = (k, count, word, icon, tip) => `<button class="sum__k sum__k--${k}${kindFilter === k ? ' on' : ''}" data-kind="${k}" aria-pressed="${kindFilter === k}" title="${esc(tip)}">${icon}<b>${count}</b> ${word}</button>`;
     const chips = kinds.map(k => chip(k, n[k], KIND_COUNT[k], ICON[k], kindFilter === k ? 'Show every kind' : 'Show only these'));
-    if (sent) chips.push(chip('sent', sent, 'sent', ICON.fb, kindFilter === 'sent' ? 'Show every kind' : 'Show only the ones you sent feedback on'));
     const bar = document.createElement('div');
     bar.className = 'rv__tools';
     bar.innerHTML = `<div class="sum">${chips.length ? chips.join('') : '<span class="sum__none">Nothing open</span>'}</div>
@@ -373,7 +381,7 @@
     return bar;
   }
 
-  const passKind = it => !kindFilter || (kindFilter === 'sent' ? it.status === 'feedback' : it.kind === kindFilter && it.status !== 'feedback');
+  const passKind = it => !kindFilter || it.kind === kindFilter;
 
   function render() {
     if (!D) return;
@@ -383,7 +391,7 @@
     if (mode === 'front') {
       const k = D.front;
       const mine = items.filter(it => it.k === k);
-      const openAll = mine.filter(isOpen);
+      const openAll = mine.filter(waits);
       const head = document.createElement('div');
       head.className = 'rv__head';
       head.innerHTML = `<h1>${k ? esc(info(k).n) : 'No session in front'}</h1><button class="rv__all" data-op="dock" title="Every session's list, on the left (⌘⇧L)">All sessions ⌘⇧L</button>`;
@@ -397,10 +405,13 @@
         out.push(e);
       }
       if (open.length) out.push(cards(open, false));
+      const sentL = mine.filter(it => isSent(it) && !waits(it)).sort((a, b) => b.updated - a.updated);
+      if (sentL.length) out.push(sentBar(sentL.length));
+      if (showSent && sentL.length) out.push(cards(sentL, false));
       if (done.length) out.push(doneBar(done.length));
       if (showDone && done.length) out.push(cards(done.slice(0, 30), false));
     } else {
-      const openAll = items.filter(isOpen);
+      const openAll = items.filter(waits);
       const counts = {};
       for (const it of openAll) counts[it.k] = (counts[it.k] || 0) + 1;
       const keys = Object.keys(counts).sort((a, b) => info(a).n.localeCompare(info(b).n));
@@ -424,6 +435,9 @@
         ? Math.min(...a[1].map(x => frozenAt(x.id))) - Math.min(...b[1].map(x => frozenAt(x.id)))
         : Math.max(...b[1].map(x => x.updated)) - Math.max(...a[1].map(x => x.updated)));
       for (const [k, list] of groups) out.push(group(k, sortItems(list)));
+      const sentL = items.filter(it => isSent(it) && !waits(it) && (!filter || it.k === filter)).sort((a, b) => b.updated - a.updated);
+      if (sentL.length) out.push(sentBar(sentL.length));
+      if (showSent && sentL.length) out.push(cards(sentL, true));
       const done = items.filter(it => !isOpen(it) && (!filter || it.k === filter)).sort((a, b) => b.updated - a.updated);
       if (done.length) out.push(doneBar(done.length));
       if (showDone && done.length) out.push(cards(done.slice(0, 30), true));
@@ -473,6 +487,17 @@
   }
   function setMics(order) { D.mics.order = order; render(); bridge('mics', { order }) }
 
+  // What you answered, shipped or replied to: off your list, the session has it.
+  function sentBar(n) {
+    const b = document.createElement('button');
+    b.className = 'donebar';
+    b.dataset.op = 'toggleSent';
+    b.setAttribute('aria-expanded', showSent);
+    b.title = 'You answered, shipped or replied: the session works on these';
+    b.textContent = (showSent ? '▾ With the session (' : '▸ With the session (') + n + ')';
+    return b;
+  }
+
   function doneBar(n) {
     const b = document.createElement('button');
     b.className = 'donebar';
@@ -510,7 +535,7 @@
     const art = t.closest('article.it'), id = art && art.dataset.id;
     const it = id && D.items.find(x => x.id === id);
     if (t.closest('.cb') && it) {
-      const on = it.status !== 'done';
+      const on = it.status === 'open';
       it.status = on ? 'done' : 'open';
       it.doneBy = on ? 'you' : null;
       render();
@@ -588,6 +613,12 @@
       if (replying.has(id)) replying.delete(id); else replying.add(id);
       render();
       if (replying.has(id)) nodes.get(id)?.querySelector('textarea')?.focus();
+      return;
+    }
+    if (op && op.dataset.op === 'toggleSent') {
+      showSent = !showSent;
+      localStorage.setItem('rv.sent', showSent ? '1' : '0');
+      render();
       return;
     }
     if (op && op.dataset.op === 'toggleDone') {

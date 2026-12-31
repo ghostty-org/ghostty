@@ -198,3 +198,6 @@ a.it__title:hover{text-decoration:underline;text-underline-offset:2px}
 .opts--compact{flex-direction:row;flex-wrap:wrap;flex:none}
 .opts--compact .opt{width:auto;padding:2px 5px 2px 2px;align-items:center}
 .opts--compact .opt__pick,.opts--compact .opt__you{font-size:10px;padding:0 3px}
+
+/* Checked off: with the session (answered, shipped or replied to). */
+.it.is-sent .it__title{color:var(--muted)}
