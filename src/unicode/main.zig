@@ -1,4 +1,5 @@
 pub const lut = @import("lut.zig");
+pub const hangul = @import("hangul.zig");
 pub const utf8 = @import("utf8.zig");
 
 const grapheme = @import("grapheme.zig");

@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 const font = @import("../main.zig");
 const shape = @import("../shape.zig");
 const terminal = @import("../../terminal/main.zig");
+const unicode = @import("../../unicode/main.zig");
 const autoHash = std.hash.autoHash;
 const Hasher = std.hash.Wyhash;
 
@@ -231,13 +232,37 @@ pub const RunIterator = struct {
             } = font_info: {
                 // If we find a font that supports this entire grapheme
                 // then we use that.
-                if (try self.indexForCell(
+                const grapheme_idx = try self.indexForCell(
                     alloc,
                     cell,
                     graphemes[j],
                     font_style,
                     presentation,
-                )) |idx| break :font_info .{ .idx = idx };
+                );
+
+                // A decomposed Hangul syllable that only a fallback font
+                // supports is drawn as its precomposed syllable instead, if
+                // a configured font has that. Many Korean fonts have every
+                // syllable but not the conjoining jamo, and the same
+                // syllable should not change font with how it was encoded.
+                if (cell.hasGrapheme() and
+                    (grapheme_idx == null or self.opts.grid.isFallback(grapheme_idx.?)))
+                syllable: {
+                    const syllable = unicode.hangul.composeSyllable(
+                        cell.codepoint(),
+                        graphemes[j],
+                    ) orelse break :syllable;
+                    const idx = try self.opts.grid.getIndex(
+                        alloc,
+                        syllable,
+                        font_style,
+                        presentation,
+                    ) orelse break :syllable;
+                    if (self.opts.grid.isFallback(idx)) break :syllable;
+                    break :font_info .{ .idx = idx, .fallback = syllable };
+                }
+
+                if (grapheme_idx) |idx| break :font_info .{ .idx = idx };
 
                 // Otherwise we need a fallback character. Prefer the
                 // official replacement character.
