@@ -119,6 +119,15 @@ final class SBReviewList {
         }
     }
 
+    /// A card links only to a page Calvin looks at (a review URL, a Doc section), never to a PR or
+    /// another GitHub page (2026-12-31: "Don't link to PRs on these cards. Only link to something if
+    /// I'm supposed to look at the thing. I'm not going to look at a PR in GitHub.").
+    static let noLinkWhy = "A card links only to a page Calvin looks at (a review URL or a Doc section), never to a PR or GitHub: the item is saved without that url."
+    static func lookable(_ u: String?) -> Bool {
+        guard let u, let h = URL(string: u)?.host?.lowercased() else { return true }
+        return !(h == "github.com" || h.hasSuffix(".github.com"))
+    }
+
     private static func clean(_ s: Any?, _ n: Int) -> String? {
         guard let s = s as? String else { return nil }
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -161,7 +170,8 @@ final class SBReviewList {
     func add(_ j: [String: Any]) -> (item: SBReviewItem?, problem: String?, updated: Bool) {
         guard let k = Self.clean(j["k"], 300) else { return (nil, "Which session? (k)", false) }
         guard let title = Self.clean(j["title"], 300) else { return (nil, "An item needs a title.", false) }
-        let url = Self.clean(j["url"], 4000)
+        let given = Self.clean(j["url"], 4000)
+        let url = Self.lookable(given) ? given : nil
         let kind = Self.clean(j["kind"], 20) ?? "review"
         guard Self.kinds.contains(kind) else { return (nil, "kind is review, decision, planned or working.", false) }
         let now = Date().timeIntervalSince1970
@@ -211,7 +221,7 @@ final class SBReviewList {
         guard let id = j["id"] as? String, let i = index(id) else { return (nil, "No review item with that id.") }
         var it = items[i]
         if let t = Self.clean(j["title"], 300) { it.title = t }
-        if let u = j["url"] as? String { it.url = Self.clean(u, 4000) }
+        if let u = j["url"] as? String { let c = Self.clean(u, 4000); it.url = Self.lookable(c) ? c : nil }
         if let c = j["check"] as? String { it.check = Self.clean(c, 2000) }
         if let n = j["note"] as? String { it.note = Self.clean(n, 2000) }
         if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
@@ -403,7 +413,7 @@ final class SBReviewList {
     func itemJSON(_ it: SBReviewItem, forPage: Bool) -> [String: Any] {
         var o: [String: Any] = ["id": it.id, "k": currentKey(it.k), "title": it.title, "kind": it.kind, "status": it.status,
                                 "created": Int(it.created), "updated": Int(it.updated)]
-        if let u = it.url { o["url"] = u }
+        if let u = it.url, Self.lookable(u) { o["url"] = u }
         if let c = it.check { o["check"] = c }
         if let n = it.note { o["note"] = n }
         if let opts = it.options {
@@ -483,11 +493,21 @@ final class SBReviewList {
             switch op {
             case "add":
                 let r = add(j)
-                if let it = r.item { SBReviewProbe.shared.changed(it); respond(200, ["ok": true, "updated": r.updated, "item": itemJSON(it, forPage: false)]) }
+                if let it = r.item {
+                    SBReviewProbe.shared.changed(it)
+                    var o: [String: Any] = ["ok": true, "updated": r.updated, "item": itemJSON(it, forPage: false)]
+                    if !Self.lookable(j["url"] as? String) { o["warning"] = Self.noLinkWhy }
+                    respond(200, o)
+                }
                 else { respond(400, ["ok": false, "error": r.problem ?? "no"]) }
             case "update":
                 let r = update(j)
-                if let it = r.item { SBReviewProbe.shared.changed(it); respond(200, ["ok": true, "item": itemJSON(it, forPage: false)]) }
+                if let it = r.item {
+                    SBReviewProbe.shared.changed(it)
+                    var o: [String: Any] = ["ok": true, "item": itemJSON(it, forPage: false)]
+                    if !Self.lookable(j["url"] as? String) { o["warning"] = Self.noLinkWhy }
+                    respond(200, o)
+                }
                 else { respond(400, ["ok": false, "error": r.problem ?? "no"]) }
             case "done", "reopen", "check":
                 // done: the session checks it off; check: as your checkbox does ({"on": bool}).

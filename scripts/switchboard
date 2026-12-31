@@ -644,6 +644,8 @@ def cmd_review(api, a, caller):
         k, name = review_session(api, a, caller)
         res = api.call("POST", "/sb/review", review_fields(a, {"op": "add", "k": k}), timeout=40)
         it = res["item"]
+        if res.get("warning"):
+            print(res["warning"], file=sys.stderr)
         if a.json:
             return out_json(dict(it, updated=res.get("updated", False)))
         print(it["id"])
@@ -655,6 +657,8 @@ def cmd_review(api, a, caller):
         if a.reopen:
             body["reopen"] = True
         res = api.call("POST", "/sb/review", body, timeout=40)
+        if res.get("warning"):
+            print(res["warning"], file=sys.stderr)
         return out_json(res["item"]) if a.json else print("Updated %s." % a.id)
     if act in ("done", "reopen", "rm"):
         res = api.call("POST", "/sb/review", {"op": act, "id": a.id})
@@ -832,7 +836,7 @@ def parser():
 
     def fields(r, new):
         r.add_argument("--title", required=new, help="what it is, in a few words")
-        r.add_argument("--url", help="the page to look at (opens in the session's browser)")
+        r.add_argument("--url", help="the page Calvin looks at: a review URL or a Doc section (opens in the session's browser). Never a PR or GitHub link: leave --url off then")
         r.add_argument("--check", help="what to check there (the Review: line)")
         r.add_argument("--note", help="more for the sticky note on the page: only what the card does not say "
                                       "(the note never shows the check again). No --note: no sticky note"
