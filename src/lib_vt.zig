@@ -210,6 +210,8 @@ comptime {
         @export(&c.key_event_get_unshifted_codepoint, .{ .name = "ghostty_key_event_get_unshifted_codepoint" });
         @export(&c.key_event_set_win32, .{ .name = "ghostty_key_event_set_win32" });
         @export(&c.key_event_get_win32, .{ .name = "ghostty_key_event_get_win32" });
+        @export(&c.key_event_set_shifted_codepoint, .{ .name = "ghostty_key_event_set_shifted_codepoint" });
+        @export(&c.key_event_get_shifted_codepoint, .{ .name = "ghostty_key_event_get_shifted_codepoint" });
         @export(&c.key_encoder_new, .{ .name = "ghostty_key_encoder_new" });
         @export(&c.key_encoder_free, .{ .name = "ghostty_key_encoder_free" });
         @export(&c.key_encoder_set, .{ .name = "ghostty_key_encoder_set" });

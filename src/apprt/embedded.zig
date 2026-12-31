@@ -108,6 +108,7 @@ pub const App = struct {
         keycode: u32,
         text: ?[:0]const u8,
         unshifted_codepoint: u32,
+        shifted_codepoint: ?u32,
         composing: bool,
 
         /// Convert a libghostty key event into a core key event.
@@ -132,6 +133,10 @@ pub const App = struct {
                 .composing = self.composing,
                 .utf8 = text,
                 .unshifted_codepoint = unshifted_codepoint,
+                .shifted_codepoint = if (self.shifted_codepoint) |cp|
+                    std.math.cast(u21, cp)
+                else
+                    null,
             };
         }
     };
@@ -1655,7 +1660,9 @@ pub const CAPI = struct {
         keycode: u32,
         text: ?[*:0]const u8,
         unshifted_codepoint: u32,
+        shifted_codepoint: u32,
         composing: bool,
+        shifted_codepoint_set: bool,
 
         /// Convert to Zig key event.
         fn keyEvent(self: KeyEvent) App.KeyEvent {
@@ -1672,6 +1679,10 @@ pub const CAPI = struct {
                 .keycode = self.keycode,
                 .text = if (self.text) |ptr| std.mem.sliceTo(ptr, 0) else null,
                 .unshifted_codepoint = self.unshifted_codepoint,
+                .shifted_codepoint = if (self.shifted_codepoint_set)
+                    self.shifted_codepoint
+                else
+                    null,
                 .composing = self.composing,
             };
         }
