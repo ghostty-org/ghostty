@@ -213,7 +213,7 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 final class SBBoard {
     static let shared = SBBoard()
     static var path: String { SBPaths.data + "/board.json" }
-    private(set) var json: [String: Any]
+    private(set) var json: [String: Any] { didSet { ready() } }
     /// Goes up with each save. A page drops a board older than its own last change.
     private(set) var rev = 0
 
@@ -234,6 +234,36 @@ final class SBBoard {
         } else {
             json = Self.start
         }
+        ready()
+    }
+
+    /// The cards and columns as Swift values, made once each time `json` changes. The sidebar
+    /// asks for a session's card three times for each of its rows at every scan; converting
+    /// board.json for each ask was a third of the main thread (2026-12-30).
+    private var cards: [String: [String: Any]] = [:]
+    private var rawCols: [[String: Any]] = []
+    /// The columns a card can go to, in the Board's order: [id, name, color].
+    private(set) var columns: [[String: String]] = []
+    private var columnIDs = Set<String>()
+    private var columnByID: [String: [String: String]] = [:]
+    private var prioColumnName: [String: String] = [:]
+
+    private func ready() {
+        cards = (json["cards"] as? [String: [String: Any]]) ?? [:]
+        rawCols = (json["cols"] as? [[String: Any]]) ?? []
+        columns = rawCols.compactMap { c in
+            guard let id = c["id"] as? String, id != Self.pinned else { return nil }
+            return ["id": id, "name": c["name"] as? String ?? "Column", "color": c["color"] as? String ?? "gray"]
+        }
+        columnIDs = Set(columns.compactMap { $0["id"] })
+        columnByID = Dictionary(columns.compactMap { c in c["id"].map { ($0, c) } }, uniquingKeysWith: { a, _ in a })
+        var prio: [String: String] = [:]
+        var seen = Set<String>()
+        for c in rawCols {
+            guard let id = c["id"] as? String, seen.insert(id).inserted else { continue }
+            if c["prio"] as? Bool == true { prio[id] = c["name"] as? String ?? "Column" }
+        }
+        prioColumnName = prio
     }
 
     /// Only what a board has: columns (id, name, color), cards by session key, folded columns.
@@ -284,9 +314,6 @@ final class SBBoard {
     // A session is a priority when you mark it, or when its column is a priority column.
     // Priority sessions come first in every list of the sidebar, in any sort order.
 
-    private var cards: [String: [String: Any]] { (json["cards"] as? [String: [String: Any]]) ?? [:] }
-    private var rawCols: [[String: Any]] { (json["cols"] as? [[String: Any]]) ?? [] }
-
     /// You marked the session itself.
     func markedPriority(_ k: String) -> Bool { cards[k]?["prio"] as? Bool == true }
 
@@ -300,8 +327,8 @@ final class SBBoard {
         } else {
             col = onBoard ? columns.first?["id"] : nil
         }
-        guard let col, let c = rawCols.first(where: { $0["id"] as? String == col }), c["prio"] as? Bool == true else { return nil }
-        return c["name"] as? String ?? "Column"
+        guard let col else { return nil }
+        return prioColumnName[col]
     }
 
     func isPriority(_ k: String, onBoard: Bool) -> Bool {
@@ -347,14 +374,6 @@ final class SBBoard {
     /// The Pinned column is the page's own (it shows the pins); a card cannot go there.
     static let pinned = "__pinned"
 
-    /// The columns a card can go to, in the Board's order: [id, name, color].
-    var columns: [[String: String]] {
-        ((json["cols"] as? [[String: Any]]) ?? []).compactMap { c in
-            guard let id = c["id"] as? String, id != Self.pinned else { return nil }
-            return ["id": id, "name": c["name"] as? String ?? "Column", "color": c["color"] as? String ?? "gray"]
-        }
-    }
-
     /// For the panel: the columns, and each card's column ("" = taken off the Board). A running
     /// session without a card is in the first column, as on the Board.
     var summary: [String: Any] {
@@ -371,10 +390,9 @@ final class SBBoard {
     /// The column the session is in on the Board ("" = not on the Board). `onBoard`: a session
     /// without a card is in the first column (a running session that is not a shell).
     func column(of k: String, onBoard: Bool) -> String {
-        let ids = Set(columns.compactMap { $0["id"] })
         if let c = cards[k] {
             if c["hidden"] as? Bool == true { return "" }
-            if let col = c["col"] as? String, ids.contains(col) { return col }
+            if let col = c["col"] as? String, columnIDs.contains(col) { return col }
             return columns.first?["id"] ?? ""
         }
         return onBoard ? columns.first?["id"] ?? "" : ""
@@ -383,7 +401,7 @@ final class SBBoard {
     /// The column the session is in, for the sidebar: its name and color (nil = not on the Board).
     func columnInfo(of k: String, onBoard: Bool) -> [String: String]? {
         let id = column(of: k, onBoard: onBoard)
-        guard !id.isEmpty, let c = columns.first(where: { $0["id"] == id }) else { return nil }
+        guard !id.isEmpty, let c = columnByID[id] else { return nil }
         return ["n": c["name"] ?? "Column", "c": c["color"] ?? "gray", "i": id]
     }
 
