@@ -14,10 +14,17 @@
 // session is in front): starting, ready or broken, each with its own shape. A click on it starts
 // the server (or checks again).
 //
-// Ship it (on items waiting on your review): a big rubber stamp slams onto the list, then shrinks
+// Ship it (on items with something to ship): a big rubber stamp slams onto the list, then shrinks
 // into a small SHIPPED mark on the card, and the session gets "Ship it! merge pr for review item …"
 // (asked 2026-12-30: "Let's add a ShipIt button ... a big animation of a stamp coming in ... the
-// same as saying "Merge PR" to that thing. So we make it a little bit fun here.").
+// same as saying "Merge PR" to that thing. So we make it a little bit fun here."). Only where there
+// is something to ship: the session says so (`switchboard review add --ship`); an item from before
+// that has an "Uncommitted:" title and waits on review has it too (asked 2026-12-30: "If it's just
+// an answer to a question and there's no code change related to it, don't have a Ship It button").
+//
+// The microphone in the reply box: you speak, and the words go into the box as you say them
+// (Switchboard's own speech recognition, SBReviewDictation; it sends SBR.dictate). A second click,
+// or Enter, stops it.
 //
 // Options (A, B, C…) are buttons (asked 2026-12-30: "When a card like this has enumerated options
 // like A, B, C, make each option clickable."). They come from the item's options, or else from its
@@ -73,6 +80,9 @@
   const shipping = new Set();  // items whose Ship it stamp is on its way (one click sends once)
   const SHIP_RE = /^Ship it! merge pr for review item /;
   const shipped = it => (it.feedback || []).some(f => f.sent && SHIP_RE.test(f.text || ''));
+  // Is there something to ship? The same rule as SBReviewItem.canShip.
+  const canShip = it => typeof it.ship === 'boolean' ? it.ship : it.kind === 'review' && /^uncommitted:/i.test(it.title || '');
+  const dict = {};             // item id → the box's text before this stretch of dictation
   // The options of an item: its own, or the "- A (my pick): …" lines of its check text (2 or more,
   // starting with A). `rest`: the check text without those lines.
   const OPT_RE = /^\s*[-*•]\s+\**([A-Z])\**\s*(?:\(([^)]*)\))?\s*\**\s*[:.—–]\s*(.+?)\s*$/;
@@ -186,7 +196,7 @@
         acts.push(`<button class="qb" data-quick="prd" title="Ask the session for a project outline (PRD) to kick it off">${ICON.doc}Write a PRD</button>`);
       }
       const draft = (nodes.get(it.id)?.querySelector('textarea')?.value || '').trim();
-      if (it.kind === 'review' && !shipped(it))
+      if (canShip(it) && !shipped(it))
         acts.push(`<button class="qb qb--ship" data-ship title="Ship it: tell the session to merge the PR"${shipping.has(it.id) ? ' disabled' : ''}>${ICON.ship}Ship it</button>`);
       acts.push(`<button class="qb qb--reply${replying.has(it.id) ? ' on' : ''}" data-op="reply" aria-expanded="${replying.has(it.id)}">${ICON.reply}${draft && !replying.has(it.id) ? 'Reply (draft)' : 'Reply'}</button>`);
     }
@@ -211,7 +221,7 @@
       n.innerHTML = `<div class="it__body"></div>
         <div class="reply" hidden>
           <textarea rows="1" placeholder="Your feedback. Enter sends." aria-label="Feedback"></textarea>
-          <button class="ib mic" title="Dictate: speak, and the words go in the box" aria-label="Dictate">${ICON.mic}</button>
+          <button class="ib dict" title="Dictate: speak, and the words go in the box" aria-label="Dictate">${ICON.mic}</button>
           <button class="ib rec" title="Record the browser with your voice; click again to stop and send" aria-label="Record">${ICON.rec}</button>
         </div>`;
       const ta = n.querySelector('textarea');
@@ -221,7 +231,7 @@
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(it.id) }
         if (e.key === 'Escape' && !ta.value.trim()) { e.preventDefault(); replying.delete(it.id); render() }
       });
-      n.querySelector('.mic').addEventListener('click', () => { ta.focus(); bridge('dictate', { id: it.id }) });
+      n.querySelector('.dict').addEventListener('click', () => { ta.focus(); bridge('dictate', { id: it.id }) });
       n.querySelector('.rec').addEventListener('click', () => {
         const on = D.rec && D.rec.id === it.id;
         bridge('rec', { id: it.id, text: on ? ta.value.trim() : '' });
@@ -244,6 +254,13 @@
     rec.disabled = !!(D.rec && D.rec.id && !recOn) || !!(D.rec && D.rec.busy);
     rec.innerHTML = recOn ? `${ICON.stop}<span class="t"></span>` : ICON.rec;
     rec.title = recOn ? 'Stop the recording and send it' : (D.rec && D.rec.problem) || 'Record the browser with your voice; click again to stop and send';
+    const dk = n.querySelector('.dict'), dOn = !!(D.dict && D.dict.id === it.id);
+    dk.classList.toggle('on', dOn);
+    dk.setAttribute('aria-pressed', dOn);
+    dk.disabled = !!(D.dict && D.dict.busy && !dOn);
+    const dHTML = dOn ? `${ICON.mic}<span class="t">${D.dict.busy ? 'Starting…' : 'Listening'}</span>` : ICON.mic;
+    if (dk._h !== dHTML) { dk.innerHTML = dHTML; dk._h = dHTML }
+    dk.title = dOn ? (D.dict.busy ? 'Starting the microphone…' : 'Listening: click to stop') : 'Dictate: speak, and the words go in the box';
     return n;
   }
 
@@ -298,6 +315,7 @@
     if (!ta) return;
     const text = ta.value.trim();
     if (!text) return;
+    if (D.dict && D.dict.id === id) { bridge('dictate', { id, stop: true }); delete dict[id] }
     ta.disabled = true;
     freeze();
     pending[id] = { text: 'Sending…' };
@@ -410,12 +428,13 @@
       if (showDone && done.length) out.push(cards(done.slice(0, 30), true));
       if (D.mics) out.push(micBox());
     }
-    // Why a recording did not start (or has no sound), above the list.
-    if (D.rec && D.rec.problem) {
+    // Why a recording or dictation did not start (or has no sound), above the list.
+    for (const why of [D.rec && D.rec.problem, D.dict && D.dict.problem]) {
+      if (!why) continue;
       const p = document.createElement('p');
       p.className = 'rv__note';
       p.setAttribute('role', 'status');
-      p.textContent = D.rec.problem;
+      p.textContent = why;
       out.splice(1, 0, p);
     }
     // Cards of items that are gone.
@@ -611,6 +630,19 @@
       if (!ok) pending[id] = { text: 'Not sent: ' + (message || 'the session did not take it.'), bad: true };
       render();
     },
+    // Dictation into an item's box: start (keep what is there), partial (this stretch's words so
+    // far), final (this stretch is done; the next one adds after it), stop.
+    dictate(id, phase, text) {
+      const n = nodes.get(id), ta = n && n.querySelector('textarea');
+      if (phase === 'stop' || !ta) { delete dict[id]; return }
+      if (phase === 'start' || dict[id] === undefined) dict[id] = ta.value;
+      if (phase === 'start') return;
+      const base = dict[id], words = String(text || '').trim();
+      ta.value = base + (base && words && !/\s$/.test(base) ? ' ' : '') + words;
+      if (phase === 'final') dict[id] = ta.value;
+      ta.dispatchEvent(new Event('input'));
+      if (document.activeElement === ta) ta.setSelectionRange(ta.value.length, ta.value.length);
+    },
     // For checks: what the page shows.
     state() {
       return JSON.stringify({ mode, front: D && D.front, filter, kindFilter, view, showDone,
@@ -621,6 +653,8 @@
                               open: [...root.querySelectorAll('article.it.is-open')].map(a => a.dataset.id),
                               opts: Object.fromEntries([...root.querySelectorAll('article.it')].map(a => [a.dataset.id, [...a.querySelectorAll('.opt')].map(b => b.dataset.opt + (b.classList.contains('pick') ? '*' : '') + (b.classList.contains('on') ? '!' : ''))])),
                               shipped: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('.shipmark')).map(a => a.dataset.id),
+                              ship: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('[data-ship]')).map(a => a.dataset.id),
+                              dictating: [...root.querySelectorAll('article.it')].filter(a => a.querySelector('.dict.on')).map(a => a.dataset.id),
                               stamp: !!document.querySelector('.stampfly'),
                               srv: Object.fromEntries([...root.querySelectorAll('article.it')].map(a => [a.dataset.id, a.querySelector('.srv')?.dataset.srv || ''])),
                               urlsShown: root.textContent.includes('://') });

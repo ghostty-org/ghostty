@@ -62,9 +62,10 @@ Commands (each takes --json for machine-readable output):
                                    start a new session; it shows in the sidebar and on the Board
   machines                         each machine: does it answer, load, free memory, sessions, notes
   review add --title T [--url U] [--check TEXT] [--shot PNG] [--kind review|decision|planned|working]
-                                   put an item on the review list for this session (prints its id;
-                                   the same url again updates that item and opens it again)
-  review update ID [--title …] [--url …] [--check …] [--shot …] [--kind …] [--reopen]
+             [--ship]              put an item on the review list for this session (prints its id;
+                                   the same url again updates that item and opens it again).
+                                   --ship: there is a code change to ship, so the card has Ship it
+  review update ID [--title …] [--url …] [--check …] [--shot …] [--kind …] [--ship|--no-ship] [--reopen]
   review done ID | reopen ID | rm ID
   review list [--all]              this session's items, with the checks and feedback from Switchboard
   review clear [--done]            take this session's items (or only the checked-off ones) away
@@ -591,7 +592,7 @@ def read_shot(a):
 
 
 def review_fields(a, body):
-    for name in ("title", "url", "check", "kind"):
+    for name in ("title", "url", "check", "kind", "ship"):
         v = getattr(a, name, None)
         if v is not None:
             body[name] = v
@@ -619,6 +620,8 @@ def review_line(it, name=None):
         lines.append("    check: %s" % one_line(it["check"]))
     if it.get("shot"):
         lines.append("    screenshot: yes")
+    if it.get("ship"):
+        lines.append("    ship: yes (the card has Ship it)")
     for f in it.get("feedback") or []:
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(f.get("at") or 0))
         how = "sent" if f.get("sent") else "NOT sent (%s)" % f.get("problem", "")
@@ -832,6 +835,10 @@ def parser():
         r.add_argument("--kind", choices=["review", "decision", "planned", "working"],
                        help="review: waits on a review (default); decision: needs an answer; planned: not started "
                             "(the list offers Start now and Write a PRD); working: in progress")
+        r.add_argument("--ship", action=argparse.BooleanOptionalAction, default=None,
+                       help="there is something to ship (a code change): the card gets a Ship it button. "
+                            "Leave it off for an answer, a question or anything with no code change"
+                            + ("" if new else "; --no-ship takes the button away"))
 
     r = radd("add", "Put an item on the list (prints its id). The same url again updates that item and opens it again.")
     fields(r, True)

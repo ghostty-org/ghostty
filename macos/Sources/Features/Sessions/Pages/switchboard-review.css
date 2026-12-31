@@ -125,6 +125,9 @@ html,body{margin:0;min-height:100%;background:var(--bg)}
 .ib svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .ib.on{color:var(--needs);border-color:var(--needs);background:var(--needs-soft)}
 .ib:disabled{opacity:.45;cursor:default}
+.ib.dict.on svg{animation:rv-listen 1.2s ease-in-out infinite}
+@keyframes rv-listen{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.ib.dict.on svg{animation:none}}
 
 .donebar{border:0;background:none;padding:0;font-size:12.5px;font-weight:700;color:var(--muted);cursor:pointer;text-align:left}
 .donebar:hover{color:var(--ink)}

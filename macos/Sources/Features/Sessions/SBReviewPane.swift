@@ -9,7 +9,7 @@ import WebKit
 ///
 /// Each item: its screenshot (click: larger), title, what to check, its link (opens in that
 /// session's browser), a checkbox, and a feedback box: Enter sends it to the session as a message
-/// that names the item. The microphone button starts macOS dictation in the box; the record button
+/// that names the item. The microphone button types what you say into the box (SBReviewDictation); the record button
 /// records the browser with your voice (SBReviewRecorder) and sends the video.
 ///
 /// Nothing here comes to the front by itself: a new item only updates the list.
@@ -114,11 +114,6 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    /// The responder that would take macOS dictation now (nil: none would), for checks.
-    static func dictationHandler() -> String? {
-        NSApp.target(forAction: Selector(("startDictation:")), to: nil, from: nil).map { String(describing: type(of: $0)) }
-    }
-
     // MARK: What a page sends
 
     /// {type: "review", op, …} from a list page (the pane, its window, or In this session).
@@ -171,11 +166,10 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
             guard let id = body["id"] as? String else { return }
             SBReviewProbe.shared.warm(id)
         case "dictate":
-            // macOS dictation, in the box that has the keyboard (the page focused it).
-            web.window?.makeFirstResponder(web)
-            if !NSApp.sendAction(Selector(("startDictation:")), to: nil, from: web) {
-                NSSound.beep()
-            }
+            // The microphone button: speech recognition into the card's box (SBReviewDictation).
+            // Not macOS dictation: `startDictation:` sent from here took the app down (see there).
+            guard let id = body["id"] as? String else { return }
+            if body["stop"] as? Bool == true { SBReviewDictation.shared.stopForSend(id) } else { SBReviewDictation.shared.toggle(id, web: web) }
         case "quick":
             // Start now / Write a PRD on a planned item: a message to its session.
             guard let id = body["id"] as? String, let what = body["what"] as? String else { return }

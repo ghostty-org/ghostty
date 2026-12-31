@@ -45,6 +45,17 @@ struct SBReviewItem: Codable {
     /// The answers to pick from on a decision (A, B, C…). Without them the page reads them from
     /// the check text ("- A (my pick): …" lines).
     var options: [SBReviewOption]?
+    /// Is there something to ship (a code change)? The session says so (`--ship`); the card then
+    /// has a Ship it button. nil (an item from before): only an "Uncommitted: …" review item has it.
+    var ship: Bool?
+
+    /// Does the card offer Ship it? Asked 2026-12-30: "If it's just an answer to a question and
+    /// there's no code change related to it, don't have a Ship It button". The page has the same
+    /// rule (switchboard-review.js, canShip).
+    var canShip: Bool {
+        if let ship { return ship }
+        return kind == "review" && title.lowercased().hasPrefix("uncommitted:")
+    }
 }
 
 struct SBReviewOption: Codable {
@@ -155,6 +166,7 @@ final class SBReviewList {
             it.title = title
             if let c = Self.clean(j["check"], 2000) { it.check = c }
             if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
+            if let b = j["ship"] as? Bool { it.ship = b }
             it.kind = kind
             it.status = "open"
             it.doneBy = nil
@@ -173,6 +185,7 @@ final class SBReviewList {
         var it = SBReviewItem(id: id, k: k, title: title, url: url, check: Self.clean(j["check"], 2000), shot: nil,
                               kind: kind, status: "open", created: now, updated: now, doneBy: nil, feedback: nil)
         if let o = Self.options(j["options"]), !o.isEmpty { it.options = o }
+        if let b = j["ship"] as? Bool { it.ship = b }
         if let b = j["shot"] as? String, !b.isEmpty {
             let s = saveShot(b, id: id)
             guard let name = s.name else { return (nil, s.problem, false) }
@@ -183,7 +196,7 @@ final class SBReviewList {
         return (it, nil, false)
     }
 
-    /// Change an item's title, url, check, kind or screenshot. `reopen`: open again (another look).
+    /// Change an item's title, url, check, kind, ship or screenshot. `reopen`: open again (another look).
     /// "" for url, check or shot takes it away.
     func update(_ j: [String: Any]) -> (item: SBReviewItem?, problem: String?) {
         guard let id = j["id"] as? String, let i = index(id) else { return (nil, "No review item with that id.") }
@@ -192,6 +205,7 @@ final class SBReviewList {
         if let u = j["url"] as? String { it.url = Self.clean(u, 4000) }
         if let c = j["check"] as? String { it.check = Self.clean(c, 2000) }
         if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
+        if let b = j["ship"] as? Bool { it.ship = b }
         if let kind = Self.clean(j["kind"], 20) {
             guard Self.kinds.contains(kind) else { return (nil, "kind is review, decision, planned or working.") }
             it.kind = kind
@@ -282,6 +296,7 @@ final class SBReviewList {
     /// Ship it: its message goes to the item's session, and the card shows it as sent.
     func sendShip(_ id: String) async -> (ok: Bool, message: String) {
         guard let it = items.first(where: { $0.id == id }) else { return (false, "No review item with that id.") }
+        guard it.canShip else { return (false, "The session did not say there is something to ship here.") }
         let msg = Self.shipMessage(it)
         return await sendFeedback(id, text: msg, raw: msg)
     }
@@ -383,6 +398,7 @@ final class SBReviewList {
             o["options"] = opts.map { op -> [String: Any] in ["label": op.label, "text": op.text, "pick": op.pick == true] }
         }
         if let d = it.doneBy { o["doneBy"] = d }
+        if let s = it.ship { o["ship"] = s }
         if forPage { if let s = Self.shotURL(it) { o["shot"] = s } }
         // Is the link's server up (SBReviewProbe)? For the page and for `switchboard review list`.
         if let srv = SBReviewProbe.shared.pageState(it.url) { o["srv"] = srv }
@@ -410,6 +426,7 @@ final class SBReviewList {
             out["rec"] = SBReviewRecorder.shared.pageState
             out["mics"] = SBReviewRecorder.shared.micState
         }
+        out["dict"] = SBReviewDictation.shared.pageState
         return out
     }
 
@@ -527,7 +544,7 @@ final class SBReviewList {
             s["pages"] = pages.allObjects.count
             s["rev"] = rev
             s["front"] = Self.frontKey() ?? NSNull()
-            s["dictation"] = SBReviewPane.dictationHandler() ?? NSNull()
+            s["dictation"] = SBReviewDictation.shared.pageState
             s["opened"] = Array(SessionsLinkOpener.lastOpened.suffix(5))
             s["zoom"] = (SBReviewZoom.current?.state as Any?) ?? NSNull()
             s["rec"] = SBReviewRecorder.shared.pageState
