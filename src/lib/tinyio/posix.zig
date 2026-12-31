@@ -21,6 +21,16 @@ const have_preadv = switch (builtin.target.os.tag) {
     else => true,
 };
 
+/// The wall clock, or zero if it can't be read, which is what `std.Io`
+/// returns for a clock it doesn't have.
+pub fn nowReal() Io.Timestamp {
+    var ts: posix.timespec = undefined;
+    return switch (posix.errno(posix.system.clock_gettime(posix.CLOCK.REALTIME, &ts))) {
+        .SUCCESS => .{ .nanoseconds = @as(i96, ts.sec) * std.time.ns_per_s + ts.nsec },
+        else => .zero,
+    };
+}
+
 pub fn randomSecure(buffer: []u8) Io.RandomSecureError!void {
     // The same sources as `std.Io.Threaded.randomSecure` minus
     // cancelation and the /dev/urandom fallback: arc4random_buf where

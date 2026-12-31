@@ -19,6 +19,7 @@ const encoding = @import("osc/encoding.zig");
 
 pub const color = parsers.color;
 pub const semantic_prompt = parsers.semantic_prompt;
+pub const program_resume = parsers.program_resume;
 pub const program_status = parsers.program_status;
 pub const hierarchical_context = parsers.hierarchical_context;
 
@@ -178,6 +179,11 @@ pub const Command = union(Key) {
     /// terminal supports the protocol. See `ProgramStatus`.
     program_status: ProgramStatus,
 
+    /// Program resume protocol (OSC 7577). A program reports the command
+    /// that brings it back after the terminal restarts. Nothing has
+    /// checked the report yet, so use `ProgramResume.verify` to read it.
+    program_resume: ProgramResume,
+
     pub const SemanticPrompt = parsers.semantic_prompt.Command;
     pub const HierarchicalContext = parsers.hierarchical_context.Command;
 
@@ -188,6 +194,8 @@ pub const Command = union(Key) {
     pub const KittyDesktopNotification = parsers.kitty_desktop_notification.OSC;
 
     pub const ProgramStatus = parsers.program_status.Command;
+
+    pub const ProgramResume = parsers.program_resume.Command;
 
     pub const Key = LibEnum(
         lib.target,
@@ -222,6 +230,7 @@ pub const Command = union(Key) {
             "kitty_desktop_notification",
             "unknown",
             "program_status",
+            "program_resume",
         },
     );
 
@@ -468,6 +477,8 @@ pub const Parser = struct {
         @"75",
         @"750",
         @"7501",
+        @"757",
+        @"7577",
         @"77",
         @"99",
         @"104",
@@ -556,6 +567,7 @@ pub const Parser = struct {
             .hierarchical_context,
             .unknown,
             .program_status,
+            .program_resume,
             => {},
         }
 
@@ -996,6 +1008,7 @@ pub const Parser = struct {
 
             .@"75" => switch (c) {
                 '0' => self.state = .@"750",
+                '7' => self.state = .@"757",
                 else => self.unknownOrInvalid(c),
             },
 
@@ -1006,6 +1019,19 @@ pub const Parser = struct {
 
             .@"7501" => switch (c) {
                 ';' => self.captureTrailing(.allocating),
+                else => self.unknownOrInvalid(c),
+            },
+
+            .@"757" => switch (c) {
+                '7' => self.state = .@"7577",
+                else => self.unknownOrInvalid(c),
+            },
+
+            .@"7577" => switch (c) {
+                // The fixed buffer holds every report the specification
+                // requires us to accept, so unverified text never
+                // allocates.
+                ';' => self.captureTrailing(.fixed),
                 else => self.unknownOrInvalid(c),
             },
 
@@ -1116,6 +1142,7 @@ pub const Parser = struct {
             .@"6",
             .@"75",
             .@"750",
+            .@"757",
             .@"77",
             => bridge: {
                 self.unknownOrInvalid(null);
@@ -1176,6 +1203,8 @@ pub const Parser = struct {
             .@"99" => parsers.kitty_desktop_notification.parse(self, terminator_ch),
 
             .@"7501" => parsers.program_status.parse(self, terminator_ch),
+
+            .@"7577" => parsers.program_resume.parse(self, terminator_ch),
 
             .@"133" => parsers.semantic_prompt.parse(self, terminator_ch),
 

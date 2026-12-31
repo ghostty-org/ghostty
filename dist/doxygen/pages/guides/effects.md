@@ -59,7 +59,7 @@ borrowed, and they're only valid until it returns.
 
 ## The effects {#guide-effects-table}
 
-There are 19 effects:
+There are 20 effects:
 
 | Option                                     | Callback type                        | Trigger                                                                 |
 | ------------------------------------------ | ------------------------------------ | ----------------------------------------------------------------------- |
@@ -77,6 +77,7 @@ There are 19 effects:
 | #GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION | GhosttyTerminalDesktopNotificationFn | Desktop notification via OSC 9 / OSC 777                                |
 | #GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT      | GhosttyTerminalProgressReportFn      | Progress report via OSC 9;4                                             |
 | #GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS       | GhosttyTerminalProgramStatusFn       | Program status report via OSC 7501                                      |
+| #GHOSTTY_TERMINAL_OPT_PROGRAM_RESUME       | GhosttyTerminalProgramResumeFn       | Program resume report via OSC 7577. Also needs a token                  |
 | #GHOSTTY_TERMINAL_OPT_UNKNOWN_SEQUENCE     | GhosttyTerminalUnknownSequenceFn     | APC or OSC sequence we don't implement. See @ref guide-custom-sequences |
 | #GHOSTTY_TERMINAL_OPT_RENDER_HOLD          | GhosttyTerminalRenderHoldFn          | Synchronized output (mode 2026) begins or ends                          |
 | #GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT      | GhosttyTerminalSemanticPromptFn      | Shell reports a prompt or command step via OSC 133                      |

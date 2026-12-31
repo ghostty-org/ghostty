@@ -162,11 +162,11 @@ void draw(Renderer* r, GhosttyTerminal terminal) {
 }
 ```
 
-You need the timeout. The terminal has no clock, so it never ends a hold on its
-own, and a program that crashes or forgets to release its hold would freeze your
-screen forever. One second is a common limit. When it expires, reset the mode
-yourself and go back to updating normally. Setting the mode again during a hold
-does nothing, so a program can't keep pushing your deadline back.
+You need the timeout. The terminal never ends a hold on its own, so a program
+that crashes or forgets to release its hold would freeze your screen forever.
+One second is a common limit. When it expires, reset the mode yourself and go
+back to updating normally. Setting the mode again during a hold does nothing, so
+a program can't keep pushing your deadline back.
 
 Why a callback? You could check #GHOSTTY_MODE_SYNCHRONIZED_OUTPUT before each draw and
 skip the update when it's set. That's simpler, but it has two problems. First,
