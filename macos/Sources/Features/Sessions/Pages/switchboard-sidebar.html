@@ -503,6 +503,12 @@ svg{flex-shrink:0}
 
 <script>
 const $ = (s, el=document) => el.querySelector(s);
+// Put HTML into an element only when it differs from what the last call put there. The
+// sessions arrive dozens of times a minute, and most pushes change nothing these parts show:
+// rebuilding them anyway threw away and re-parsed thousands of elements each time, and the
+// page's memory grew to ~150 MB with 30 sessions open. Code that moves elements by hand
+// (dragging rows) sets el._html = null so the next render rebuilds. Returns whether it wrote.
+const setHTML = (el, html) => { if (el._html === html) return false; el.innerHTML = html; el._html = html; return true; };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const bridge = (type, data={}) => { try { window.webkit.messageHandlers.sessions.postMessage({type, ...data}); } catch (e) {} };
 const store = {
@@ -650,6 +656,7 @@ const picking = () => !!pickedK && Date.now() - pickedAt < 4000;
 function showPicked(k){
   pickedK = k; pickedAt = Date.now();
   clearTimeout(pickedTimer); pickedTimer = setTimeout(() => { pickedK = null; render(); }, 4100);
+  $('#cols')._html = $('#approve')._html = null;   // rows change by hand here: the next render rebuilds them
   document.querySelectorAll('.item.sel, .item.sel-ring, .pin1.sel, .going').forEach(el => el.classList.remove('sel', 'sel-ring', 'going'));
   document.querySelectorAll(`[data-k="${CSS.escape(k)}"]`).forEach(el =>
     el.classList.add(el.classList.contains('item') || el.classList.contains('pin1') ? 'sel' : 'going'));
@@ -1407,8 +1414,8 @@ function renderApprove(){
   const el = $('#approve');
   const asks = data.s.filter(asksOK);
   el.hidden = !asks.length;
-  el.innerHTML = asks.length ? `<span class="cap">Waiting for your OK · ${asks.length}</span>` + asks.map(s =>
-    `<button class="apbtn" data-k="${esc(s.k)}" title="${esc(s.n)} waits for your OK to run something. Click to go to it, then answer in its terminal.">${ic('hand', 18, 2.4)}<span class="pt"><b>${esc(s.n)}</b><small>Approve: it waits for your OK${s.m ? ' · on ' + esc(s.m) : ''}</small></span><span class="go">Go</span></button>`).join('') : '';
+  setHTML(el, asks.length ? `<span class="cap">Waiting for your OK · ${asks.length}</span>` + asks.map(s =>
+    `<button class="apbtn" data-k="${esc(s.k)}" title="${esc(s.n)} waits for your OK to run something. Click to go to it, then answer in its terminal.">${ic('hand', 18, 2.4)}<span class="pt"><b>${esc(s.n)}</b><small>Approve: it waits for your OK${s.m ? ' · on ' + esc(s.m) : ''}</small></span><span class="go">Go</span></button>`).join('') : '');
 }
 // Sign-ins: when a login's sign-in ends at the latest (use[d].se) and since when it is signed out
 // (use[d].out), epoch seconds. Claude Code says a sign-in can end up to 3 days before that date, so
@@ -1438,7 +1445,7 @@ function renderSignIns(){
   const rows = LOGINS.map(d => [d, signIn(d)]).filter(x => x[1]);
   el.hidden = !rows.length && !data.peerSignIn;
   const room = LOGINS.includes(data.lroom) ? data.lroom : null;
-  el.innerHTML = (data.peerSignIn ? SIMPLERO_SIGNIN : '') + rows.map(([d, x]) => {
+  setHTML(el, (data.peerSignIn ? SIMPLERO_SIGNIN : '') + rows.map(([d, x]) => {
     const name = loginName(d);
     const head = x.out ? `${name} is signed out` : `${name} sign-in can end ${endWords(x.left)}`;
     const sub = x.out
@@ -1446,7 +1453,7 @@ function renderSignIns(){
       : 'Sign in again before then. Its sessions keep working.';
     const tip = `${head}${x.out && x.since ? ' (since ' + ago(x.since) + ' ago)' : ''}. ${sub} Click Sign in again: a new Claude session of ${name} opens /login. Finish the sign-in in the browser.`;
     return `<button class="sibtn${x.out ? '' : ' soon'}" data-signin="${d}" title="${esc(tip)}">${ic(x.out ? 'warn' : 'clock', 18, 2.4)}<span class="pt"><b>${esc(head)}</b><small>${esc(sub)}</small></span><span class="go">Sign in again</span></button>`;
-  }).join('');
+  }).join(''));
 }
 // ---------- uncommitted work: a button between Deploy and the usage bars, and its list ----------
 // Work trees with uncommitted or unpushed work (data.orph, SBOrphans), on this Mac and the other
@@ -1993,8 +2000,8 @@ function renderNow(){
   // Not while the mouse button is down: a row rebuilt under the mouse loses the click.
   if (drag || pressing || pinDrag?.on){ renderLater = true; return; }
   const dep = data.dep || [];
-  $('#newbtns').innerHTML = `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New session (⌘N): pick the folder, the agent and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
-    + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + wipBtnHTML() + limBtnHTML() + `</span>`;
+  setHTML($('#newbtns'), `<span id="newdep"><button class="newbtn big" data-new="" aria-pressed="${nf.open}" title="New session (⌘N): pick the folder, the agent and the login. A first message, files and a name are optional. ⌥⌘N: a plain shell."><span class="plus">+</span>New session</button>`
+    + (dep.length ? `<span id="deprow">${dep.map(depHTML).join('')}</span>` : '') + wipBtnHTML() + limBtnHTML() + `</span>`);
   if (depOpen && !dep.some(b => b.id === depOpen)) closeDep();
   if (nf.open) nfStatus();
   if (limOpen) limCards();
@@ -2008,6 +2015,7 @@ function renderNow(){
   render.lastQuery = query;
   if (query){
     const open = results.filter(s => s.o), away = results.filter(s => !s.o && s.el), older = results.filter(s => !s.o && !s.el);
+    host._html = null;
     host.innerHTML = `<div class="col" data-col="0"><div class="list">
       ${idHitHTML()}
       ${!results.length && !peerResults.length && !idHit ? `<div class="empty">No session matches “${esc(query)}”.</div>` : ''}
@@ -2033,8 +2041,7 @@ function renderNow(){
       : r.empty ? `<div class="empty">${esc(r.empty)}</div>`
       : r.card ? parkedHTML(r.s) : r.peer ? peerItemHTML(r.s, ci, r.off) : itemHTML(r.s, ci)).join('') + `</div></div>`;
   }
-  host.innerHTML = html;
-  [...host.querySelectorAll('.list')].forEach((l, i) => { if (scroll[i]) l.scrollTop = scroll[i]; });
+  if (setHTML(host, html)) [...host.querySelectorAll('.list')].forEach((l, i) => { if (scroll[i]) l.scrollTop = scroll[i]; });
   applyCursor(false);
   const navKey = nav.join(',');
   if (navKey !== render.lastNav){ render.lastNav = navKey; bridge('nav', {keys: nav}); }
@@ -2274,6 +2281,7 @@ function endDrag(){
   if (!d) return;
   clearInterval(d.timer);
   if (d.on){
+    $('#cols')._html = null;   // the rows moved by hand: the next render rebuilds them
     d.row.classList.remove('dragging');
     document.body.classList.remove('dragging-rows');
     // The rows of this list in their new order take the places these sessions had.
