@@ -21,6 +21,8 @@ layout(binding = 1, std140) uniform Globals {
     uniform float iTimeCursorChange;
     uniform float iTimeFocus;
     uniform int iFocus;
+    uniform float iTimeSinceCursorChange;
+    uniform float iTimeSinceFocus;
     uniform vec3  iPalette[256];
     uniform vec3  iBackgroundColor;
     uniform vec3  iForegroundColor;
