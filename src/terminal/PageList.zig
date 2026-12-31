@@ -472,6 +472,12 @@ total_rows: usize,
 /// The list of tracked pins. These are kept up to date automatically.
 tracked_pins: PinSet,
 
+/// This changes whenever a tracked pin becomes garbage, so that users of
+/// many tracked pins can avoid checking all of them when none have.
+///
+/// This must only be written via markGarbage.
+garbage_generation: u64 = 0,
+
 /// The top-left of certain parts of the screen that are frequently
 /// accessed so we don't have to traverse the linked list to find them.
 ///
@@ -1064,7 +1070,7 @@ pub fn reset(self: *PageList) void {
             p.node = self.pages.first.?;
             p.x = 0;
             p.y = 0;
-            p.garbage = true;
+            self.markGarbage(p);
         }
 
         // Our viewport pin is never garbage
@@ -4437,7 +4443,7 @@ pub fn grow(self: *PageList) Allocator.Error!?*List.Node {
             p.node = self.pages.first.?;
             p.y = 0;
             p.x = 0;
-            p.garbage = true;
+            self.markGarbage(p);
         }
         self.viewport_pin.garbage = false;
 
@@ -6578,7 +6584,7 @@ fn eraseRows(
 
             erased += chunk.node.rows();
             if (discard) for (self.tracked_pins.keys()) |p| {
-                if (p.node == chunk.node) p.garbage = true;
+                if (p.node == chunk.node) self.markGarbage(p);
             };
             self.erasePage(chunk.node, .reclaim);
             continue;
@@ -6626,7 +6632,7 @@ fn eraseRows(
             } else {
                 p.y = 0;
                 p.x = 0;
-                if (discard) p.garbage = true;
+                if (discard) self.markGarbage(p);
             }
         }
 
@@ -6734,6 +6740,13 @@ pub fn untrackPin(self: *PageList, p: *Pin) void {
     if (self.tracked_pins.swapRemove(p)) {
         self.pool.pins.destroy(p);
     }
+}
+
+/// Mark a tracked pin as garbage. The garbage flag must only be set with
+/// this so that `garbage_generation` stays accurate.
+pub fn markGarbage(self: *PageList, p: *Pin) void {
+    p.garbage = true;
+    self.garbage_generation += 1;
 }
 
 pub fn countTrackedPins(self: *const PageList) usize {
@@ -8108,7 +8121,7 @@ const Limits = struct {
             // only the enforcing caller knows that their original content is gone,
             // so mark them as garbage here.
             for (pagelist.tracked_pins.keys()) |p| {
-                if (p.node == first) p.garbage = true;
+                if (p.node == first) pagelist.markGarbage(p);
             }
 
             // erasePage updates the list, pin targets, and byte accounting.
@@ -8210,6 +8223,8 @@ pub const Pin = struct {
     /// couldn't be moved to a sensical location. Users of the tracked
     /// pin could use this data and make their own determination of
     /// semantics.
+    ///
+    /// This must only be set to true via PageList.markGarbage.
     garbage: bool = false,
 
     pub inline fn rowAndCell(self: Pin) struct {

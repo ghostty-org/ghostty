@@ -1740,7 +1740,7 @@ test "placement_render_info returns all fields" {
         .pin => |pin| pin,
         .virtual, .relative => unreachable,
     };
-    pin.garbage = true;
+    t.?.terminal.screens.active.pages.markGarbage(pin);
 
     ri = .{};
     try testing.expectEqual(Result.success, placement_render_info(iter, img, t, &ri));
