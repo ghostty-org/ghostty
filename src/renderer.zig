@@ -57,6 +57,8 @@ pub const Health = enum(c_int) {
 };
 
 test {
+    _ = @import("renderer/atlas_texture.zig");
+
     // Our comptime-chosen renderer
     _ = Renderer;
 
