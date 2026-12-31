@@ -261,6 +261,13 @@ const Mouse = struct {
     /// only process link hover events when the mouse actually moves cells.
     link_point: ?terminal.point.Coordinate = null,
 
+    /// The link that the left button was pressed on, opened on release if the
+    /// mouse wasn't dragged. The URL is allocated with the surface allocator.
+    /// We keep the URL and not its position because the terminal can scroll or
+    /// redraw before the release. Null if the mods changed or the mouse left
+    /// the surface since.
+    click_link: ?apprt.action.OpenUrl = null,
+
     /// Return the left-click pin only if it still belongs to the active screen.
     fn activeLeftClickPin(self: *const Mouse, screens: *const terminal.ScreenSet) ?*terminal.Pin {
         return self.selection_gesture.validatedLeftClickPin(screens);
@@ -855,6 +862,7 @@ pub fn deinit(self: *Surface) void {
     self.renderer_thread.deinit();
     self.io_thread.deinit();
     self.mouse.selection_gesture.deinit(&self.io.terminal);
+    self.clearClickLink();
     self.io.deinit();
 
     if (self.inspector) |v| {
@@ -1284,6 +1292,10 @@ fn selectionScrollTick(self: *Surface) !void {
         );
     }
 
+    // The mouse is outside of the screen. If our left click was invalidated
+    // then the release no longer knows that.
+    self.clearClickLink();
+
     // If our left click was invalidated, ignore the result. This isn't
     // strictly necessary but its a nice to have.
     if (self.mouse.selection_gesture.left_click_count == 0) return;
@@ -1615,6 +1627,9 @@ fn modsChanged(self: *Surface, mods: input.Mods) void {
     if (!self.mouse.mods.equal(mods.binding())) {
         self.mouse.mods = mods.binding();
 
+        // The link may not match the new mods.
+        self.clearClickLink();
+
         // We also need to update the renderer so it knows if it should
         // highlight links. Additionally, mark the screen as dirty so
         // that the highlight state of all links is properly updated.
@@ -1660,6 +1675,13 @@ fn mouseModsChanged(self: *Surface, mods: input.Mods) !void {
         .mouse_shape,
         shape,
     );
+}
+
+/// True if links can be hovered: either the program doesn't want mouse events
+/// or shift is overriding it.
+fn canHoverLinks(self: *const Surface) bool {
+    return self.io.terminal.flags.mouse_event == .none or
+        (self.mouse.mods.shift and !self.mouseShiftCapture(false));
 }
 
 /// Call this whenever the mouse moves or mods changed. The time
@@ -2901,13 +2923,7 @@ pub fn keyCallback(
         // Update our modifiers, this will update mouse mods too
         self.modsChanged(event.mods);
 
-        // We only refresh links if
-        // 1. mouse reporting is off
-        // OR
-        // 2. mouse reporting is on and we are not reporting shift to the terminal
-        if (self.io.terminal.flags.mouse_event == .none or
-            (self.mouse.mods.shift and !self.mouseShiftCapture(false)))
-        {
+        if (self.canHoverLinks()) {
             // Refresh our link state
             const pos = self.rt_surface.getCursorPos() catch break :mouse_mods;
             self.renderer_state.mutex.lockUncancelable(global.io());
@@ -4012,6 +4028,9 @@ pub fn mouseButtonCallback(
     // cursorPosCallback will also do a mouse report so we don't need to do any
     // of the logic below.
     if (button == .left and action == .press) {
+        // We may not have seen the last release.
+        self.clearClickLink();
+
         // We could do all the conditionals in one but I find it more
         // readable as a human to break this one up.
         if (mods.shift and
@@ -4068,6 +4087,12 @@ pub fn mouseButtonCallback(
             .{ .pin = release_pin },
         );
 
+        // True if the pressed text isn't under the mouse anymore.
+        const scrolled = if (self.mouse.activeLeftClickPin(&self.io.terminal.screens)) |pin|
+            release_pin == null or !release_pin.?.eql(pin.*)
+        else
+            false;
+
         // Stop selection scrolling when releasing the left mouse button
         // but only when selection scrolling is active.
         if (self.selection_scroll_active) {
@@ -4094,24 +4119,31 @@ pub fn mouseButtonCallback(
         // Handle link clicking. We want to do this before we do mouse
         // reporting or any other mouse handling because a successfully
         // clicked link will swallow the event.
-        if (self.mouse.over_link and !self.mouse.selection_gesture.left_click_dragged) {
-            // We are holding the renderer lock, but this should just be
-            // a cached value.
-            const pos = release_pos orelse try self.rt_surface.getCursorPos();
-            if (self.processLinks(pos)) |processed| {
-                if (processed) return true;
-            } else |err| {
-                log.warn("error processing links err={}", .{err});
+        defer self.clearClickLink();
+        if (!self.mouse.selection_gesture.left_click_dragged) {
+            // The mods may only match since the press. If output scrolled other
+            // text under the mouse then that isn't what was pressed.
+            if (self.mouse.click_link == null and self.mouse.over_link and !scrolled) {
+                if (release_pos) |pos| self.updateClickLink(pos);
+            }
+            if (self.mouse.click_link) |link| {
+                if (self.openUrl(link)) {
+                    return true;
+                } else |err| {
+                    log.warn("error opening link err={}", .{err});
+                }
             }
         }
 
         // Handle prompt clicking. If we released our mouse on a prompt
         // and we support some kind of click events, then we need to
         // move to it.
-        if (self.maybePromptClick()) |handled| {
-            if (handled) return true;
-        } else |err| {
-            log.warn("error processing prompt click err={}", .{err});
+        if (!scrolled) {
+            if (self.maybePromptClick()) |handled| {
+                if (handled) return true;
+            } else |err| {
+                log.warn("error processing prompt click err={}", .{err});
+            }
         }
     }
 
@@ -4133,6 +4165,10 @@ pub fn mouseButtonCallback(
             // is disabled in the middle of press (before release) we don't
             // suddenly start selecting text.
             self.mouse.selection_gesture.reset(self.renderer_state.terminal);
+
+            // The reset also forgets whether the mouse was dragged off a link
+            // that was pressed before mouse reporting was enabled.
+            self.clearClickLink();
 
             const pos = try self.rt_surface.getCursorPos();
 
@@ -4223,6 +4259,10 @@ pub fn mouseButtonCallback(
             // We should be bounded by 1 to 3
             else => unreachable,
         }
+
+        // We don't check over_link since it's only updated when the mouse moves,
+        // and output may have scrolled a link under it.
+        if (self.canHoverLinks()) self.updateClickLink(pos);
 
         // Use `setSelection` (not `setSelectionAndCopy`) here to avoid
         // touching the selection clipboard: for left mouse clicks we only
@@ -4607,12 +4647,12 @@ fn mouseModsWithCapture(self: *Surface, mods: input.Mods) input.Mods {
     return final;
 }
 
-/// Attempt to invoke the action of any link that is under the
-/// given position.
+/// Returns what to open for the link at the given position, if any. The
+/// caller owns the URL.
 ///
 /// Requires the renderer state mutex is held.
-fn processLinks(self: *Surface, pos: apprt.CursorPos) !bool {
-    const link = try self.linkAtPos(pos) orelse return false;
+fn linkUrlAtPos(self: *Surface, pos: apprt.CursorPos) !?apprt.action.OpenUrl {
+    const link = try self.linkAtPos(pos) orelse return null;
     switch (link.action) {
         .open => {
             const str = try self.io.terminal.screens.active.selectionString(self.alloc, .{
@@ -4625,19 +4665,36 @@ fn processLinks(self: *Surface, pos: apprt.CursorPos) !bool {
             defer if (resolved_path) |p| self.alloc.free(p);
 
             const url_to_open = resolved_path orelse str;
-            try self.openUrl(.{ .kind = .unknown, .url = url_to_open });
+            return .{ .kind = .unknown, .url = try self.alloc.dupe(u8, url_to_open) };
         },
 
         ._open_osc8 => {
             const uri = self.osc8URI(link.selection.start()) orelse {
                 log.warn("failed to get URI for OSC8 hyperlink", .{});
-                return false;
+                return null;
             };
-            try self.openUrl(.{ .kind = .osc8, .url = uri });
+            return .{ .kind = .osc8, .url = try self.alloc.dupe(u8, uri) };
         },
     }
+}
 
-    return true;
+/// Remember the link at the given position, if any, as the one that was
+/// pressed.
+///
+/// Requires the renderer state mutex is held.
+fn updateClickLink(self: *Surface, pos: apprt.CursorPos) void {
+    self.clearClickLink();
+    self.mouse.click_link = self.linkUrlAtPos(pos) catch |err| {
+        log.warn("error processing links err={}", .{err});
+        return;
+    };
+}
+
+/// Forget the link that was pressed, if any.
+fn clearClickLink(self: *Surface) void {
+    const link = self.mouse.click_link orelse return;
+    self.mouse.click_link = null;
+    self.alloc.free(link.url);
 }
 
 fn openUrl(
@@ -4752,6 +4809,7 @@ pub fn cursorPosCallback(
     if (pos.x < 0 or pos.y < 0) {
         // Reset our hyperlink state
         self.mouse.link_point = null;
+        self.clearClickLink();
         if (self.mouse.over_link) {
             self.mouse.over_link = false;
             _ = try self.rt_app.performAction(
@@ -4821,15 +4879,11 @@ pub fn cursorPosCallback(
     // OR
     // 2. the cursor position has changed (either we have no previous state, or the state has
     //    changed)
-    // AND
-    // 1. mouse reporting is off
-    // OR
-    // 2. mouse reporting is on and we are not reporting shift to the terminal
+    // AND links can be hovered
     if ((over_link or
         self.mouse.link_point == null or
         (self.mouse.link_point != null and !self.mouse.link_point.?.eql(pos_vp))) and
-        (self.io.terminal.flags.mouse_event == .none or
-            (self.mouse.mods.shift and !self.mouseShiftCapture(false))))
+        self.canHoverLinks())
     {
         // If we were previously over a link, we always update. We do this so that if the text
         // changed underneath us, even if the mouse didn't move, we update the URL hints and state
