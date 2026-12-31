@@ -151,7 +151,9 @@
   const info = k => (D.sessions && D.sessions[k]) || (k === D.front && D.frontInfo) || { n: 'Session', m: '' };
   const isOpen = it => it.status !== 'done';
   const isSent = it => it.status === 'feedback';
-  const waits = it => it.status === 'open' || (isSent(it) && isFrozen() && frozen.includes(it.id));
+  // Waits on you, or you just acted on it and the list holds it in its place (see freeze).
+  const waits = it => it.status === 'open' || (isFrozen() && frozen.includes(it.id));
+  const isWaiting = it => it.status === 'open';
   const shotFile = it => it.shot ? decodeURIComponent(String(it.shot).split('/').pop()) : '';
   // Cards show a small copy (a page holds every picture at its full size); the big view, the full one.
   const thumb = it => String(it.shot).startsWith('sbreview:') ? it.shot + (expanded.has(it.id) ? '?w=1000' : '?w=600') : it.shot;
@@ -411,22 +413,29 @@
   function group(k, items) {
     const g = document.createElement('section');
     g.className = 'grp';
-    const s = info(k), open = items.filter(waits).length;
+    const s = info(k), open = items.filter(isWaiting).length;
     g.innerHTML = `<h2 class="grp__head"><button class="grp__name" data-k="${esc(k)}" title="Go to this session">${esc(s.n)}</button>${s.m ? `<span class="grp__m">${esc(s.m)}</span>` : ''}${s.o === false ? '<span class="grp__m">not running</span>' : ''}${open ? `<span class="grp__count">${open} open</span>` : ''}</h2>`;
     g.appendChild(cards(items, false));
     return g;
   }
 
-  // After you answer, ship or reply, the cards keep their places for 4 seconds: a sent card goes to
-  // the end of its list, and a second click (a double-click) must not land on the next card's button.
-  let frozen = null, frozenUntil = 0;
+  // After you check off, answer, ship or reply, nothing moves while you work down the list: the card
+  // folds where it is, and the other cards keep their places (new ones come at the end). Calvin,
+  // 2026-12-31: "It's confusing if things move ... keep the checked off where it is." The list
+  // sorts again when you next come to it: it was hidden (pane closed, window in the background),
+  // you changed the filter or the view, or you did nothing in it for 5 minutes.
+  let frozen = null, lastActive = Date.now();
   function freeze() {
-    frozen = [...root.querySelectorAll('article.it')].map(a => a.dataset.id);
-    frozenUntil = Date.now() + 4000;
-    setTimeout(() => { if (frozen && Date.now() >= frozenUntil) { frozen = null; render() } }, 4050);
+    const shown = [...root.querySelectorAll('article.it')].map(a => a.dataset.id);
+    frozen = frozen ? [...frozen, ...shown.filter(id => !frozen.includes(id))] : shown;
+    lastActive = Date.now();
   }
+  function unfreeze() { if (frozen) { frozen = null; render() } }
   const frozenAt = id => { const i = frozen ? frozen.indexOf(id) : -1; return i < 0 ? 1e9 : i };
-  const isFrozen = () => frozen && Date.now() < frozenUntil;
+  const isFrozen = () => !!frozen;
+  document.addEventListener('visibilitychange', () => { if (document.hidden) unfreeze() });
+  for (const ev of ['mousemove', 'keydown', 'wheel']) document.addEventListener(ev, () => { lastActive = Date.now() }, { passive: true });
+  setInterval(() => { if (frozen && Date.now() - lastActive > 5 * 60 * 1000) unfreeze() }, 30 * 1000);
   const sortItems = list => {
     const base = list.slice().sort((a, b) =>
       ((a.status === 'feedback') - (b.status === 'feedback')) || ((ORDER[a.kind] ?? 9) - (ORDER[b.kind] ?? 9)) || (b.updated - a.updated));
@@ -463,8 +472,8 @@
       head.className = 'rv__head';
       head.innerHTML = `<h1>${k ? esc(info(k).n) : 'No session in front'}</h1><button class="rv__all" data-op="dock" title="Every session's list, on the left (⌘⇧L)">All sessions ⌘⇧L</button>`;
       out.push(head);
-      if (openAll.length) out.push(toolbar(openAll));
-      const open = sortItems(openAll.filter(passKind)), done = mine.filter(it => !isOpen(it)).sort((a, b) => b.updated - a.updated);
+      if (openAll.length) out.push(toolbar(openAll.filter(isWaiting)));
+      const open = sortItems(openAll.filter(passKind)), done = mine.filter(it => !isOpen(it) && !waits(it)).sort((a, b) => b.updated - a.updated);
       if (!openAll.length) {
         const e = document.createElement('p');
         e.className = 'rv__empty';
@@ -480,15 +489,15 @@
     } else {
       const openAll = items.filter(waits);
       const counts = {};
-      for (const it of openAll) counts[it.k] = (counts[it.k] || 0) + 1;
+      for (const it of openAll.filter(isWaiting)) counts[it.k] = (counts[it.k] || 0) + 1;
       const keys = Object.keys(counts).sort((a, b) => info(a).n.localeCompare(info(b).n));
       if (filter && !counts[filter] && !items.some(it => it.k === filter)) filter = '';
       const bar = document.createElement('div');
       bar.className = 'rv__bar';
-      bar.innerHTML = `<select aria-label="Which sessions"><option value="">All sessions (${openAll.length} open)</option>${keys.map(k => `<option value="${esc(k)}"${k === filter ? ' selected' : ''}>${esc(info(k).n)} (${counts[k]})</option>`).join('')}${filter && !counts[filter] ? `<option value="${esc(filter)}" selected>${esc(info(filter).n)} (0)</option>` : ''}</select>`;
+      bar.innerHTML = `<select aria-label="Which sessions"><option value="">All sessions (${openAll.filter(isWaiting).length} open)</option>${keys.map(k => `<option value="${esc(k)}"${k === filter ? ' selected' : ''}>${esc(info(k).n)} (${counts[k]})</option>`).join('')}${filter && !counts[filter] ? `<option value="${esc(filter)}" selected>${esc(info(filter).n)} (0)</option>` : ''}</select>`;
       out.push(bar);
       const scoped = openAll.filter(it => !filter || it.k === filter);
-      if (scoped.length) out.push(toolbar(scoped));
+      if (scoped.length) out.push(toolbar(scoped.filter(isWaiting)));
       const shown = scoped.filter(passKind);
       if (!scoped.length) {
         const e = document.createElement('p');
@@ -505,7 +514,7 @@
       const sentL = items.filter(it => isSent(it) && !waits(it) && (!filter || it.k === filter)).sort((a, b) => b.updated - a.updated);
       if (sentL.length) out.push(sentBar(sentL.length));
       if (showSent && sentL.length) out.push(cards(sentL, true));
-      const done = items.filter(it => !isOpen(it) && (!filter || it.k === filter)).sort((a, b) => b.updated - a.updated);
+      const done = items.filter(it => !isOpen(it) && !waits(it) && (!filter || it.k === filter)).sort((a, b) => b.updated - a.updated);
       if (done.length) out.push(doneBar(done.length));
       if (showDone && done.length) out.push(cards(done.slice(0, 30), true));
       if (D.mics) out.push(micBox());
@@ -619,6 +628,7 @@
     const it = id && D.items.find(x => x.id === id);
     if (t.closest('.cb') && it) {
       const on = it.status === 'open';
+      freeze();
       it.status = on ? 'done' : 'open';
       it.doneBy = on ? 'you' : null;
       render();
@@ -680,6 +690,7 @@
     const kb = t.closest('[data-kind]');
     if (kb) {
       kindFilter = kindFilter === kb.dataset.kind ? '' : kb.dataset.kind;
+      frozen = null;
       localStorage.setItem('rv.kind', kindFilter);
       render();
       return;
@@ -687,6 +698,7 @@
     const vb = t.closest('[data-view]');
     if (vb) {
       view = vb.dataset.view;
+      frozen = null;
       localStorage.setItem('rv.view', view);
       render();
       return;
@@ -732,6 +744,7 @@
     }
     if (e.target.tagName === 'SELECT') {
       filter = e.target.value;
+      frozen = null;
       localStorage.setItem('rv.filter', filter);
       render();
     }
