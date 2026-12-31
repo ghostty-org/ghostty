@@ -127,6 +127,16 @@ pub const Info = struct {
         }
     }
 
+    /// Dock any section detached on the last frame into a window of its
+    /// own. Call before the window `draw` is drawn in is begun.
+    pub fn dockDetached(self: *Info) void {
+        self.misc_header.dockWindow("Terminal Misc");
+        self.layout_header.dockWindow("Terminal Layout");
+        self.mouse_header.dockWindow("Terminal Mouse");
+        self.color_header.dockWindow("Terminal Color");
+        self.modes_header.dockWindow("Terminal Modes");
+    }
+
     fn drawOpen(self: *Info, t: *Terminal) void {
         // Show our screens up top.
         screensTable(t, &self.screens);
