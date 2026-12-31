@@ -6,9 +6,12 @@
 // What kind of things are there?"): a count per kind on top (a click filters), three views (Text,
 // Pictures, Full), the reply box opens on Reply.
 //
-// A click anywhere on a card opens it (the whole title and what to check); again: closes it. The
-// title is not a link: the page opens with Open (asked 2026-12-30: "So whenever I click the card,
-// expand it."). Clicks on the card's buttons, its box and its screenshot do only their own thing.
+// A click anywhere on a card opens it (the whole title and what to check); again: closes it
+// (asked 2026-12-30: "So whenever I click the card, expand it."). A card with a link: a click on
+// its title opens the card and the page in the session's browser at once; there is no separate
+// Open button (asked 2026-12-30: "If I click the title, it expands the card and loads the page in
+// the browser. ... I don't want to have a separate link to open it."). Clicks on the card's
+// buttons, its box and its screenshot do only their own thing.
 //
 // A link on a dev server gets a server mark (SBReviewProbe loads it in the background when its
 // session is in front): starting, ready or broken, each with its own shape. A click on it starts
@@ -153,12 +156,11 @@
     return `<span class="tag tag--${esc(it.kind)}" title="${esc(KIND_TIP[it.kind] || it.kind)}">${ICON[it.kind] || ''}${esc(KIND[it.kind] || it.kind)}</span>`;
   }
 
+  // A card with a link: its title is the link (the page, in the session's browser).
   function titleHTML(it) {
-    return `<span class="it__title">${esc(it.title)}</span>`;
+    if (!it.url) return `<span class="it__title">${esc(it.title)}</span>`;
+    return `<a class="it__title it__go" href="${esc(it.url)}" title="${esc('Open ' + it.url)}">${esc(it.title)}</a>`;
   }
-
-  // The page of the item, in the session's browser.
-  const openHTML = it => it.url ? `<button class="qb qb--go it__go" title="Open it in the session's browser">${ICON.go}Open</button>` : '';
 
   function srvHTML(it) {
     const v = it.srv;
@@ -179,7 +181,7 @@
         ? `<img class="it__shot" src="${esc(it.shot)}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`
         : `<div class="it__noshot" aria-hidden="true">${ICON[it.kind] || ''}</div>`;
       const more = expanded.has(it.id)
-        ? `${optionsOf(it).rest ? `<p class="it__check open">${esc(optionsOf(it).rest)}</p>` : ''}${it.url ? `<div class="it__acts">${openHTML(it)}</div>` : ''}`
+        ? `${optionsOf(it).rest ? `<p class="it__check open">${esc(optionsOf(it).rest)}</p>` : ''}`
         : '';
       return `<div class="tile__pic">${pic}<span class="tile__badge">${badge(it)}</span></div>
         <div class="tile__row">${cbHTML(it)}${titleHTML(it)}${srvHTML(it)}</div>${optsHTML(it, true)}${more}`;
@@ -189,7 +191,6 @@
     if (withSession) meta.push(`<span>${esc(info(it.k).n)}</span>`);
     if (st) meta.push(`<span class="st${st.bad ? ' bad' : ''}">${esc(st.text)}</span>`);
     const acts = [];
-    if (it.url) acts.push(openHTML(it));
     if (it.status !== 'done') {
       if (it.kind === 'planned') {
         acts.push(`<button class="qb" data-quick="start" title="Tell the session to start on it now">${ICON.play}Start now</button>`);
@@ -542,7 +543,14 @@
       return;
     }
     const a = t.closest('.it__go');
-    if (a && it) { e.preventDefault(); bridge('link', { k: it.k, url: it.url }); return }
+    if (a && it) {
+      // The page first, so it starts loading now; then the card opens (a click on an open card's
+      // title keeps it open).
+      e.preventDefault();
+      bridge('link', { k: it.k, url: it.url });
+      if (!expanded.has(id)) { expanded.add(id); render() }
+      return;
+    }
     const img = t.closest('.it__shot');
     if (img) { zoom(img); return }
     const q = t.closest('[data-quick]');

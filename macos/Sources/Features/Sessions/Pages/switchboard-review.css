@@ -61,6 +61,8 @@ html,body{margin:0;min-height:100%;background:var(--bg)}
 .cb[aria-checked="true"]{background:var(--done);border-color:var(--done);color:var(--surface)}
 .it__title{flex:1 1 auto;min-width:0;margin:0;font-size:13px;font-weight:700;line-height:18px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none}
 .it.is-open .it__title{white-space:normal;overflow-wrap:anywhere}
+a.it__title{cursor:pointer}
+a.it__title:hover{text-decoration:underline;text-underline-offset:2px}
 .is-done .it__title{text-decoration:line-through;color:var(--muted)}
 /* The server mark: a shape per state (color is never the only sign), the word on broken. */
 .srv{flex:none;display:inline-flex;align-items:center;gap:3px;height:18px;min-width:18px;padding:0 2px;border:1px solid transparent;border-radius:4px;background:none;cursor:pointer;font:inherit;font-size:11px;font-weight:800;line-height:1}
