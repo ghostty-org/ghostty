@@ -102,13 +102,13 @@ pub fn translateMods(state: gdk.ModifierType) input.Mods {
     };
 }
 
-// Get the unshifted unicode value of the keyval. This is used
-// by the Kitty keyboard protocol.
-pub fn keyvalUnicodeUnshifted(
+// Get the unshifted (level 0) keyval for the keycode in the event's
+// layout, or zero if there is none.
+pub fn keyvalUnshifted(
     widget: *gtk.Widget,
     event: *gdk.KeyEvent,
     keycode: u32,
-) u21 {
+) c_uint {
     const display = widget.getDisplay();
 
     // We need to get the currently active keyboard layout so we know
@@ -138,10 +138,7 @@ pub fn keyvalUnicodeUnshifted(
         if (keys[i].f_group == layout and
             keys[i].f_level == 0)
         {
-            return std.math.cast(
-                u21,
-                gdk.keyvalToUnicode(keyvals[i]),
-            ) orelse 0;
+            return keyvals[i];
         }
     }
 
@@ -235,6 +232,7 @@ pub fn keyFromKeyval(keyval: c_uint) ?input.Key {
 pub fn remapKey(
     physical_key: input.Key,
     keyval: c_uint,
+    keyval_unshifted: c_uint,
     is_modifier: bool,
 ) input.Key {
     if (keyFromKeyval(keyval)) |remapped| {
@@ -243,7 +241,33 @@ pub fn remapKey(
     }
 
     if (is_modifier or isModifierKeyval(keyval)) return .unidentified;
+
+    // Our keymap only has unshifted keyvals for most keys, so a key that XKB
+    // remapped (e.g. right control to slash) isn't found above when a level
+    // modifier is held. Identify it by its unshifted keyval instead so that
+    // it is the same key at every level.
+    //
+    // This doesn't apply to text on a key that isn't a text key when unshifted.
+    // For example, some layouts have a decimal separator that isn't in our
+    // keymap above KP_Delete, and typing it must not delete.
+    const is_text = isTextKeyval(keyval);
+    if (!is_text or isTextKeyval(keyval_unshifted)) unshifted: {
+        const remapped = keyFromKeyval(keyval_unshifted) orelse break :unshifted;
+        if (physical_key.shouldBeRemappable() or remapped.shouldBeRemappable())
+            return remapped;
+    }
+
+    // A key that produces text isn't acting as a modifier no matter
+    // what is printed on it.
+    if (is_text and physical_key.modifier()) return .unidentified;
+
     return physical_key;
+}
+
+/// Returns whether a keyval produces printable text.
+fn isTextKeyval(keyval: c_uint) bool {
+    const cp = gdk.keyvalToUnicode(keyval);
+    return cp >= 0x20 and cp != 0x7F;
 }
 
 /// Returns whether a keyval has modifier semantics that GDK may not expose
@@ -291,27 +315,63 @@ test "remap key" {
     // XKB remaps between non-writing-system keys are honored.
     try testing.expectEqual(
         input.Key.escape,
-        remapKey(.caps_lock, gdk.KEY_Escape, false),
+        remapKey(.caps_lock, gdk.KEY_Escape, gdk.KEY_Escape, false),
+    );
+
+    // They are also honored when shift changes the keyval.
+    try testing.expectEqual(
+        input.Key.tab,
+        remapKey(.caps_lock, gdk.KEY_ISO_Left_Tab, gdk.KEY_Tab, false),
     );
 
     // Writing-system keys retain their physical identity.
     try testing.expectEqual(
         input.Key.key_a,
-        remapKey(.key_a, gdk.KEY_b, false),
+        remapKey(.key_a, gdk.KEY_b, gdk.KEY_b, false),
     );
 
     // GDK doesn't identify Mode_switch as a modifier, but it must not fall
     // back to the physical key.
     try testing.expectEqual(
         input.Key.unidentified,
-        remapKey(.delete, gdk.KEY_Mode_switch, false),
+        remapKey(.delete, gdk.KEY_Mode_switch, gdk.KEY_Mode_switch, false),
     );
 
     // GDK's modifier flag also covers custom modifier actions whose keyval
     // Ghostty doesn't represent.
     try testing.expectEqual(
         input.Key.unidentified,
-        remapKey(.delete, gdk.KEY_VoidSymbol, true),
+        remapKey(.delete, gdk.KEY_VoidSymbol, gdk.KEY_VoidSymbol, true),
+    );
+
+    // The br(thinkpad) layout has slash/question on right control. It must
+    // be the same key at every level and never act as control.
+    for ([_]c_uint{
+        gdk.KEY_slash,
+        gdk.KEY_question,
+        gdk.KEY_degree,
+    }) |keyval| try testing.expectEqual(
+        input.Key.slash,
+        remapKey(.control_right, keyval, gdk.KEY_slash, false),
+    );
+
+    // Text that we have no key for isn't a modifier either.
+    try testing.expectEqual(
+        input.Key.unidentified,
+        remapKey(.control_right, gdk.KEY_ccedilla, gdk.KEY_ccedilla, false),
+    );
+
+    // Text above a function key isn't that function key. This is the Arabic
+    // decimal separator above KP_Delete from the kpdl(momayyezoss) layout.
+    try testing.expectEqual(
+        input.Key.numpad_decimal,
+        remapKey(.numpad_decimal, 0x100066B, gdk.KEY_KP_Delete, false),
+    );
+
+    // An unmodified modifier key is still itself.
+    try testing.expectEqual(
+        input.Key.control_right,
+        remapKey(.control_right, gdk.KEY_Control_R, gdk.KEY_Control_R, true),
     );
 }
 
