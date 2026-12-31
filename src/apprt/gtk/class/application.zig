@@ -1488,6 +1488,9 @@ pub const Application = extern struct {
         const tas_variant_type = glib.VariantType.new("(tas)");
         defer tas_variant_type.free();
 
+        const tsas_variant_type = glib.VariantType.new("(tsas)");
+        defer tsas_variant_type.free();
+
         const s_variant_type = glib.ext.VariantType.newFor([:0]const u8);
         defer s_variant_type.free();
 
@@ -1495,6 +1498,7 @@ pub const Application = extern struct {
             .init("new-window", actionNewWindow, null),
             .init("new-window-command", actionNewWindow, as_variant_type),
             .init("new-tab", actionNewTab, tas_variant_type),
+            .init("new-split", actionNewSplit, tsas_variant_type),
             .init("open-config", actionOpenConfig, s_variant_type),
             .init("present-surface", actionPresentSurface, t_variant_type),
             .init("quit", actionQuit, null),
@@ -1962,6 +1966,63 @@ pub const Application = extern struct {
                 },
             ) catch |err| {
                 log.warn("new-tab: unable to create new window: {t}", .{err});
+            };
+        }
+    }
+
+    /// Handle `app.new-split` GTK action
+    pub fn actionNewSplit(
+        _: *gio.SimpleAction,
+        parameter_: ?*glib.Variant,
+        self: *Self,
+    ) callconv(.c) void {
+        log.debug("received new split action", .{});
+
+        const core_app = self.core();
+
+        var arena: std.heap.ArenaAllocator = .init(core_app.alloc);
+        defer arena.deinit();
+
+        const alloc = arena.allocator();
+
+        const request = parseNewSplitRequest(alloc, parameter_) orelse return;
+        const target_ = findNewSplitTarget(core_app, request.surface_id);
+        const overrides = splitWorkingDirectory(
+            request.overrides,
+            if (target_) |target| target.pwd(alloc) catch |err| {
+                log.warn("new-split: unable to read the pane directory: {t}", .{err});
+                return;
+            } else null,
+            apprt.surface.shouldInheritWorkingDirectory(
+                .split,
+                self.private().config.get(),
+            ),
+        );
+
+        if (target_) |target| {
+            // Select the tab from the split tree. A zoom-hidden pane has no
+            // window ancestor, and presenting the window would raise it.
+            //
+            // This must happen before the split. Selecting a tab focuses one
+            // of its existing panes, which would replace the new pane as the
+            // last focused surface and take the focus from it.
+            selectTabForSplitTree(target.tree);
+
+            target.tree.newSplit(
+                splitDirection(
+                    request.direction,
+                    target.core.size.screen.width,
+                    target.core.size.screen.height,
+                ),
+                target.surface,
+                overrides,
+            ) catch |err| {
+                log.warn("new-split: unable to create split: {t}", .{err});
+            };
+        } else {
+            // Direction is ignored when there is no pane to split.
+            Action.newWindow(self, null, overrides) catch |err| {
+                log.warn("new-split: unable to create new window: {t}", .{err});
             };
         }
     }
@@ -3391,6 +3452,292 @@ fn findActiveWindow(data: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) 
     // but we want to return 0 to indicate equality.
     // Abusing integers to be enums and booleans is a terrible idea, C.
     return if (window.isActive() != 0) 0 else -1;
+}
+
+/// Resolve the working directory of a `+new-split` request.
+///
+/// A requested path is kept. A requested `inherit` always becomes the target
+/// pane's directory. If nothing was requested, the target pane's directory
+/// replaces the fallback when `inherit_config` is true.
+///
+/// `target_pwd` is null if there is no target pane or its directory is unknown.
+/// `inherit` is then dropped, because it would be treated as a directory name.
+fn splitWorkingDirectory(
+    overrides: Overrides,
+    target_pwd: ?[:0]const u8,
+    inherit_config: bool,
+) Overrides {
+    var result = overrides;
+    if (overrides.working_directory) |wd| {
+        if (std.mem.eql(u8, wd, "inherit")) result.working_directory = target_pwd;
+    } else {
+        const inherited = if (inherit_config) target_pwd else null;
+        result.working_directory = inherited orelse overrides.working_directory_fallback;
+    }
+    return result;
+}
+
+const NewSplitRequest = struct {
+    surface_id: ?u64,
+    direction: apprt.ipc.Action.NewSplit.Direction,
+    overrides: Overrides,
+};
+
+/// Parse the `(tsas)` payload for `app.new-split`.
+fn parseNewSplitRequest(alloc: Allocator, parameter_: ?*glib.Variant) ?NewSplitRequest {
+    const parameter = parameter_ orelse {
+        log.warn("app.new-split did not receive a parameter", .{});
+        return null;
+    };
+
+    const tsas_variant_type = glib.VariantType.new("(tsas)");
+    defer tsas_variant_type.free();
+
+    if (glib.Variant.isOfType(parameter, tsas_variant_type) == 0) {
+        log.warn("parameter is of type '{s}', not '{s}'", .{
+            parameter.getTypeString(),
+            tsas_variant_type.peekString()[0..tsas_variant_type.getStringLength()],
+        });
+        return null;
+    }
+
+    var surface_id: u64 = 0;
+    var direction_name_: ?[*:0]const u8 = null;
+    var arguments_it_: ?*glib.VariantIter = null;
+    defer if (arguments_it_) |arguments_it| arguments_it.free();
+
+    parameter.get("(t&sas)", &surface_id, &direction_name_, &arguments_it_);
+
+    const direction_name = std.mem.span(direction_name_ orelse {
+        log.warn("new-split: missing direction", .{});
+        return null;
+    });
+    const direction = std.meta.stringToEnum(
+        apprt.ipc.Action.NewSplit.Direction,
+        direction_name,
+    ) orelse {
+        log.warn("new-split: invalid direction: {s}", .{direction_name});
+        return null;
+    };
+
+    const arguments_it = arguments_it_ orelse return null;
+    const overrides = Overrides.parse(alloc, arguments_it) catch return null;
+
+    return .{
+        .surface_id = if (surface_id == 0) null else surface_id,
+        .direction = direction,
+        .overrides = overrides,
+    };
+}
+
+const NewSplitTarget = struct {
+    core: *CoreSurface,
+    surface: *Surface,
+    tree: *SplitTree,
+
+    /// The pane's directory, or null if it is unknown. The result is
+    /// allocated with `alloc`.
+    ///
+    /// The GTK surface only knows a directory that the shell reported or that
+    /// was inherited. The core surface also knows the directory that the pane
+    /// was started in.
+    fn pwd(self: NewSplitTarget, alloc: Allocator) Allocator.Error!?[:0]const u8 {
+        if (self.surface.getPwd()) |v| if (v.len > 0) return try alloc.dupeSentinel(u8, v, 0);
+        const v = try self.core.pwd(alloc) orelse return null;
+        if (v.len == 0) return null;
+        return try alloc.dupeSentinel(u8, v, 0);
+    }
+};
+
+/// Resolve the pane and split tree for `+new-split`.
+///
+/// A missing or unknown id falls back to the focused surface, matching
+/// `+new-tab`. A surface that is not in any split tree is treated as
+/// missing, so the same fallback applies.
+fn findNewSplitTarget(core_app: *CoreApp, surface_id: ?u64) ?NewSplitTarget {
+    if (surface_id) |id| find_by_id: {
+        const surface = core_app.findSurfaceByID(id) orelse {
+            log.warn("new-split: unable to find surface 0x{x:0>16}", .{id});
+            break :find_by_id;
+        };
+        if (newSplitTargetFromCore(surface)) |target| return target;
+    }
+
+    const focused = core_app.focusedSurface() orelse {
+        log.warn("new-split: unable to find surface", .{});
+        return null;
+    };
+    return newSplitTargetFromCore(focused);
+}
+
+fn newSplitTargetFromCore(core_surface: *CoreSurface) ?NewSplitTarget {
+    const gtk_surface = core_surface.rt_surface.surface;
+    const tree = findSplitTreeForSurface(gtk_surface) orelse {
+        log.warn("new-split: surface is not in a split tree", .{});
+        return null;
+    };
+    return .{
+        .core = core_surface,
+        .surface = gtk_surface,
+        .tree = tree,
+    };
+}
+
+/// Find the split tree that contains `surface`.
+///
+/// A zoom-hidden pane stays in the tree data and leaves the widget tree, so
+/// the widget ancestor is only the first try. The search then walks every
+/// toplevel window, including the quick terminal.
+fn findSplitTreeForSurface(surface: *Surface) ?*SplitTree {
+    if (ext.getAncestor(SplitTree, surface.as(gtk.Widget))) |tree| {
+        if (splitTreeContains(tree, surface)) return tree;
+    }
+
+    const list = gtk.Window.listToplevels();
+    defer list.free();
+
+    var node_: ?*glib.List = list;
+    while (node_) |node| : (node_ = node.f_next) {
+        const data = node.f_data orelse continue;
+        const gtk_window: *gtk.Window = @ptrCast(@alignCast(data));
+        const window = gobject.ext.cast(Window, gtk_window) orelse continue;
+        if (findSplitTreeInWindow(window, surface)) |tree| return tree;
+    }
+
+    return null;
+}
+
+fn findSplitTreeInWindow(window: *Window, surface: *Surface) ?*SplitTree {
+    const tab_view = window.getTabView();
+    const n = tab_view.getNPages();
+    if (n <= 0) return null;
+
+    for (0..@intCast(n)) |i| {
+        const page = tab_view.getNthPage(@intCast(i));
+        const tab = gobject.ext.cast(Tab, page.getChild()) orelse continue;
+        const tree = tab.getSplitTree();
+        if (splitTreeContains(tree, surface)) return tree;
+    }
+
+    return null;
+}
+
+fn splitTreeContains(tree: *SplitTree, surface: *Surface) bool {
+    const data = tree.getTree() orelse return false;
+    return data.locate(surface) != null;
+}
+
+/// Select the tab that owns `tree` without presenting or focusing the window.
+fn selectTabForSplitTree(tree: *SplitTree) void {
+    const tab = ext.getAncestor(
+        Tab,
+        tree.as(gtk.Widget),
+    ) orelse {
+        log.warn("new-split: split tree is not in a tab", .{});
+        return;
+    };
+    const window = ext.getAncestor(
+        Window,
+        tab.as(gtk.Widget),
+    ) orelse {
+        log.warn("new-split: tab is not in a window", .{});
+        return;
+    };
+    const tab_view = window.getTabView();
+    tab_view.setSelectedPage(tab_view.getPage(tab.as(gtk.Widget)));
+}
+
+/// Convert a `+new-split` direction into a tree direction. `auto` matches the
+/// `new_split:auto` keybind: a pane that is wider than it is tall splits to
+/// the right, otherwise down.
+fn splitDirection(
+    direction: apprt.ipc.Action.NewSplit.Direction,
+    width: u32,
+    height: u32,
+) Surface.Tree.Split.Direction {
+    return switch (direction) {
+        .left => .left,
+        .right => .right,
+        .up => .up,
+        .down => .down,
+        .auto => if (width > height) .right else .down,
+    };
+}
+
+test "gtk: new-split working directory" {
+    const testing = std.testing;
+    const pane = "/home/ghostty/pane-cwd";
+
+    var requested: Overrides = .none;
+    requested.working_directory = "/tmp";
+
+    var inherit: Overrides = .none;
+    inherit.working_directory = "inherit";
+
+    var fallback: Overrides = .none;
+    fallback.working_directory_fallback = "/srv";
+
+    for ([_]bool{ true, false }) |inherit_config| {
+        // A requested path wins, and `inherit` ignores the configuration.
+        try testing.expectEqualStrings("/tmp", splitWorkingDirectory(requested, pane, inherit_config).working_directory.?);
+        try testing.expectEqualStrings(pane, splitWorkingDirectory(inherit, pane, inherit_config).working_directory.?);
+
+        // The literal `inherit` must never be used as a directory name.
+        try testing.expect(splitWorkingDirectory(inherit, null, inherit_config).working_directory == null);
+
+        // The fallback is used if the pane's directory is unknown.
+        try testing.expectEqualStrings("/srv", splitWorkingDirectory(fallback, null, inherit_config).working_directory.?);
+    }
+
+    // If nothing was requested, the configuration decides.
+    try testing.expectEqualStrings(pane, splitWorkingDirectory(fallback, pane, true).working_directory.?);
+    try testing.expectEqualStrings("/srv", splitWorkingDirectory(fallback, pane, false).working_directory.?);
+}
+
+test "gtk: new-split request is parsed from its D-Bus parameter" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    {
+        const variant = glib.Variant.parse(
+            null,
+            "@(tsas) (42, 'down', ['--title=logs', '--working-directory=/tmp'])",
+            null,
+            null,
+            null,
+        ).?;
+        defer variant.unref();
+        const request = parseNewSplitRequest(alloc, variant).?;
+        try testing.expectEqual(@as(?u64, 42), request.surface_id);
+        try testing.expectEqual(.down, request.direction);
+        try testing.expectEqualStrings("logs", request.overrides.title.?);
+        try testing.expectEqualStrings("/tmp", request.overrides.working_directory.?);
+    }
+    {
+        const variant = glib.Variant.parse(null, "@(tsas) (0, 'auto', [])", null, null, null).?;
+        defer variant.unref();
+        const request = parseNewSplitRequest(alloc, variant).?;
+        try testing.expect(request.surface_id == null);
+        try testing.expect(request.overrides.working_directory == null);
+    }
+    {
+        const variant = glib.Variant.parse(null, "@(tsas) (0, 'diagonal', [])", null, null, null).?;
+        defer variant.unref();
+        try testing.expect(parseNewSplitRequest(alloc, variant) == null);
+    }
+}
+
+test "gtk: new-split auto direction follows the pane size" {
+    const testing = std.testing;
+    try testing.expectEqual(.right, splitDirection(.auto, 800, 400));
+    try testing.expectEqual(.down, splitDirection(.auto, 400, 800));
+    try testing.expectEqual(.down, splitDirection(.auto, 500, 500));
+    try testing.expectEqual(.left, splitDirection(.left, 400, 800));
+    try testing.expectEqual(.right, splitDirection(.right, 400, 800));
+    try testing.expectEqual(.up, splitDirection(.up, 400, 800));
+    try testing.expectEqual(.down, splitDirection(.down, 400, 800));
 }
 
 test "colorScheme" {

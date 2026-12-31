@@ -1148,8 +1148,26 @@ typedef struct {
   const char *GHOSTTY_NULLABLE *GHOSTTY_NULLABLE arguments;
 } ghostty_ipc_action_new_window_s;
 
+// apprt.ipc.Action.NewSplit.Direction
+typedef enum {
+  GHOSTTY_IPC_NEW_SPLIT_DIRECTION_RIGHT,
+  GHOSTTY_IPC_NEW_SPLIT_DIRECTION_DOWN,
+  GHOSTTY_IPC_NEW_SPLIT_DIRECTION_LEFT,
+  GHOSTTY_IPC_NEW_SPLIT_DIRECTION_UP,
+  GHOSTTY_IPC_NEW_SPLIT_DIRECTION_AUTO,
+} ghostty_ipc_new_split_direction_e;
+
+// apprt.ipc.Action.NewSplit
+typedef struct {
+  uint64_t surface_id;
+  ghostty_ipc_new_split_direction_e direction;
+  // This should be a null terminated list of strings.
+  const char *GHOSTTY_NULLABLE *GHOSTTY_NULLABLE arguments;
+} ghostty_ipc_action_new_split_s;
+
 typedef union {
   ghostty_ipc_action_new_window_s new_window;
+  ghostty_ipc_action_new_split_s new_split;
 } ghostty_ipc_action_u;
 
 // apprt.ipc.Action.Key
@@ -1157,6 +1175,7 @@ typedef enum {
   GHOSTTY_IPC_ACTION_NEW_WINDOW,
   GHOSTTY_IPC_ACTION_NEW_TAB,
   GHOSTTY_IPC_ACTION_TOGGLE_QUICK_TERMINAL,
+  GHOSTTY_IPC_ACTION_NEW_SPLIT,
 } ghostty_ipc_action_tag_e;
 
 //-------------------------------------------------------------------

@@ -200,8 +200,8 @@ pub const SplitTree = extern struct {
         _ = ext.actions.addAsGroup(Self, self, "split-tree", &actions);
     }
 
-    /// Create a new split in the given direction from the currently
-    /// active surface.
+    /// Create a new split in the given direction from the parent surface if
+    /// it is in this tree, otherwise from the currently active surface.
     ///
     /// If the tree is empty this will create a new tree with a new surface
     /// and ignore the direction.
@@ -231,6 +231,10 @@ pub const SplitTree = extern struct {
         if (parent_) |p| {
             if (p.core()) |core| {
                 surface.setParent(core, .split);
+                // setParent copies the parent pwd onto the new surface, and
+                // init later prefers that pwd over the override. Write the
+                // override back so that it wins.
+                if (overrides.working_directory) |wd| surface.setPwd(wd);
             }
         }
 
@@ -254,9 +258,15 @@ pub const SplitTree = extern struct {
             return;
         };
 
-        // The handle we create the split relative to. Today this is the active
-        // surface but this might be the handle of the given parent if we want.
-        const handle = self.getActiveSurfaceHandle() orelse .root;
+        // Split beside the parent pane when it belongs to this tree. last_focused
+        // already names the new surface, which is not in old_tree, so an
+        // unfocused tree reports no active handle.
+        const handle: Surface.Tree.Node.Handle = handle: {
+            if (parent_) |parent| {
+                if (old_tree.locate(parent)) |v| break :handle v;
+            }
+            break :handle self.getActiveSurfaceHandle() orelse .root;
+        };
 
         // Create our split!
         var new_tree = try old_tree.split(
