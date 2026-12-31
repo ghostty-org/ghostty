@@ -27,6 +27,16 @@ import WebKit
 final class SessionBrowser: ObservableObject {
     /// The session (TerminalController.sessionsWorkspace).
     let ws: String
+    /// When the session last showed (in front, or its browser in a window of its own).
+    var lastShown = Date()
+    /// A session that did not show for this long lets go of its Chrome pages (DocPage.sleep).
+    static let sleepAfter: TimeInterval = {
+        // A test copy can make it short.
+        if SBPaths.quiet, let s = ProcessInfo.processInfo.environment["SWITCHBOARD_QA_BROWSER_SLEEP"], let v = Double(s) { return v }
+        return 30 * 60
+    }()
+    /// The session shows now: it is in front, or its browser is in a window of its own.
+    var isShown: Bool { popped || SessionsDocPanes.shownSession == ws }
     /// The session's key (claude:<id>), for the saved tabs. "ws:<id>" until it is known.
     var key: String
 
@@ -925,6 +935,17 @@ extension SessionsDocPanes {
     /// sessions that are gone let go of their pages.
     func browserTick() {
         if let ws = Self.shownSession, browsers[ws] == nil { _ = browser(ws, create: false) }
+        // Pages of sessions that did not show for a while go to sleep; the tab in front of the
+        // session that shows wakes (also when no window event woke it).
+        let now = Date()
+        for b in browsers.values {
+            if b.isShown {
+                b.lastShown = now
+                if let f = b.front, f.asleep { f.loadIfPending() }
+            } else if now.timeIntervalSince(b.lastShown) > SessionBrowser.sleepAfter {
+                for p in b.tabs { p.sleep() }
+            }
+        }
         for (ws, b) in browsers where SessionsAPI.windows(ofWorkspace: ws).isEmpty {
             BrowserStore.shared.saveNow()
             b.discard()
@@ -1891,6 +1912,8 @@ final class BrowserPageHolder: NSView {
 
     @MainActor func adopt() {
         guard let window, browser.popped == (window === browser.popWindow) else { return }
+        // A tab that went to sleep while its session did not show loads again now that it shows.
+        if let f = browser.front, f.asleep, window.isKeyWindow || window.occlusionState.contains(.visible) { f.loadIfPending() }
         let note = browser.noteView
         guard let web = browser.front?.pageView else {
             for v in subviews { v.removeFromSuperview() }

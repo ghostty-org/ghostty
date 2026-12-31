@@ -227,7 +227,9 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     /// The view the browser shows for this tab (a Chrome tab makes its page here, the first time).
     var pageView: NSView {
         // A new empty Chrome tab shows a blank page until it loads one (Chrome starts then).
-        if engine == .chrome, cefPage == nil, url == nil, pendingURL == nil { return blankView }
+        // A tab that waits to load (asleep, or back after a restart) shows blank until it loads:
+        // a page made here would stay empty, since nothing would load its address into it.
+        if engine == .chrome, cefPage == nil, url == nil || pendingURL != nil { return blankView }
         if engine == .chrome, let c = ensureChrome() { return c.view }
         return webView
     }
@@ -309,6 +311,43 @@ final class DocPage: NSObject, ObservableObject, WKNavigationDelegate, WKUIDeleg
     func closeEngine() {
         cefPage?.close()
         cefPage = nil
+    }
+
+    /// Asleep: the Chrome page was let go because its session did not show for a while (`sleep`).
+    var asleep: Bool { engine == .chrome && cefPage == nil && pendingURL != nil }
+    private var fallingAsleep = false
+
+    /// Its session has not shown for a while: the Chrome page goes, and with it most of its
+    /// renderer's memory (100–400 MB a page). The tab keeps its address, title, note and scroll
+    /// place, and loads again when its session shows, as a tab after a restart does. A page
+    /// that loads, has a problem panel or its developer tools open stays.
+    func sleep() {
+        guard engine == .chrome, let c = cefPage, !fallingAsleep, !loading, trouble == nil, !c.hasDevTools,
+              let u = c.url ?? url, ["http", "https"].contains(u.scheme?.lowercased() ?? "") else { return }
+        fallingAsleep = true
+        let gen = generation
+        // Where it is scrolled, and whether it holds something a reload would lose: a form field
+        // you changed, or a video or sound that plays.
+        let js = "JSON.stringify({y: window.scrollY, busy: [...document.querySelectorAll('input,textarea,select')].some(e => e.type === 'checkbox' || e.type === 'radio' ? e.checked !== e.defaultChecked : e.tagName === 'SELECT' ? [...e.options].some(o => o.selected !== o.defaultSelected) : e.type !== 'hidden' && e.type !== 'password' && e.value !== e.defaultValue) || [...document.querySelectorAll('video,audio')].some(m => !m.paused) || !!document.querySelector('[contenteditable=true]:focus')})"
+        evaluate(js) { [weak self] v in
+            guard let self else { return }
+            self.fallingAsleep = false
+            // It showed again, went to another page, started loading or got a problem while the
+            // page answered; or the page did not answer (then it is left alone).
+            guard self.cefPage === c, self.generation == gen, (c.url ?? self.url) == u, !self.loading, self.trouble == nil,
+                  !c.hasDevTools, let b = self.browser, !b.isShown,
+                  let str = v as? String, let d = str.data(using: .utf8),
+                  let info = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  info["busy"] as? Bool == false else { return }
+            self.scrollAfterLoad = (info["y"] as? NSNumber)?.doubleValue
+            self.closeEngine()
+            self.pendingURL = u
+            self.url = u
+            self.canGoBack = false
+            self.canGoForward = false
+            self.progress = 0
+            Self.log("asleep: \(u.host ?? "") (its session did not show for \(Int(SessionBrowser.sleepAfter / 60)) minutes)")
+        }
     }
 
     func goBack() { if engine == .chrome { cefPage?.back() } else { webView.goBack() } }
