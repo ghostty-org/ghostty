@@ -137,3 +137,71 @@ relevant to package maintainers:
   alone (`ghostty`), and systemd only looks for that in standard directories
   such as `/usr/bin` and `/usr/local/bin`. Set it for any other prefix, and
   leave `DESTDIR` out of it.
+
+## Default Terminal on Linux
+
+Desktops launch programs whose desktop file sets `Terminal=true` in a
+terminal emulator, and there are two ways to choose which one. Ghostty
+supports both.
+
+### Terminal Intent
+
+Ghostty implements the freedesktop
+[Terminal Intent](https://specifications.freedesktop.org/terminal-intent/latest/),
+`org.freedesktop.Terminal1`, a D-Bus interface for running a program in a
+new terminal window. GLib uses it for `Terminal=true` programs starting with
+GLib 2.92; earlier versions of GLib don't use it.
+
+The intent depends on files the build installs under the prefix:
+
+- `share/applications/com.mitchellh.ghostty.desktop`, which declares
+  `Implements=org.freedesktop.Terminal1;` and `DBusActivatable=true`.
+- `share/dbus-1/services/com.mitchellh.ghostty.service`, which lets D-Bus
+  start Ghostty when the desktop calls the intent.
+
+Both must be installed where the desktop and the D-Bus session bus look for
+them (the `applications` and `dbus-1/services` directories of
+`$XDG_DATA_DIRS`), and the `Exec` lines in them must find the `ghostty`
+executable (see `-Dinstalled-exe-path` above). Debug and `ReleaseSafe`
+builds use the ID `com.mitchellh.ghostty-debug` instead, so they don't
+conflict with a release build.
+
+The default terminal for the intent is chosen with the freedesktop
+[Application Intents](https://specifications.freedesktop.org/intent-apps/latest/)
+`intentapps.list` file. A user can choose Ghostty in
+`~/.config/intentapps.list`:
+
+```ini
+[Default Applications]
+org.freedesktop.Terminal1=com.mitchellh.ghostty.desktop;
+```
+
+Several desktop IDs can be listed, separated by `;`, and the first one that
+is installed and implements the intent is used. A file named after the
+desktop, such as `~/.config/gnome-intentapps.list`, takes precedence over
+`intentapps.list`. A distribution can set a system-wide default in
+`intentapps.list` under `$XDG_CONFIG_DIRS` or in the `applications`
+directory of `$XDG_DATA_DIRS`.
+
+Without an `intentapps.list` default, GLib finds the terminals that
+implement the intent only through the `intent.cache` file that
+`update-desktop-database` writes in each `applications` directory, starting
+with desktop-file-utils 0.29. It doesn't read the `Implements` lines of the
+desktop files itself. Packages should run `update-desktop-database` after
+installing Ghostty's desktop file, as they usually do already.
+
+### xdg-terminal-exec
+
+[xdg-terminal-exec](https://github.com/Vladimir-csp/xdg-terminal-exec)
+chooses a terminal from its own `xdg-terminals.list` files, and GLib runs it
+for `Terminal=true` programs when it is installed and there is no intent
+terminal (which is always the case before GLib 2.92). Ghostty's desktop file
+has the `X-TerminalArg*` keys it uses to pass the command, title, working
+directory and so on. A user can choose Ghostty in
+`~/.config/xdg-terminals.list`, which lists one desktop ID per line:
+
+```
+com.mitchellh.ghostty.desktop
+```
+
+`xdg-terminal-exec --print-id` shows which terminal it will run.
