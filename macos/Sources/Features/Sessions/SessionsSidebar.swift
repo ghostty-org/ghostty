@@ -999,7 +999,7 @@ struct SessionsSidebarContainer<Content: View>: View {
             }
             // Changes or File: on the right, over the browser while open. In this session (⌘I) too
             // when the session has no browser showing; with one, it is a column of its own (below).
-            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .diff || kind == .file || (kind == .session && !sessionBeside) {
+            if let t = panes.tool, let kind = SBToolPage.Kind(rawValue: t), kind == .diff || kind == .file || kind == .display || (kind == .session && !sessionBeside) {
                 let alone = kind == .session
                 ResizeHandle { dx in
                     if alone {

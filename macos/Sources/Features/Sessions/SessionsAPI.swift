@@ -260,9 +260,98 @@ final class SessionsAPI {
                         // For checks: ⌘⇧B / ⌘⇧I / ⌘I ({"kind": "board"|"map"|"session"}), as the keys do; {} closes it.
                         // {"kind": "diff", "k": "<session key>"}: Changes of that session, as a click on its files chip.
                         if req.json["kind"] as? String == "diff", let key = req.json["k"] as? String { SessionsDocPanes.shared.openChanges(key) }
+                        else if req.json["kind"] as? String == "display", let key = req.json["k"] as? String { SessionsDocPanes.shared.openDisplay(key) }
                         else if let k = (req.json["kind"] as? String).flatMap(SBToolPage.Kind.init(rawValue:)) { SessionsDocPanes.shared.toggle(k) }
                         else { SessionsDocPanes.shared.tool = nil }
                         self.respond(conn, status: 200, body: ["tool": SessionsDocPanes.shared.tool ?? ""])
+                        return
+                    }
+                    if req.method == "GET", req.path == "/sb/state", req.headers["x-token"] == self.token {
+                        let key = (req.query["k"] ?? "").isEmpty ? (SessionsDocPanes.shownSession ?? "default") : req.query["k"]!
+                        let wait = Double(req.query["wait"] ?? "") ?? 0
+                        let sinceAt = Double(req.query["at"] ?? "") ?? 0
+                        if wait > 0 {
+                            Task { @MainActor in
+                                let st = await SBState.shared.waitForChange(key, sinceAt: sinceAt, timeout: wait)
+                                self.respond(conn, status: 200, body: st)
+                            }
+                        } else {
+                            self.respond(conn, status: 200, body: SBState.shared.read(key))
+                        }
+                        return
+                    }
+                    if req.method == "PATCH", req.path == "/sb/state", req.headers["x-token"] == self.token {
+                        let key = (req.json["k"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? SessionsDocPanes.shownSession ?? "default"
+                        guard let patch = req.json["patch"] as? [String: Any] else {
+                            self.respond(conn, status: 400, body: ["error": "patch object required"]); return
+                        }
+                        let updated = SBState.shared.patch(key, patch)
+                        self.respond(conn, status: 200, body: updated)
+                        return
+                    }
+                    if req.method == "POST", req.path == "/sb/display", req.headers["x-token"] == self.token {
+                        let key = (req.json["k"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? SessionsDocPanes.shownSession ?? "default"
+                        if req.json["close"] as? Bool == true {
+                            if SessionsDocPanes.shared.tool == SBToolPage.Kind.display.rawValue {
+                                SessionsDocPanes.shared.tool = nil
+                            }
+                            self.respond(conn, status: 200, body: ["ok": true, "closed": true])
+                            return
+                        }
+                        if req.json["clear"] as? Bool == true {
+                            let updated = SBState.shared.patch(key, ["display": NSNull()])
+                            self.respond(conn, status: 200, body: updated)
+                            return
+                        }
+                        let updated: [String: Any]
+                        let patchObj: [String: Any]
+                        if let diff = req.json["diff"] as? [String: Any] {
+                            patchObj = ["display": diff]
+                            updated = SBState.shared.patch(key, patchObj)
+                        } else if let full = req.json["display"] as? [String: Any] {
+                            // Replace display whole by clearing first, then applying the new object.
+                            _ = SBState.shared.patch(key, ["display": NSNull()])
+                            patchObj = ["display": full]
+                            updated = SBState.shared.patch(key, patchObj)
+                        } else {
+                            patchObj = [:]
+                            updated = SBState.shared.read(key)
+                        }
+                        SessionsDocPanes.shared.openDisplay(key, patch: patchObj)
+                        self.respond(conn, status: 200, body: updated)
+                        return
+                    }
+                    if req.method == "POST", req.path == "/sb/nudge", req.headers["x-token"] == self.token {
+                        guard let key = req.json["k"] as? String, !key.isEmpty else {
+                            self.respond(conn, status: 400, body: ["error": "k required"]); return
+                        }
+                        let text = req.json["text"] as? String ?? ""
+                        let sender = (req.json["sender"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "user"
+                        let msgID = req.json["id"] as? String
+                        let fallback = req.json["fallback"] as? Bool ?? false
+                        var res = SBState.shared.enqueueInbox(key, text: text, sender: sender, id: msgID)
+                        if (res["status"] as? String) == "left", fallback, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Task { @MainActor in
+                                let (ok, message) = await Switchboard.shared.dispatch(["op": "send", "k": key, "text": text, "focus": false])
+                                res["fallback_sent"] = ok
+                                res["message"] = message
+                                self.respond(conn, status: 200, body: res)
+                            }
+                            return
+                        }
+                        self.respond(conn, status: 200, body: res)
+                        return
+                    }
+                    if req.method == "GET", req.path == "/sb/inbox/drain", req.headers["x-token"] == self.token {
+                        let key = (req.query["k"] ?? "").isEmpty ? (SessionsDocPanes.shownSession ?? "default") : req.query["k"]!
+                        let taken = SBState.shared.drainInbox(key)
+                        self.respond(conn, status: 200, body: ["taken": taken])
+                        return
+                    }
+                    if req.method == "POST", req.path == "/sb/inbox/flush", req.headers["x-token"] == self.token {
+                        let key = (req.json["k"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? SessionsDocPanes.shownSession ?? "default"
+                        let left = SBState.shared.flushInbox(key)
+                        self.respond(conn, status: 200, body: ["left": left])
                         return
                     }
                     if req.method == "POST", req.path == "/sb/tooljs", req.headers["x-token"] == self.token {

@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HOME = os.path.expanduser("~")
@@ -71,6 +72,9 @@ Commands (each takes --json for machine-readable output):
   review done ID | reopen ID | rm ID
   review list [--all]              this session's items, with the checks and feedback from Switchboard
   review clear [--done]            take this session's items (or only the checked-off ones) away
+  state [NAME|KEY] [--plan ...]    read or merge-patch a session's normalized state.json
+  display [NAME|KEY] [--diff ...]  open or live-update a session's Display side pane
+  nudge NAME|KEY "message" | -     non-destructive mid-turn message (taken/left)
 
 NAME matches a session's name (exact, else a unique part of it); KEY is its key (or its start).
 send never types into the session that runs the command, unless you give --self.
@@ -777,6 +781,95 @@ def cmd_machines(api, a, caller):
           "memory break ties.")
 
 
+def resolve_session_key(api, name_or_key, caller):
+    rows = api.payload()["s"]
+    if name_or_key:
+        return find(rows, name_or_key)["k"]
+    for r in rows:
+        if caller.is_self(r):
+            return r["k"]
+    raise Fail("Pass NAME|KEY (or run from inside a Switchboard session).", 2)
+
+
+def parse_json_arg(raw, label):
+    text = read_text(raw) if raw == "-" else raw
+    try:
+        obj = json.loads(text)
+    except ValueError as e:
+        raise Fail("Invalid JSON for %s: %s" % (label, e), 2)
+    if not isinstance(obj, dict):
+        raise Fail("%s must be a JSON object." % label, 2)
+    return obj
+
+
+def cmd_state(api, a, caller):
+    key = resolve_session_key(api, a.session, caller)
+    patch = {}
+    if a.plan is not None:
+        patch["plan"] = a.plan
+    if a.display is not None:
+        patch["display"] = parse_json_arg(a.display, "--display")
+    if a.client is not None:
+        patch["client"] = parse_json_arg(a.client, "--client")
+
+    if patch:
+        res = api.call("PATCH", "/sb/state", {"k": key, "patch": patch})
+    else:
+        qs = "k=" + urllib.parse.quote(key, safe="")
+        if a.wait > 0:
+            qs += "&at=%s&wait=%s" % (a.at, a.wait)
+        res = api.call("GET", "/sb/state?" + qs, timeout=max(20, int(a.wait) + 10))
+    if a.json:
+        return out_json(res)
+    print(json.dumps(res, indent=2, sort_keys=True))
+
+
+def cmd_display(api, a, caller):
+    key = resolve_session_key(api, a.session, caller)
+    if a.close:
+        res = api.call("POST", "/sb/display", {"k": key, "close": True})
+    elif a.clear:
+        res = api.call("POST", "/sb/display", {"k": key, "clear": True})
+    elif a.diff is not None:
+        res = api.call("POST", "/sb/display", {"k": key, "diff": parse_json_arg(a.diff, "--diff")})
+    elif a.html is not None:
+        html = sys.stdin.read() if a.html == "-" else open(a.html).read()
+        res = api.call("POST", "/sb/display", {"k": key, "display": {"html": html}})
+    elif a.image is not None:
+        payload = {"image": a.image}
+        if a.width:
+            payload["width"] = a.width
+        if a.height:
+            payload["height"] = a.height
+        res = api.call("POST", "/sb/display", {"k": key, "display": payload})
+    elif a.payload is not None:
+        res = api.call("POST", "/sb/display", {"k": key, "display": parse_json_arg(a.payload, "--payload")})
+    else:
+        res = api.call("POST", "/sb/display", {"k": key})
+    if a.json:
+        return out_json(res)
+    print(json.dumps(res, indent=2, sort_keys=True))
+
+
+def cmd_nudge(api, a, caller):
+    key = resolve_session_key(api, a.session, caller)
+    if a.drain:
+        res = api.call("GET", "/sb/inbox/drain?k=" + urllib.parse.quote(key, safe=""))
+    elif a.flush:
+        res = api.call("POST", "/sb/inbox/flush", {"k": key})
+    else:
+        if not a.message:
+            raise Fail("Pass a message (or --drain / --flush).", 2)
+        text = read_text(a.message)
+        res = api.call("POST", "/sb/nudge", {
+            "k": key, "text": text, "sender": a.sender,
+            "id": a.id or "", "fallback": bool(a.fallback),
+        })
+    if a.json:
+        return out_json(res)
+    print(json.dumps(res, indent=2, sort_keys=True))
+
+
 # MARK: Arguments
 
 def parser():
@@ -867,6 +960,34 @@ def parser():
     r = radd("clear", "Take this session's items away.")
     r.add_argument("--done", action="store_true", help="only the checked-off ones")
     r.add_argument("--session", metavar="NAME|KEY", help="another session")
+
+    sp = add("state", "Read or RFC 7396 merge-patch a session's normalized state.json (plan, display, client).")
+    sp.add_argument("session", nargs="?", metavar="NAME|KEY", help="session name/key (default: current session)")
+    sp.add_argument("--plan", help="set short plan text in state.json")
+    sp.add_argument("--display", help="JSON object to merge-patch into display")
+    sp.add_argument("--client", help="JSON object to merge-patch silently into client (starts no turn)")
+    sp.add_argument("--wait", type=float, default=0, help="long-poll seconds until state changes")
+    sp.add_argument("--at", type=float, default=0, help="last seen `at` timestamp for --wait")
+
+    sp = add("display", "Open or live-update a session's Display side pane (HTML, image, or structured cards).")
+    sp.add_argument("session", nargs="?", metavar="NAME|KEY", help="session name/key (default: current session)")
+    sp.add_argument("--payload", help="JSON object (or - for stdin) for display")
+    sp.add_argument("--diff", help="JSON merge-patch to apply to existing display")
+    sp.add_argument("--html", help="HTML file path (or - for stdin) to render in sandboxed iframe")
+    sp.add_argument("--image", help="image file path or URL to render with tap x,y support")
+    sp.add_argument("--width", type=int, help="declared image width in px (for tap coordinates)")
+    sp.add_argument("--height", type=int, help="declared image height in px (for tap coordinates)")
+    sp.add_argument("--clear", action="store_true", help="clear display payload")
+    sp.add_argument("--close", action="store_true", help="close the Display pane")
+
+    sp = add("nudge", "Send a non-destructive mid-turn message (taken/left) to a session.")
+    sp.add_argument("session", metavar="NAME|KEY")
+    sp.add_argument("message", nargs="?", help="message text, or - for stdin (omit with --drain/--flush)")
+    sp.add_argument("--sender", default="user", help="sender name")
+    sp.add_argument("--id", help="optional message id")
+    sp.add_argument("--fallback", action="store_true", help="if idle (`left`), send as a normal prompt immediately")
+    sp.add_argument("--drain", action="store_true", help="consume pending mid-turn messages as `taken`")
+    sp.add_argument("--flush", action="store_true", help="mark remaining pending messages as `left`")
     return ap
 
 
@@ -902,13 +1023,13 @@ def main(argv):
     if info is None and not a.via and a.cmd == "review":
         forward_review(argv, a)
     if info is None and not a.via:
-        forward(argv, a.cmd in ("send", "new"))
+        forward(argv, a.cmd in ("send", "new", "state", "display", "nudge"))
     if info is None:
         raise Fail("Switchboard does not run on this Mac.", NOT_HERE)
     caller = Caller(a.caller_session, a.caller_claude, a.via)
     api = API(info)
     {"sessions": cmd_sessions, "show": cmd_show, "send": cmd_send, "new": cmd_new,
-     "machines": cmd_machines, "review": cmd_review}[a.cmd](api, a, caller)
+     "machines": cmd_machines, "state": cmd_state, "display": cmd_display, "nudge": cmd_nudge, "review": cmd_review}[a.cmd](api, a, caller)
     return 0
 
 

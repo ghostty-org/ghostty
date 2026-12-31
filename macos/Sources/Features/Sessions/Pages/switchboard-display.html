@@ -1,0 +1,201 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Display</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --surface: #f6f7f9; --border: rgba(0,0,0,0.1);
+    --fg: #181a1f; --muted: #666c78; --accent: #2563eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #181a1f; --surface: #21242b; --border: rgba(255,255,255,0.11);
+      --fg: #e7eaf0; --muted: #9aa2b1; --accent: #60a5fa;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: var(--bg); color: var(--fg);
+    font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; overflow: hidden; }
+  #root { width: 100%; height: 100%; display: flex; flex-direction: column; }
+  #meta { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 11px; color: var(--muted);
+    border-bottom: 1px solid var(--border); background: var(--surface); flex-shrink: 0; }
+  #meta .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  #meta .dot.running { background: #22c55e; }
+  #meta .session { font-weight: 600; color: var(--fg); }
+  #meta .plan { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  #stage { flex: 1; position: relative; overflow: auto; }
+  #frame { width: 100%; height: 100%; border: 0; display: none; background: transparent; }
+  #img-wrap { display: none; padding: 12px; text-align: center; }
+  #img-wrap img { max-width: 100%; max-height: calc(100vh - 80px); border-radius: 6px;
+    border: 1px solid var(--border); cursor: crosshair; }
+  #cards { display: none; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+  .card-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--muted); margin-bottom: 6px; }
+  .kv { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0;
+    border-bottom: 1px solid var(--border); }
+  .kv:last-child { border-bottom: 0; }
+  .kv .k { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .kv .v { text-align: right; word-break: break-word; }
+  .empty { padding: 32px 16px; text-align: center; color: var(--muted); }
+  pre { margin: 0; white-space: pre-wrap; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+</style>
+</head>
+<body>
+<div id="root">
+  <div id="meta">
+    <span class="dot" id="dot"></span>
+    <span class="session" id="session-name">Display</span>
+    <span class="plan" id="plan-preview"></span>
+  </div>
+  <div id="stage">
+    <iframe id="frame" sandbox="allow-scripts"></iframe>
+    <div id="img-wrap"><img id="img" alt="Session display"></div>
+    <div id="cards"></div>
+  </div>
+</div>
+<script>
+(() => {
+  const frame = document.getElementById("frame");
+  const imgWrap = document.getElementById("img-wrap");
+  const img = document.getElementById("img");
+  const cards = document.getElementById("cards");
+  const dot = document.getElementById("dot");
+  const sessionName = document.getElementById("session-name");
+  const planPreview = document.getElementById("plan-preview");
+
+  let currentKey = "";
+  let currentState = {};
+  let lastHTML = null;
+  let imgDims = { width: 0, height: 0 };
+  let lastUserGestureAt = 0;
+
+  // Track genuine user interaction on the pane so sandboxed pages cannot fire unsolicited prompts.
+  window.addEventListener("pointerdown", () => { lastUserGestureAt = Date.now(); }, true);
+  window.addEventListener("keydown", () => { lastUserGestureAt = Date.now(); }, true);
+
+  function postSwift(msg) {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sessions) {
+      window.webkit.messageHandlers.sessions.postMessage(msg);
+    }
+  }
+
+  // Receive messages from the sandboxed HTML display iframe (mote protocol):
+  //   parent.postMessage({type: "client", patch: {...}}, "*")  -> silent state.client patch
+  //   parent.postMessage({type: "prompt", text: "..."}, "*")   -> sends prompt (user gesture gated)
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== frame.contentWindow) return;
+    const data = ev.data;
+    if (!data || typeof data !== "object" || !currentKey) return;
+    if (data.type === "client" && data.patch && typeof data.patch === "object") {
+      postSwift({ type: "displayClient", k: currentKey, patch: data.patch });
+    } else if (data.type === "prompt" && typeof data.text === "string" && data.text.trim()) {
+      const active = (navigator.userActivation && navigator.userActivation.isActive) || (Date.now() - lastUserGestureAt < 5000);
+      if (active) {
+        postSwift({ type: "displayPrompt", k: currentKey, text: data.text });
+      }
+    }
+  });
+
+  // Tap on an image sends `tap x,y` in the declared width/height coordinates.
+  img.addEventListener("click", (ev) => {
+    if (!currentKey) return;
+    const rect = img.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const w = imgDims.width || img.naturalWidth || rect.width;
+    const h = imgDims.height || img.naturalHeight || rect.height;
+    const x = Math.round(((ev.clientX - rect.left) / rect.width) * w);
+    const y = Math.round(((ev.clientY - rect.top) / rect.height) * h);
+    postSwift({ type: "displayPrompt", k: currentKey, text: `tap ${x},${y}` });
+  });
+
+  function renderCards(display) {
+    cards.innerHTML = "";
+    const keys = Object.keys(display || {}).sort();
+    if (!keys.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "No display content yet. Run `switchboard display '{...}'` from this session.";
+      cards.appendChild(empty);
+      return;
+    }
+    for (const key of keys) {
+      const val = display[key];
+      const card = document.createElement("div");
+      card.className = "card";
+      const title = document.createElement("div");
+      title.className = "card-title";
+      title.textContent = key;
+      card.appendChild(title);
+
+      if (val && typeof val === "object" && !Array.isArray(val)) {
+        for (const sub of Object.keys(val).sort()) {
+          const row = document.createElement("div");
+          row.className = "kv";
+          const k = document.createElement("span");
+          k.className = "k";
+          k.textContent = sub;
+          const v = document.createElement("span");
+          v.className = "v";
+          v.textContent = typeof val[sub] === "object" ? JSON.stringify(val[sub]) : String(val[sub]);
+          row.appendChild(k);
+          row.appendChild(v);
+          card.appendChild(row);
+        }
+      } else {
+        const pre = document.createElement("pre");
+        pre.textContent = typeof val === "string" ? val : JSON.stringify(val, null, 2);
+        card.appendChild(pre);
+      }
+      cards.appendChild(card);
+    }
+  }
+
+  window.SB = {
+    setData() {},
+    setDisplay(key, state, patch) {
+      currentKey = key || "";
+      currentState = state || {};
+      dot.className = "dot" + (currentState.state === "running" ? " running" : "");
+      sessionName.textContent = currentState.name || currentKey || "Display";
+      const plan = (currentState.plan || "").split("\n")[0] || "";
+      planPreview.textContent = plan;
+
+      const display = (currentState.display && typeof currentState.display === "object") ? currentState.display : {};
+      if (typeof display.html === "string") {
+        imgWrap.style.display = "none";
+        cards.style.display = "none";
+        frame.style.display = "block";
+        if (display.html !== lastHTML) {
+          lastHTML = display.html;
+          frame.onload = () => {
+            try { frame.contentWindow.postMessage({ type: "state", state: currentState, patch: patch || {} }, "*"); } catch (_) {}
+          };
+          frame.srcdoc = display.html;
+        } else if (frame.contentWindow) {
+          try { frame.contentWindow.postMessage({ type: "state", state: currentState, patch: patch || {} }, "*"); } catch (_) {}
+        }
+      } else if (typeof display.image === "string") {
+        lastHTML = null;
+        frame.style.display = "none";
+        cards.style.display = "none";
+        imgWrap.style.display = "block";
+        imgDims = { width: Number(display.width) || 0, height: Number(display.height) || 0 };
+        img.src = display.image;
+      } else {
+        lastHTML = null;
+        frame.style.display = "none";
+        imgWrap.style.display = "none";
+        cards.style.display = "flex";
+        renderCards(display);
+      }
+    }
+  };
+
+  postSwift({ type: "ready" });
+})();
+</script>
+</body>
+</html>

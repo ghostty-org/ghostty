@@ -20,7 +20,7 @@ import WebKit
 /// the window in front, like the sidebar. The same key again closes it.
 @MainActor
 final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
-    enum Kind: String { case board, session, diff, file, map }
+    enum Kind: String { case board, session, diff, file, map, display }
     let kind: Kind
     let webView: WKWebView
     private var loaded = false
@@ -41,10 +41,19 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         }
     }
 
-    var title: String { kind == .board ? "Board" : kind == .map ? "Map" : kind == .diff ? "Changes" : kind == .file ? "File" : "In this session" }
+    var title: String {
+        switch kind {
+        case .board: return "Board"
+        case .map: return "Map"
+        case .diff: return "Changes"
+        case .file: return "File"
+        case .display: return "Display"
+        case .session: return "In this session"
+        }
+    }
 
     /// The key that closes the page, for its header.
-    var closeKey: String { kind == .board ? "⌘⇧B" : kind == .map ? "⌘⇧I" : kind == .diff || kind == .file ? "esc" : "⌘I" }
+    var closeKey: String { kind == .board ? "⌘⇧B" : kind == .map ? "⌘⇧I" : kind == .diff || kind == .file || kind == .display ? "esc" : "⌘I" }
 
     /// The Board and the Map take the whole window (the sessions stay underneath).
     var coversWindow: Bool { kind == .board || kind == .map }
@@ -92,6 +101,28 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         webView.callPage("SB", "setChanges", json: [String(decoding: d, as: UTF8.self)])
     }
 
+    /// Display: the session it shows, updated live via SBState merge patches.
+    var displayKey: String?
+    private var pendingDisplayPatch: [String: Any]?
+
+    func sendDisplay(state: [String: Any]? = nil, patch: [String: Any]? = nil) {
+        guard let k = displayKey else { return }
+        guard loaded else {
+            pendingDisplayPatch = patch
+            return
+        }
+        let st = state ?? SBState.shared.read(k)
+        let p = patch ?? pendingDisplayPatch ?? [:]
+        pendingDisplayPatch = nil
+        guard let kd = try? JSONSerialization.data(withJSONObject: [k]),
+              let sd = try? JSONSerialization.data(withJSONObject: st),
+              let pd = try? JSONSerialization.data(withJSONObject: p) else { return }
+        let kJSON = String(decoding: kd, as: UTF8.self)
+        let sJSON = String(decoding: sd, as: UTF8.self)
+        let pJSON = String(decoding: pd, as: UTF8.self)
+        webView.evaluateJavaScript("window.SB && SB.setDisplay((\(kJSON))[0], \(sJSON), \(pJSON))")
+    }
+
     /// The sessions, the board and the session in front, for the page.
     func push() {
         guard loaded, let json = Switchboard.shared.currentJSON() else { return }
@@ -114,6 +145,18 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
             push()
             if kind == .diff { if let changes { sendChanges(changes) } else { loadChanges() } }
             if kind == .file { sendFile() }
+            if kind == .display { sendDisplay() }
+        case "displayClient":
+            // Silent client-owned state patch from the Display pane: starts no turn.
+            if let k = body["k"] as? String, !k.isEmpty, let patch = body["patch"] as? [String: Any] {
+                SBState.shared.patch(k, ["client": patch])
+            }
+        case "displayPrompt":
+            // Explicit user-gesture prompt (or image tap x,y) from the Display pane.
+            if let k = body["k"] as? String, !k.isEmpty, let text = body["text"] as? String, !text.isEmpty {
+                SessionSwitchLog.because("display pane: prompt")
+                store.send(["op": "send", "k": k, "text": text, "focus": false])
+            }
         case "refresh":
             if kind == .diff { loadChanges() }
         case "editor":
@@ -555,6 +598,14 @@ extension SessionsDocPanes {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             page.webView.window?.makeFirstResponder(page.webView)
         }
+    }
+
+    /// Agent-driven Display pane (HTML, image, or structured cards) for session `k`.
+    func openDisplay(_ k: String, patch: [String: Any]? = nil) {
+        let page = toolPage(.display)
+        page.displayKey = k
+        tool = SBToolPage.Kind.display.rawValue
+        page.sendDisplay(state: SBState.shared.read(k), patch: patch)
     }
 
     /// The sessions changed: the open tool pages get them.
