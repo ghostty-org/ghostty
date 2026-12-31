@@ -1769,6 +1769,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // thread exits; displayRealized rebuilds the swap chain.
             if (!self.display_realized) return false;
 
+            // A hidden surface does not draw. The render thread already
+            // skips its own draws while hidden, but the app can still ask
+            // for a synchronous draw (a layer display pass when a hidden
+            // window or tab is resized). Drawing then would rebuild the
+            // swap chain that `setVisible(false)` released and keep it,
+            // full-size render targets and all, until the surface shows
+            // and hides again. Becoming visible redraws right away.
+            if (!self.visible) return false;
+
             // Get our swap chain, rebuilding it if it was released
             // while we were hidden. Rebuilding is deferred to draw
             // time because resource creation must happen somewhere

@@ -1282,6 +1282,8 @@ class BaseTerminalController: NSWindowController,
         // Becoming/losing key means we have to notify our surface(s) that we have focus
         // so things like cursors blink, pty events are sent, etc.
         self.syncFocusToSurfaceTree()
+        // Key no longer counts as visible: the occlusion state decides again.
+        syncSurfaceTreeOcclusionState()
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -1289,7 +1291,9 @@ class BaseTerminalController: NSWindowController,
     }
 
     private func syncSurfaceTreeOcclusionState() {
-        let visible = self.window?.occlusionState.contains(.visible) ?? false
+        // A key window counts as visible even before its occlusion state says so: a hidden
+        // surface does not draw at all, so a late occlusion change would leave it blank.
+        let visible = (self.window?.occlusionState.contains(.visible) ?? false) || (self.window?.isKeyWindow ?? false)
         for view in surfaceTree {
             if let surface = view.surface, view.isWindowVisible != visible {
                 ghostty_surface_set_occlusion(surface, visible)
