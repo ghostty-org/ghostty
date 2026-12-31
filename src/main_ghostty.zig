@@ -212,6 +212,15 @@ pub const std_options: std.Options = .{
 
     .logFn = logFn,
 
+    // Each thread std.Thread starts gets an alternate signal stack of this
+    // size, kept in thread-local storage. The default is 256 KiB, and the
+    // thread-local block of every thread is zero-filled by dyld when the
+    // thread first touches it, so each terminal's threads (renderer, io,
+    // reader, ...) cost about 1.3 MB of heap for it. The library installs
+    // no Zig segfault handler, so this stack only gives the crash reporter
+    // room to run after a stack overflow, and 64 KiB is plenty for that.
+    .signal_stack_size = 1 << 16,
+
     // If are building for a non-MacOS Darwin target (e.g., iOS), we need to
     // disable stack tracing for the time being. This is due to the fact that
     // Zig switched to using _dyld_get_image_header_containing_address and some
