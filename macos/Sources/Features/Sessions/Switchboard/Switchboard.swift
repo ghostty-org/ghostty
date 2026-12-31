@@ -44,6 +44,9 @@ final class Switchboard {
     /// The other machines' rows as last sent (SBPeers): they change apart from this Mac's.
     private var lastPeers: Data?
     private var saveScheduled = false
+    /// When the registry was last handed to the files queue to be written, and its sessions then.
+    private var savedAt: Double = 0
+    private var savedSessions: [String: SBEntry] = [:]
     private(set) var loaded = false
     /// False when another program holds the session list: then nothing is saved.
     private var writable = false
@@ -255,12 +258,38 @@ final class Switchboard {
     }
 
     /// Save the registry. With `wait`, on return it is on disk (or the result says it is not).
+    /// It is encoded on the files queue (593 KB took 8% of the main thread at every scan); the
+    /// queue is serial, so saves land in the order they were asked for.
     @discardableResult
     func saveNow(wait: Bool = false) -> Bool {
-        guard loaded, writable, let data = reg.encoded() else { return false }
-        if wait { return SBFiles.queue.sync { SBFiles.writeAtomic(data, SBPaths.registry) } }
-        SBFiles.queue.async { SBFiles.writeAtomic(data, SBPaths.registry) }
+        guard loaded, writable else { return false }
+        savedAt = now
+        savedSessions = reg.sessions
+        let snap = SBRegistrySnapshot(reg: reg)
+        let write: @Sendable () -> Bool = {
+            guard let data = snap.reg.encoded() else { return false }
+            return SBFiles.writeAtomic(data, SBPaths.registry)
+        }
+        if wait { return SBFiles.queue.sync(execute: write) }
+        SBFiles.queue.async { _ = write() }
         return true
+    }
+
+    /// Save after a scan only when a session changed since the last save (by the scan or by
+    /// anything else, such as a summary that came back). What every scan rewrites (last seen,
+    /// screen, working line, conversation time) is saved with the next real change, at most a
+    /// minute later, or at quit. Before, the registry was written at every scan (2026-12-30).
+    private func saveIfChanged() {
+        guard loaded, writable, !saveScheduled else { return }
+        var scanOnly = false
+        if savedSessions.count != reg.sessions.count { save(); return }
+        for (k, e) in reg.sessions {
+            guard let b = savedSessions[k] else { save(); return }
+            if b == e { continue }
+            guard e.sameApartFromScan(b) else { save(); return }
+            scanOnly = true
+        }
+        if scanOnly, now - savedAt >= 60 { save() }
     }
 
     nonisolated static func readSummaries() -> [String: SBSummary] {
@@ -795,7 +824,7 @@ final class Switchboard {
             reg.sessions[key] = e
             seenElsewhere.insert(key)
         }
-        if !agents.isEmpty { save() }
+        if !agents.isEmpty { saveIfChanged() }
     }
 
     /// The Claude app's Code sessions that do not run there now: listed as closed ("Claude
@@ -1138,7 +1167,7 @@ final class Switchboard {
         }
         // A shell is gone with its terminal; a pinned one stays (opening it starts it again).
         for k in closedNow where reg.sessions[k]?.agent == "shell" && reg.sessions[k]?.pinned == nil { reg.sessions.removeValue(forKey: k) }
-        save()
+        saveIfChanged()
         for m in endedOnMachines { lookAtNodeOps(m) }
     }
 

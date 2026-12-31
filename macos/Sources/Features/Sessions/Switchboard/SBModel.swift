@@ -155,7 +155,7 @@ struct SBReply: Codable, Equatable {
 }
 
 /// One session in the registry. Field names are the registry file's keys.
-struct SBEntry: Codable {
+struct SBEntry: Codable, Equatable {
     var key: String
     var agent: String?
     var session_id: String?
@@ -269,6 +269,25 @@ struct SBEntry: Codable {
     }
 
     var isOpen: Bool { open == true }
+
+    /// The same apart from what every scan rewrites (when it last saw the session, its screen,
+    /// working line and screen tail, when its conversation file last changed). Those alone do not
+    /// make the registry worth writing at once.
+    func sameApartFromScan(_ o: SBEntry) -> Bool {
+        var a = self, b = o
+        a.last_seen = nil; b.last_seen = nil
+        a.screen = nil; b.screen = nil
+        a.working_line = nil; b.working_line = nil
+        a.tail = nil; b.tail = nil
+        a.last_activity = nil; b.last_activity = nil
+        return a == b
+    }
+}
+
+/// The registry as it was when a save was asked for, for the files queue: it is encoded and
+/// written there, not on the main thread. A copy: the main thread's later changes are not in it.
+struct SBRegistrySnapshot: @unchecked Sendable {
+    let reg: SBRegistry
 }
 
 /// The registry file: sessions plus the class and label lists.
