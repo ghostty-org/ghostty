@@ -990,18 +990,19 @@ final class Switchboard {
             // You switch logins on purpose (quota), so the running login is the truth.
             // Reopen always uses the login a session last ran with.
             e.login_dir = a.loginDir
-            if a.kind == "claude", a.machine == nil { noteLoginError(key, e, screen, new: !shownBefore) }
-            if a.kind == "claude" { answerOwnerDialog(sf, screen, name: e.name ?? "This session") }
-            let st = SBScreen.state(screen)
+            let chk = checks(sf, screen)
+            if a.kind == "claude", a.machine == nil { noteLoginError(key, e, screen, failed: chk.loginFailed, new: !shownBefore) }
+            if a.kind == "claude" { answerOwnerDialog(sf, chk.ownerStep, name: e.name ?? "This session") }
+            let st = chk.state
             e.screen = st
-            if a.machine == nil, st != "working", SBScreen.backgroundBusy(screen) { busyNow.insert(key) }
-            e.working_line = st == "working" ? SBScreen.workingLine(screen) : ""
-            e.tail = SBScreen.cleanTail(screen)
+            if a.machine == nil, chk.backgroundBusy { busyNow.insert(key) }
+            e.working_line = chk.workingLine
+            e.tail = chk.tail
             e.last_message = nil
             e.last_message_at = nil
             if let mt = a.transcriptMtime { e.last_activity = mt }
             if let sid = a.sid { e.artifacts = Array((artifacts[sid] ?? []).suffix(10)) }
-            let skey = SBScreen.summaryKey(screen)
+            let skey = chk.summaryKey
             let carried = st != "working" && carrySummary(&e, to: skey, sf: sf, cols: t.cols, mtime: a.transcriptMtime)
             if let mt = a.transcriptMtime { lastMtime[sf] = mt } else { lastMtime.removeValue(forKey: sf) }
             if st != "working", let tail = e.tail, !tail.isEmpty {
@@ -1055,6 +1056,7 @@ final class Switchboard {
         loginErrorQuiet = loginErrorQuiet.filter { seen.contains($0.key) && now < $0.value }
         let liveIDs = Set(terms.map(\.id))
         screenMemo = screenMemo.filter { liveIDs.contains($0.key) }
+        checkMemo = checkMemo.filter { liveIDs.contains($0.key) }
         widths = widths.filter { liveIDs.contains($0.key) }
         lastMtime = lastMtime.filter { liveIDs.contains($0.key) }
         for (ws, ts) in byWS where !agentWSs.contains(ws) {
@@ -1152,6 +1154,37 @@ final class Switchboard {
         let screen = SessionsAPI.screenText(sf) ?? active
         screenMemo[sf] = (active, screen)
         return screen
+    }
+
+    /// What the scan reads from a screen. Each depends only on the screen's text.
+    private struct ScreenChecks {
+        let state: String
+        /// Background shells, monitors or agents still run after the turn (not while it works).
+        let backgroundBusy: Bool
+        let workingLine: String
+        let tail: String
+        let summaryKey: String
+        let loginFailed: Bool
+        let ownerStep: SBOwnerDialog.Step?
+    }
+
+    /// The last checks of each terminal, with the screen they were read from. Most sessions wait
+    /// for you, so their screen is the same as at the last scan: the checks (line splits and
+    /// regular expressions) ran again for nothing, 28% of the main thread (2026-12-30).
+    private var checkMemo: [String: (screen: String, checks: ScreenChecks)] = [:]
+
+    private func checks(_ sf: String, _ screen: String) -> ScreenChecks {
+        if let m = checkMemo[sf], m.screen == screen { return m.checks }
+        let st = SBScreen.state(screen)
+        let c = ScreenChecks(state: st,
+                             backgroundBusy: st != "working" && SBScreen.backgroundBusy(screen),
+                             workingLine: st == "working" ? SBScreen.workingLine(screen) : "",
+                             tail: SBScreen.cleanTail(screen),
+                             summaryKey: SBScreen.summaryKey(screen),
+                             loginFailed: SBScreen.loginFailed(screen),
+                             ownerStep: SBOwnerDialog.step(screen))
+        checkMemo[sf] = (screen, c)
+        return c
     }
 
     /// A new width rewraps the screen (the sidebar went from one column to two, the window
@@ -3192,9 +3225,9 @@ final class Switchboard {
 
     /// Each scan, for an open Claude session on this Mac: its screen shows Claude's sign-in error.
     /// `new`: this terminal shows the session for the first time.
-    private func noteLoginError(_ k: String, _ e: SBEntry, _ screen: String, new: Bool) {
+    private func noteLoginError(_ k: String, _ e: SBEntry, _ screen: String, failed: Bool, new: Bool) {
         if new { loginErrorQuiet[k] = now + 20 }
-        guard SBScreen.loginFailed(screen) else { loginErrorSeen[k] = nil; return }
+        guard failed else { loginErrorSeen[k] = nil; return }
         let tail = SBScreen.lastLines(screen).joined(separator: "\n")
         guard loginErrorSeen[k] != tail else { return }
         loginErrorSeen[k] = tail
@@ -4257,8 +4290,8 @@ final class Switchboard {
     /// another machine. Switchboard moved it on purpose, so it answers: Copy to <the new login>
     /// and continue, then Continue. One key per look (every 1.5 s), so each press sees the
     /// screen it changed. Claude then goes on in a copy with a new id, which the row follows.
-    private func answerOwnerDialog(_ sf: String, _ screen: String, name: String) {
-        guard let step = SBOwnerDialog.step(screen) else { return }
+    private func answerOwnerDialog(_ sf: String, _ step: SBOwnerDialog.Step?, name: String) {
+        guard let step else { return }
         if let t = ownerKeysAt[sf], now - t < 1.2 { return }
         guard let view = SessionsAPI.surface(id: sf), let model = view.surfaceModel else { return }
         ownerKeysAt[sf] = now
