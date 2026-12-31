@@ -384,6 +384,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             /// See property of same name on Renderer for explanation.
             bg_image_buffer_modified: usize = 0,
 
+            /// Buffer with the vertex data for all of our image placements.
+            image_vertices: imagepkg.State.VertexBuffer,
+
             /// Custom shader state, this is null if we have no custom shaders.
             custom_shader_state: ?CustomShaderState = null,
 
@@ -416,6 +419,14 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     1,
                 );
                 errdefer bg_image_buffer.deinit();
+
+                // Create a GPU buffer for our image placements. As above,
+                // it will be resized as needed.
+                var image_vertices = try imagepkg.State.VertexBuffer.init(
+                    api.imageBufferOptions(),
+                    1,
+                );
+                errdefer image_vertices.deinit();
 
                 // Initialize our textures for our font atlas.
                 //
@@ -450,6 +461,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .cells = cells,
                     .cells_bg = cells_bg,
                     .bg_image_buffer = bg_image_buffer,
+                    .image_vertices = image_vertices,
                     .grayscale = grayscale,
                     .color = color,
                     .target = target,
@@ -465,6 +477,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 self.grayscale.deinit();
                 self.color.deinit();
                 self.bg_image_buffer.deinit();
+                self.image_vertices.deinit();
                 if (self.custom_shader_state) |*state| state.deinit();
             }
 
@@ -1886,6 +1899,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 frame.bg_image_buffer_modified = self.bg_image_buffer_modified;
             }
 
+            // Sync the vertices of our images. If this fails then we still
+            // draw the frame, but without any images.
+            const image_vertices: ?*const imagepkg.State.VertexBuffer =
+                if (self.images.syncVertices(
+                    self.alloc,
+                    &frame.image_vertices,
+                )) &frame.image_vertices else |err| err: {
+                    log.warn("error syncing image vertices err={}", .{err});
+                    break :err null;
+                };
+
             // If our font atlas changed, sync the texture data
             texture: {
                 const modified = self.font_grid.atlas_grayscale.modified.load(.monotonic);
@@ -1950,7 +1974,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // Then we draw any kitty images that need
                 // to be behind text AND cell backgrounds.
                 self.images.draw(
-                    &self.api,
+                    image_vertices,
                     self.shaders.pipelines.image,
                     &pass,
                     .kitty_below_bg,
@@ -1966,7 +1990,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Kitty images between cell backgrounds and text.
                 self.images.draw(
-                    &self.api,
+                    image_vertices,
                     self.shaders.pipelines.image,
                     &pass,
                     .kitty_below_text,
@@ -1993,7 +2017,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Kitty images in front of text.
                 self.images.draw(
-                    &self.api,
+                    image_vertices,
                     self.shaders.pipelines.image,
                     &pass,
                     .kitty_above_text,
@@ -2002,7 +2026,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // Debug overlay. We do this before any custom shader state
                 // because our debug overlay is aligned with the grid.
                 if (self.overlay != null) self.images.draw(
-                    &self.api,
+                    image_vertices,
                     self.shaders.pipelines.image,
                     &pass,
                     .overlay,

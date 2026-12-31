@@ -37,6 +37,8 @@ pub const Step = struct {
     uniforms: ?objc.Object = null,
     /// MTLBuffer
     buffers: []const ?objc.Object = &.{},
+    /// Offset in bytes into the vertex buffer (the 0th buffer).
+    vertex_offset: usize = 0,
     textures: []const ?Texture = &.{},
     /// Set of samplers to use for this step. The index maps to an index
     /// of a fragment texture, set via setFragmentSamplerState(_:index:).
@@ -138,12 +140,12 @@ pub fn step(self: *const Self, s: Step) void {
             self.encoder.msgSend(
                 void,
                 objc.sel("setVertexBuffer:offset:atIndex:"),
-                .{ buf.value, @as(c_ulong, 0), @as(c_ulong, 0) },
+                .{ buf.value, @as(c_ulong, s.vertex_offset), @as(c_ulong, 0) },
             );
             self.encoder.msgSend(
                 void,
                 objc.sel("setFragmentBuffer:offset:atIndex:"),
-                .{ buf.value, @as(c_ulong, 0), @as(c_ulong, 0) },
+                .{ buf.value, @as(c_ulong, s.vertex_offset), @as(c_ulong, 0) },
             );
         }
 

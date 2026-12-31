@@ -31,6 +31,8 @@ pub const Step = struct {
     pipeline: Pipeline,
     uniforms: ?gl.Buffer = null,
     buffers: []const ?gl.Buffer = &.{},
+    /// Offset in bytes into the vertex buffer (the 0th buffer).
+    vertex_offset: usize = 0,
     textures: []const ?Texture = &.{},
     samplers: []const ?Sampler = &.{},
     draw: Draw,
@@ -112,7 +114,7 @@ pub fn step(self: *Self, s: Step) void {
         if (s.buffers[0]) |vbo| vaobind.bindVertexBuffer(
             0,
             vbo.id,
-            0,
+            @intCast(s.vertex_offset),
             @intCast(s.pipeline.stride),
         ) catch return;
 
