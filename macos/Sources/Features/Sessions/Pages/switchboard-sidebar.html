@@ -355,6 +355,10 @@ body.dragging-pins,body.dragging-pins *{cursor:grabbing!important}
 /* The session in front, in a column that ⌘↑ ⌘↓ do not follow: a border only. The filled row
    shows the column the keys follow. */
 .item.sel-ring{box-shadow:inset 0 0 0 2px var(--sel)}
+/* A click shows at once (picked, below): the row turns selected before the switch is done. */
+.item.sel .word,.item.sel .ico,.pin1.sel .pi{color:inherit!important}
+.else.going,.old.going{background:var(--sel);color:var(--sel-ink)}
+.else.going *,.old.going *{color:inherit!important;border-color:currentColor!important}
 /* A session of another machine whose machine does not answer: its last row, dimmed, and the word Offline. */
 .item.peer.off:not(.sel){opacity:.55}
 /* Turned off (right-click › Turn off): the card stays in its list, but much grayer, with the moon and the word Off. */
@@ -638,6 +642,20 @@ const isNewAnswer = s => s.o && s.a !== 'shell' && s.fa > 0 && (stateOf(s) === '
 const wantsYou = s => needsYou(s) || isNewAnswer(s);
 
 let data = null, focusSf = null, query = '', results = [], idHit = null;
+// The row you clicked, selected at once while Switchboard switches to it (asked 2026-12-31: "we
+// need to always have instant feedback on a click ... it should show instantly that the click
+// registered and that we're changing"). It ends when the switch is done, or after 4 s.
+let pickedK = null, pickedAt = 0, pickedTimer;
+const picking = () => !!pickedK && Date.now() - pickedAt < 4000;
+function showPicked(k){
+  pickedK = k; pickedAt = Date.now();
+  clearTimeout(pickedTimer); pickedTimer = setTimeout(() => { pickedK = null; render(); }, 4100);
+  document.querySelectorAll('.item.sel, .item.sel-ring, .pin1.sel, .going').forEach(el => el.classList.remove('sel', 'sel-ring', 'going'));
+  document.querySelectorAll(`[data-k="${CSS.escape(k)}"]`).forEach(el =>
+    el.classList.add(el.classList.contains('item') || el.classList.contains('pin1') ? 'sel' : 'going'));
+}
+// The switch is done: the real selection takes over.
+function pickedDone(){ if (pickedK){ pickedK = null; clearTimeout(pickedTimer); } }
 // The search box's matches on your other machines (SBPeers.search): peer rows, "pm" is the machine.
 let peerResults = [];
 // "Search inside conversations" (only when you ask for it): on or not, waiting for the answer,
@@ -712,7 +730,7 @@ async function ask(type, d={}){
 // ---------- called by the app ----------
 window.Sessions = {
   // The app sends the sessions whenever something changes.
-  setData(d){ data = d; LOGINS = loginList().map(l => l[0]); noteNeeds(); render(); },
+  setData(d){ data = d; if (pickedK && d && d.peerOpen === pickedK) pickedDone(); LOGINS = loginList().map(l => l[0]); noteNeeds(); render(); },
   // Move all to: the list stops showing only one login, so the moved sessions do not look stopped.
   // A usage card's menu: Hide this card (on false), Show <name> or Show all hidden cards (id null).
   setCardShown(id, on){ setCardShown(id, on); },
@@ -722,6 +740,7 @@ window.Sessions = {
     seenSaved = 0;
     const moved = (sf || null) !== focusSf;
     focusSf = sf || null;
+    if (moved) pickedDone();
     const s = data?.s.find(x => x.sf === focusSf && x.o);
     if (s) {
       visits[s.k] = Date.now()/1000; store.set('visits', visits);
@@ -920,11 +939,17 @@ function newFromQuery(){
 
 function openSession(s, via){
   if (query){ setTimeout(() => { clearSearch(); render(); }, 1500); }
-  if (s.k.startsWith('peer:')){ bridge('peerOpen', {k: s.k}); return; }
-  // A conversation from the index, not in the list: resume it here.
-  if (s.k.startsWith('conv:')){ op({op:'resume_conv', key: s.k.slice(5)}); return; }
-  bridge('open', {k: s.k, via: via || 'a click on the sidebar'});
+  // The row turns selected now, and the app is told after that frame is on screen: the switch
+  // runs on the app's main thread, and would otherwise hold the selection back until it is done.
+  showPicked(s.k);
+  afterPaint(() => {
+    if (s.k.startsWith('peer:')){ bridge('peerOpen', {k: s.k}); return; }
+    // A conversation from the index, not in the list: resume it here.
+    if (s.k.startsWith('conv:')){ op({op:'resume_conv', key: s.k.slice(5)}); return; }
+    bridge('open', {k: s.k, via: via || 'a click on the sidebar'});
+  });
 }
+const afterPaint = f => requestAnimationFrame(() => setTimeout(f, 0));
 
 // ---------- "Needs you" holds rows ----------
 // A session that stops needing you (you answered it) keeps its place for 30 s, and for as
@@ -1136,7 +1161,7 @@ function itemHTML(s, ci, selected){
   const st = stateOf(s), fresh = isNewAnswer(s);
   const L = fresh ? ['bell', st === 'done' ? 'New: done' : 'New answer', 'b-needs', '--needs'] : LOOK[st] || LOOK.info;
   const tip = fresh ? 'New: the agent finished its turn after you last looked. It stays in Needs you until you go to it.' : TIP[st] || '';
-  const front = s.sf && s.sf === focusSf && !(data && data.peerOpen);
+  const front = picking() ? s.k === pickedK : s.sf && s.sf === focusSf && !(data && data.peerOpen);
   // Filled in the column ⌘↑ ⌘↓ follow (or the only one), a border in the other.
   const sel = selected || (front && (ci == null || ci === navColOf())), ring = front && !sel;
   const line = st === 'working' ? (s.wl || s.ns) : (s.ns || s.sd || s.t || '');
@@ -1163,7 +1188,7 @@ function peerSearchHTML(){
     + list.map(s => peerItemHTML(s, 0, s.poff)).join('')).join('');
 }
 function peerItemHTML(s, ci, off){
-  const h = itemHTML(off ? {...s, st: 'offline', u: false, wl: '', ns: s.ns || s.t || ''} : s, ci, !!data && data.peerOpen === s.k);
+  const h = itemHTML(off ? {...s, st: 'offline', u: false, wl: '', ns: s.ns || s.t || ''} : s, ci, picking() ? s.k === pickedK : !!data && data.peerOpen === s.k);
   return h.replace('<div class="item', `<div class="item peer${off ? ' off' : ''}`);
 }
 
@@ -1362,7 +1387,7 @@ function folderChoices(machine){
 // words are in its tooltip. A pin that needs you gets a thicker orange border.
 function pinLine(s, i){
   const st = stateOf(s), L = LOOK[st] || LOOK.info;
-  const front = s.o && s.sf && s.sf === focusSf;
+  const front = picking() ? s.k === pickedK : s.o && s.sf && s.sf === focusSf;
   let icon = L[0], color = L[3], word = L[1], rest = s.ns || s.t || '', tip = TIP[st] || '';
   if (s.el && s.be === 'claude-app'){ icon = 'dots'; color = '--muted'; word = 'Elsewhere'; rest = 'in the Claude app'; tip = 'Runs in the Claude app. Click to move it here.'; }
   else if (s.el && s.m){ icon = 'dots'; color = '--muted'; word = 'Elsewhere'; rest = 'on ' + s.m; tip = `Runs on ${s.m}, with no terminal here. Click to show it here.`; }
