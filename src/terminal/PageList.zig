@@ -447,7 +447,7 @@ page_compression: IncrementalCompressionState = .{},
 /// decommits it and taking one back recommits it, and that syscall
 /// pair per page is a significant part of reflow cost. Always null
 /// outside of an in-progress reflow.
-recycle_node: ?*List.Node = null,
+recycle_node: ?*const RecycledPage = null,
 
 /// The capacities that the last `grow_hint_pages` full pages before the
 /// last one needed for styles, graphemes, strings, and hyperlinks,
@@ -1539,9 +1539,10 @@ fn resizeCols(
     // Reflowed source pages are stashed for reuse as destination
     // pages (see recycle_node). Whether we succeed or fail, a stashed
     // node must not outlive the reflow.
-    defer if (self.recycle_node) |node| {
+    var recycled: RecycledPage = undefined;
+    defer if (self.recycle_node) |item| {
         self.recycle_node = null;
-        self.destroyNode(node);
+        self.destroyNode(item.node);
     };
 
     // Set our new page as the only page. This orphans the existing pages
@@ -1557,6 +1558,7 @@ fn resizeCols(
         // because reflowing that row moves the pin into the new pages.
         var blank_start: ?*const Pin = if (opts.blank) |b| b.start else null;
         var blanking = false;
+        var dirty_cols: size.CellCountInt = 0;
 
         while (it.next()) |row| {
             // A wrap flag can be left over from older output, so a line
@@ -1572,6 +1574,7 @@ fn resizeCols(
             }
 
             if (blanking) {
+                dirty_cols = row.node.cols();
                 try reflow_cursor.reflowBlankRow(self, row);
                 switch (opts.blank.?.extent) {
                     .line => blanking = row.rowAndCell().row.wrap,
@@ -1581,6 +1584,7 @@ fn resizeCols(
                 self,
                 row,
                 if (preserved_cursor) |c| c.tracked_pin else null,
+                &dirty_cols,
             );
 
             // Once we're done reflowing a page, we're done with it, so
@@ -1589,6 +1593,7 @@ fn resizeCols(
             // likely in memory constrained environments that the next
             // reflow will work.
             if (row.y == row.node.rows() - 1) destroy_node: {
+                defer dirty_cols = 0;
                 if (self.recycle_node != null or
                     row.node.owned != .pool or
                     row.node.data != .resident)
@@ -1597,7 +1602,8 @@ fn resizeCols(
                     break :destroy_node;
                 }
 
-                self.recycle_node = row.node;
+                recycled = .{ .node = row.node, .dirty_cols = dirty_cols };
+                self.recycle_node = &recycled;
             }
         }
 
@@ -1754,6 +1760,7 @@ const ReflowCursor = struct {
         list: *PageList,
         row: Pin,
         cursor_pin: ?*Pin,
+        dirty_cols: *size.CellCountInt,
     ) Allocator.Error!void {
         const src_page: *Page = row.node.page();
         const src_row = row.rowAndCell().row;
@@ -1764,6 +1771,17 @@ const ReflowCursor = struct {
         // rightmost blanks.
         var cols_len = src_page.size.cols;
         if (!src_row.wrap) {
+            // Raw zero is always empty. Finding this prefix first lets a
+            // recycled sparse page leave its already-zero cell tails alone.
+            // The semantic trim below still handles nonzero empty cells.
+            const Group = @Vector(8, pagepkg.Cell.Backing);
+            while (cols_len >= 8) {
+                const group: Group = @bitCast(cells[cols_len - 8 ..][0..8].*);
+                if (@reduce(.Or, group) != 0) break;
+                cols_len -= 8;
+            }
+            while (cols_len > 0 and cells[cols_len - 1].isZero()) cols_len -= 1;
+            dirty_cols.* = @max(dirty_cols.*, cols_len);
             while (cols_len > 0) {
                 if (!cells[cols_len - 1].isEmpty()) break;
                 cols_len -= 1;
@@ -1772,7 +1790,7 @@ const ReflowCursor = struct {
             // If the row has a semantic prompt then the blank row is meaningful
             // so we just consider pretend the first cell of the row isn't empty.
             if (cols_len == 0 and src_row.semantic_prompt != .none) cols_len = 1;
-        }
+        } else dirty_cols.* = cols_len;
 
         // Handle tracked pin adjustments. We also note whether any
         // tracked pin is on this row at all so that the per-cell loop
@@ -1867,6 +1885,12 @@ const ReflowCursor = struct {
             self.copyRowMetadata(src_row);
         }
 
+        // Without page-local references or Kitty placeholders, copying does
+        // not depend on individual cell contents except at wrap boundaries.
+        const plain = !src_row.managedMemory() and
+            !(build_options.kitty_graphics and src_row.kitty_virtual_placeholder) and
+            self.page.size.cols > 1;
+
         var x: usize = 0;
         while (x < cols_len) {
             if (self.pending_wrap) {
@@ -1901,7 +1925,16 @@ const ReflowCursor = struct {
                     @as(usize, self.page.size.cols) - self.x,
                 );
                 const window = cells[x..][0..max_run];
-                const run = bulkRunLength(window);
+                const run = if (plain) run: {
+                    // A valid spacer head occurs only in the source's last
+                    // column. Leave it to writeCell, which drops it. Likewise
+                    // leave a wide codepoint in the destination's final
+                    // column to writeCell, which inserts a spacer and retries.
+                    const last = window[window.len - 1];
+                    const edge = last.wide == .spacer_head or
+                        (last.wide == .wide and max_run == self.page.size.cols - self.x);
+                    break :run window.len - @intFromBool(edge);
+                } else bulkRunLength(window);
                 if (run > 0 and self.copyRun(window[0..run], src_page)) {
                     x += run;
                     continue;
@@ -5443,6 +5476,14 @@ pub const PageAllocation = struct {
     }
 };
 
+const RecycledPage = struct {
+    node: *List.Node,
+    /// Upper bound on the last nonzero raw cell, measured in columns over
+    /// every source row. Wrapped or uninspected rows conservatively count
+    /// their entire width. The source page is no longer modified.
+    dirty_cols: size.CellCountInt,
+};
+
 /// Options for createPage and createPageExt.
 const CreatePage = struct {
     /// The capacity to allocate the page with.
@@ -5467,7 +5508,8 @@ inline fn createPage(
     // If we have a node available for recycling (only during reflow,
     // see recycle_node), reuse it directly rather than going through
     // the memory pool.
-    if (self.recycle_node) |node| recycle: {
+    if (self.recycle_node) |recycled| recycle: {
+        const node = recycled.node;
         // Only a standard pool-owned resident node can be rebuilt
         // in place for a standard-size layout.
         if (opts.exact_size) break :recycle;
@@ -5486,7 +5528,7 @@ inline fn createPage(
         const page = &node.data.resident;
         const item: *align(std.heap.page_size_min) [std_size]u8 =
             @ptrCast(@alignCast(page.memory.ptr));
-        @memset(page.memory, 0);
+        clearRecycledPage(page, recycled.dirty_cols);
 
         // Accounting: a pool-owned node always accounts for a full
         // pool item in page_size, so destroying the node and
@@ -5508,6 +5550,30 @@ inline fn createPage(
         &self.page_serial,
         &self.page_size,
     );
+}
+
+/// The source rows of a full page collectively cover the contiguous cell
+/// allocation even if individual rows were rotated. With unexplored rows or
+/// columns, or little space to skip, use the regular whole-buffer reset.
+fn clearRecycledPage(page: *const Page, dirty_cols: size.CellCountInt) void {
+    const stride: usize = page.capacity.cols;
+    if (page.size.cols != stride or
+        page.size.rows != page.capacity.rows or
+        dirty_cols > stride / 2)
+    {
+        @memset(page.memory, 0);
+        return;
+    }
+
+    const grid = page.cells.ptr(page.memory);
+    const start = @intFromPtr(grid) - @intFromPtr(page.memory.ptr);
+    const n = @as(usize, page.capacity.rows) * stride;
+    @memset(page.memory[0..start], 0); // row headers and alignment
+    if (dirty_cols > 0) {
+        var i: usize = 0;
+        while (i < n) : (i += stride) @memset(grid[i..][0..dirty_cols], .{});
+    }
+    @memset(page.memory[start + n * @sizeOf(pagepkg.Cell) ..], 0); // metadata and padding
 }
 
 inline fn createPageExt(
@@ -17672,6 +17738,66 @@ test "PageList resize reflow invalidates viewport offset cache" {
     }, s.scrollbar());
 }
 
+test "PageList resize reflow does not leak protected blanks into a new row" {
+    const testing = std.testing;
+    const cap: Capacity = .{ .cols = 16, .rows = 2 };
+    var builder = try Builder.init(testing.allocator, .{ .cols = cap.cols, .rows = 3 });
+    defer builder.deinit();
+
+    // A protected blank contributes no text, but its storage is nonzero.
+    // The final 'Z' forces reflow to materialize the blank row before it.
+    const first = try builder.allocatePage(cap);
+    first.size.rows = 2;
+    first.getRowAndCell(3, 1).cell.protected = true;
+    const last = try builder.allocatePage(cap);
+    last.size.rows = 1;
+    last.getRowAndCell(0, 0).cell.* = .init('Z');
+
+    var s = try builder.finish();
+    defer s.deinit();
+    // At this width only one row fits in each reflowed page.
+    try s.resize(.{ .cols = cap.maxCols().? });
+
+    const blank = s.pin(.{ .active = .{ .y = 1 } }).?;
+    for (blank.node.page().getCells(blank.rowAndCell().row)) |cell| {
+        try testing.expect(cell.isZero());
+    }
+}
+
+test "PageList resize reflow clears recycled cells after rotating sparse rows" {
+    const testing = std.testing;
+    const cap: Capacity = .{ .cols = 16, .rows = 3 };
+    var builder = try Builder.init(testing.allocator, .{ .cols = cap.cols, .rows = 4 });
+    defer builder.deinit();
+
+    const first = try builder.allocatePage(cap);
+    first.size.rows = cap.rows;
+    first.getRowAndCell(7, 1).cell.* = .init('B');
+    first.getRowAndCell(2, 2).cell.* = .init('C');
+    const last = try builder.allocatePage(cap);
+    last.size.rows = 1;
+    last.getRowAndCell(0, 0).cell.* = .init('Z');
+
+    var s = try builder.finish();
+    defer s.deinit();
+
+    // Rotate the row headers so the first logical row holds the rightmost
+    // nonzero cell, while the last logical row is physically first.
+    try s.eraseRowBounded(.{ .active = .{} }, 2);
+
+    // Each new page fits one row. The blank row before Z reuses the old
+    // grid, including the physical rows that used to contain B and C.
+    try s.resize(.{ .cols = cap.maxCols().? });
+    try testing.expectEqual(@as(usize, 4), s.totalRows());
+    for ([_]u21{ 'B', 'C', 0, 'Z' }, [_]usize{ 7, 2, 0, 0 }, 0..) |cp, col, y| {
+        const pin_ = s.pin(.{ .active = .{ .y = @intCast(y) } }).?;
+        for (pin_.cells(.all), 0..) |cell, x| {
+            const expected = pagepkg.Cell.init(if (x == col) cp else 0);
+            try testing.expectEqual(expected.cval(), cell.cval());
+        }
+    }
+}
+
 test "PageList resize reflow more cols creates multiple pages" {
     const testing = std.testing;
     const alloc = testing.allocator;
@@ -20138,6 +20264,41 @@ test "PageList resize reflow less cols to wrap a wide char" {
             const rac = page.getRowAndCell(1, 1);
             try testing.expectEqual(@as(u21, 0), rac.cell.content.codepoint.data);
             try testing.expectEqual(pagepkg.Cell.Wide.spacer_tail, rac.cell.wide);
+        }
+    }
+}
+
+test "PageList resize reflow unmanaged runs bridge source and destination spacer heads" {
+    const testing = std.testing;
+    var s = try init(testing.allocator, .{ .cols = 6, .rows = 3, .max_size = 0 });
+    defer s.deinit();
+    const page = s.pages.first.?.page();
+    const wide: pagepkg.Cell = .{ .content = .{ .codepoint = .{ .data = '進' } }, .wide = .wide };
+    const tail: pagepkg.Cell = .{ .wide = .spacer_tail };
+    const head: pagepkg.Cell = .{ .wide = .spacer_head };
+    const palette: pagepkg.Cell = .{ .content_tag = .bg_color_palette, .content = .{ .color_palette = .{ .data = 0 } } };
+    const row1 = page.getRow(1);
+    const row2 = page.getRow(2);
+    row1.wrap = true;
+    row2.wrap_continuation = true;
+    page.getRowAndCell(0, 0).cell.* = .init('0');
+    @memcpy(page.getCells(row1), &[_]pagepkg.Cell{ .init('a'), .init('b'), .init('c'), wide, tail, head });
+    @memcpy(page.getCells(row2)[0..4], &[_]pagepkg.Cell{ wide, tail, palette, .init('Z') });
+
+    try s.resize(.{ .cols = 4 });
+    try testing.expectEqual(@as(usize, 4), s.totalRows());
+    const actual = s.pages.first.?.page();
+    const expected = [_][4]pagepkg.Cell{
+        .{ .init('a'), .init('b'), .init('c'), head },
+        .{ wide, tail, wide, tail },
+        .{ palette, .init('Z'), .{}, .{} },
+    };
+    for (expected, 1..) |cells, y| {
+        const row = actual.getRow(y);
+        try testing.expectEqual(y != 1, row.wrap_continuation);
+        try testing.expectEqual(y != 3, row.wrap);
+        for (cells, actual.getCells(row)) |want, got| {
+            try testing.expectEqual(@as(u64, @bitCast(want)), @as(u64, @bitCast(got)));
         }
     }
 }
