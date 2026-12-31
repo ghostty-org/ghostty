@@ -72,7 +72,7 @@
     ready: ['Server ready', 'Click to check again'],
     starting: ['Server starting', 'Wait: it boots'],
     checking: ['Checking the server', 'Wait'],
-    broken: ['Server down', 'Click to start the server'],
+    broken: ['Server down', 'Switchboard tried to start it. Click to start it again'],
   };
   // The word on a card (short) and in the counts on top.
   const KIND = { decision: 'Answer', review: 'Review', planned: 'Planned', working: 'In progress' };

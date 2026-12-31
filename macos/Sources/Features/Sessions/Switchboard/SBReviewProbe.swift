@@ -14,9 +14,12 @@ import Foundation
 ///
 /// Each card shows the result: starting (no answer yet: Puma or Vite boots), ready, or broken with
 /// why (the Rails error, e.g. ViteRuby::MissingEntrypointError, a status, connection refused, or
-/// Vite not answering for the page's scripts). A click on the mark starts the slot's server
-/// (`simplero-slot serve N; simplero-slot warm N` on the machine the link is on: Puma, then Vite)
-/// and checks again; when it is still broken, the item's session gets one message to fix it.
+/// Vite not answering for the page's scripts). A broken link starts the slot's server by itself
+/// (`simplero-slot serve N; simplero-slot warm N` on the machine the link is on: Puma, then Vite),
+/// at most once each 10 minutes per link, and checks again; when it is still broken, the item's
+/// session gets one message to fix it. A click on the mark does the same at once. (Calvin,
+/// 2026-12-31: "As soon as I click into the session, like, bring the server back up, I shouldn't
+/// have to ask for that.")
 @MainActor
 final class SBReviewProbe {
     static let shared = SBReviewProbe()
@@ -37,6 +40,8 @@ final class SBReviewProbe {
     private var checkedAt: [String: Double] = [:]
     /// The last message about a broken link, by item (at most one each 10 minutes).
     private var toldAt: [String: Double] = [:]
+    /// When a broken link last started its server by itself (at most once each 10 minutes).
+    private var autoAt: [String: Double] = [:]
     private var timer: Timer?
     /// For checks (a test copy runs no command): what a click on the mark ran or would run.
     private(set) var log: [String] = []
@@ -128,6 +133,9 @@ final class SBReviewProbe {
                 let p = SBReviewProbe.shared
                 p.inflight.remove(u)
                 p.set(u, r.ok ? "ready" : "broken", r.why)
+                // Down: start its server now, without a click. Not after a start (long): that one
+                // already tried, and its session hears about it.
+                if !r.ok && !long { p.autoStart(u) }
             }
         }
     }
@@ -193,6 +201,9 @@ final class SBReviewProbe {
 
     /// What a page's answer means. A Rails error page names the error in its first heading.
     nonisolated static func classify(status: Int, html: String) -> (ok: Bool, why: String) {
+        if html.trimmingCharacters(in: .whitespacesAndNewlines) == "unknown app" {
+            return (false, "The slot's server is stopped: puma-dev has no link for it (\(status)).")
+        }
         if (200..<400).contains(status) {
             // A Rails error page with a 200 (rare), or puma-dev's own error page.
             if html.contains("Action Controller: Exception caught"), let h = heading(html) { return (false, h) }
@@ -245,7 +256,18 @@ final class SBReviewProbe {
         return nil
     }
 
-    func warm(_ id: String) {
+    /// A broken link's server starts by itself, once each 10 minutes per link.
+    private func autoStart(_ u: String) {
+        let now = Date().timeIntervalSince1970
+        if let t = autoAt[u], now - t < 600 { return }
+        let list = SBReviewList.shared
+        guard let it = list.items.first(where: { $0.url == u && $0.status != "done" }) else { return }
+        autoAt[u] = now
+        log.append("auto \(it.id)")
+        warm(it.id, auto: true)
+    }
+
+    func warm(_ id: String, auto: Bool = false) {
         let list = SBReviewList.shared
         guard let it = list.items.first(where: { $0.id == id }), let u = it.url, let url = Self.devURL(u) else { return }
         guard !inflight.contains(u) else { return }
@@ -278,7 +300,7 @@ final class SBReviewProbe {
             p.check(u, long: true)
             // Still broken once the check is done: the session fixes it.
             await p.waitFor(u)
-            if let st = p.states[u], st.s == "broken" { p.tell(it, st.why ?? "it does not load") }
+            if let st = p.states[u], st.s == "broken" { p.tell(it, st.why ?? "it does not load", auto: auto) }
         }
     }
 
@@ -288,11 +310,11 @@ final class SBReviewProbe {
     }
 
     /// One message to the item's session: its link does not load, and why.
-    private func tell(_ it: SBReviewItem, _ why: String) {
+    private func tell(_ it: SBReviewItem, _ why: String, auto: Bool = false) {
         let now = Date().timeIntervalSince1970
         if let t = toldAt[it.id], now - t < 600 { return }
         toldAt[it.id] = now
-        let msg = "The link of review item \(it.id) “\(it.title)” does not load: \(why) (\(it.url ?? "")). Calvin clicked its server mark in the review list. Fix the server (Puma, Vite, migrations), open the link yourself until it loads, then `switchboard review update \(it.id)` so the list checks it again."
+        let msg = "The link of review item \(it.id) “\(it.title)” does not load: \(why) (\(it.url ?? "")). \(auto ? "Switchboard started its slot's server by itself, and it still does not load." : "Calvin clicked its server mark in the review list.") Fix the server (Puma, Vite, migrations), open the link yourself until it loads, then `switchboard review update \(it.id)` so the list checks it again."
         let k = SBReviewList.shared.currentKey(it.k)
         log.append("told \(it.id)")
         Task {
