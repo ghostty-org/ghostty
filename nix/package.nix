@@ -24,6 +24,9 @@
   gi_typelib_path = import ./build-support/gi-typelib-path.nix {
     inherit pkgs lib stdenv;
   };
+  gir_path = import ./build-support/gir-path.nix {
+    inherit pkgs lib stdenv;
+  };
   buildInputs = import ./build-support/build-inputs.nix {
     inherit pkgs lib stdenv enableX11 enableWayland;
   };
@@ -69,6 +72,7 @@ in
         wrapGAppsHook4
         blueprint-compiler
         libxml2 # for xmllint
+        pkgs.libxslt # for xsltproc, run by zig-gobject's translate-gir
         gettext
       ]
       ++ lib.optionals enableWayland [
@@ -81,6 +85,7 @@ in
     dontStrip = !strip;
 
     GI_TYPELIB_PATH = gi_typelib_path;
+    GIR_PATH = gir_path;
 
     dontSetZigDefaultFlags = true;
 

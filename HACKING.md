@@ -46,6 +46,15 @@ Building Ghostty from a Git checkout on Linux requires some additional
 dependencies:
 
 - `blueprint-compiler` (version 0.20.0 or newer)
+- `xsltproc` (usually packaged as `xsltproc` or `libxslt`)
+- The GObject Introspection (`.gir`) files of GTK 4, libadwaita and the
+  libraries under them, from which the build generates its GObject
+  bindings. Distributions usually install these with the libraries'
+  development packages, in `/usr/share/gir-1.0`. If yours are elsewhere,
+  set `GIR_PATH` to the directories holding them, separated by `:`.
+
+A source tarball from `zig build dist` already contains what these
+produce, so building from one needs none of them.
 
 ### macOS
 

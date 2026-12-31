@@ -6,8 +6,8 @@
     # glibc versions used by our dependencies from Nix are compatible with the
     # system glibc that the user is building for.
     #
-    # We are currently on nixpkgs-unstable to get Zig 0.16 for our package.nix,
-    # Gnome 50/Gtk 4.22, and fontconfig 2.18.
+    # We are currently on nixpkgs-unstable to get Zig 0.17 for our package.nix,
+    # Gnome 51/Gtk 4.24, and fontconfig 2.18.
     #
     nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
 
