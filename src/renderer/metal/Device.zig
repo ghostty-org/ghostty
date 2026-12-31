@@ -1,8 +1,7 @@
 //! The Metal device context.
 //!
 //! This holds the MTLDevice and metadata derived from it.
-//! The device is shared by all surface renderers; each renderer
-//! creates its own MTLCommandQueue.
+//! The device and its command queue are shared by all surface renderers.
 const Device = @This();
 
 const std = @import("std");
@@ -20,6 +19,12 @@ pub const Options = struct {};
 
 /// MTLDevice
 device: objc.Object,
+
+/// The one MTLCommandQueue every renderer submits to. Each renderer used to
+/// make its own, and a queue holds a few MB of driver memory even while its
+/// terminal is hidden and draws nothing. A queue is safe to use from several
+/// threads; command buffers from different terminals have no order to keep.
+queue: objc.Object,
 
 /// The default storage mode to use for resources created with our device.
 ///
@@ -47,6 +52,15 @@ pub fn init(alloc: std.mem.Allocator, options: Options) !*Device {
         else => if (device.getProperty(bool, "hasUnifiedMemory")) .shared else .managed,
     };
     const max_texture_size = queryMaxTextureSize(device);
+
+    // Room for every terminal's frames in flight (the default is 64
+    // command buffers per queue, and each renderer keeps up to 3).
+    const queue = device.msgSend(
+        objc.Object,
+        objc.sel("newCommandQueueWithMaxCommandBufferCount:"),
+        .{@as(c_ulong, 1024)},
+    );
+    errdefer queue.release();
     log.debug(
         "device properties default_storage_mode={} max_texture_size={}",
         .{ default_storage_mode, max_texture_size },
@@ -54,6 +68,7 @@ pub fn init(alloc: std.mem.Allocator, options: Options) !*Device {
 
     self.* = .{
         .device = device,
+        .queue = queue,
         .default_storage_mode = default_storage_mode,
         .max_texture_size = max_texture_size,
     };
@@ -61,6 +76,7 @@ pub fn init(alloc: std.mem.Allocator, options: Options) !*Device {
 }
 
 pub fn deinit(self: *Device, alloc: std.mem.Allocator) void {
+    self.queue.release();
     self.device.release();
     alloc.destroy(self);
 }

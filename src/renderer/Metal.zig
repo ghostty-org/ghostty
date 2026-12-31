@@ -65,9 +65,8 @@ pub fn init(
 
     _ = alloc;
 
-    // Create a MTLCommandQueue for our app-scoped MTLDevice.
-    const mtl_device = device.device;
-    const queue = mtl_device.msgSend(objc.Object, objc.sel("newCommandQueue"), .{});
+    // The app-scoped device's command queue, shared by all renderers.
+    const queue = device.queue.retain();
     errdefer queue.release();
 
     const ViewInfo = struct {
@@ -181,18 +180,27 @@ pub fn initShaders(
     alloc: Allocator,
     custom_shaders: []const [:0]const u8,
 ) !shaders.Shaders {
+    // Using an `*_srgb` pixel format makes Metal gamma encode
+    // the pixels written to it *after* blending, which means
+    // we get linear alpha blending rather than gamma-incorrect
+    // blending.
+    const pixel_format: mtl.MTLPixelFormat = if (self.blending.isLinear())
+        .bgra8unorm_srgb
+    else
+        .bgra8unorm;
+
+    // Without custom shaders every renderer uses the same built-in set.
+    if (custom_shaders.len == 0) return try shaders.shared(
+        alloc,
+        self.device.device,
+        pixel_format,
+    );
+
     return try shaders.Shaders.init(
         alloc,
         self.device.device,
         custom_shaders,
-        // Using an `*_srgb` pixel format makes Metal gamma encode
-        // the pixels written to it *after* blending, which means
-        // we get linear alpha blending rather than gamma-incorrect
-        // blending.
-        if (self.blending.isLinear())
-            mtl.MTLPixelFormat.bgra8unorm_srgb
-        else
-            mtl.MTLPixelFormat.bgra8unorm,
+        pixel_format,
     );
 }
 

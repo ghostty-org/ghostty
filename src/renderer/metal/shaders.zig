@@ -105,6 +105,10 @@ pub const Shaders = struct {
     /// of shaders it will just be ignored, to prevent double-free.
     defunct: bool = false,
 
+    /// A copy of a process-wide set (see `shared`): deinit only drops
+    /// this copy, the library and pipelines stay for the other renderers.
+    borrowed: bool = false,
+
     pub const uninit: Shaders = .{
         .library = undefined,
         .pipelines = undefined,
@@ -173,6 +177,7 @@ pub const Shaders = struct {
     pub fn deinit(self: *Shaders, alloc: Allocator) void {
         if (self.defunct) return;
         self.defunct = true;
+        if (self.borrowed) return;
 
         // Release our primary shaders
         inline for (pipeline_descs) |pipeline| {
@@ -189,6 +194,48 @@ pub const Shaders = struct {
         }
     }
 };
+
+/// The built-in shaders, one set per pixel format, shared by every renderer
+/// that has no custom shaders. Each renderer used to load its own library
+/// and build its own five pipelines, and keep them while it was hidden: a
+/// few MB of driver memory per terminal, for objects that are the same in
+/// all of them. Pipeline states are immutable and safe to use from several
+/// threads (MTLRenderPipelineState is Sendable), so one set serves all
+/// render threads. The sets live until the process exits.
+const SharedSets = struct {
+    var mutex: std.Io.Mutex = .init;
+    var device: ?objc.Object = null;
+    var linear: ?Shaders = null;
+    var plain: ?Shaders = null;
+};
+
+/// A borrowed copy of the shared set for this pixel format, made the first
+/// time. A device or pixel format the shared sets do not cover gets a
+/// set of its own, as before.
+pub fn shared(
+    alloc: Allocator,
+    device: objc.Object,
+    pixel_format: mtl.MTLPixelFormat,
+) !Shaders {
+    SharedSets.mutex.lockUncancelable(global.io());
+    defer SharedSets.mutex.unlock(global.io());
+
+    if (SharedSets.device) |d| {
+        if (d.value != device.value) return try .init(alloc, device, &.{}, pixel_format);
+    }
+    const slot: *?Shaders = switch (pixel_format) {
+        .bgra8unorm_srgb => &SharedSets.linear,
+        .bgra8unorm => &SharedSets.plain,
+        else => return try .init(alloc, device, &.{}, pixel_format),
+    };
+    if (slot.* == null) {
+        slot.* = try .init(alloc, device, &.{}, pixel_format);
+        if (SharedSets.device == null) SharedSets.device = device.retain();
+    }
+    var copy = slot.*.?;
+    copy.borrowed = true;
+    return copy;
+}
 
 /// The uniforms that are passed to our shaders.
 pub const Uniforms = extern struct {
