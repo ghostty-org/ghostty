@@ -99,8 +99,13 @@ extension Ghostty {
         /// Whether the belonging window is visible
         ///
         /// We track this to restore surface occlusion state
-        /// after this surface is dragged to another window
-        var isWindowVisible = false
+        /// after this surface is dragged to another window.
+        ///
+        /// It starts true because libghostty starts every surface as visible. A surface whose
+        /// window is never shown (a tab in the background, a session restored after a restart)
+        /// then still gets told that it is hidden, so it stops drawing and lets go of its
+        /// graphics memory (about 37 MB for a drawing terminal on the M4).
+        var isWindowVisible = true
 
         /// The configuration derived from the Ghostty config so we don't need to rely on references.
         @Published private(set) var derivedConfig: DerivedConfig

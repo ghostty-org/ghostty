@@ -1170,6 +1170,10 @@ class BaseTerminalController: NSWindowController,
 
         // Set our update overlay state
         updateOverlayIsVisible = defaultUpdateOverlayVisibility()
+
+        // A window that is made but not shown (a tab in the background) gets no occlusion change,
+        // so its surfaces learn here that they are hidden.
+        syncSurfaceTreeOcclusionState()
     }
 
     func defaultUpdateOverlayVisibility() -> Bool {
@@ -1256,6 +1260,8 @@ class BaseTerminalController: NSWindowController,
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        // A key window shows: its surfaces draw again, also if no occlusion change came.
+        syncSurfaceTreeOcclusionState()
         // If when we become key our first responder is the window itself, then we
         // want to move focus to our focused terminal surface. This works around
         // various weirdness with moving surfaces around.
