@@ -152,7 +152,7 @@ final class SBReviewList {
     }
 
     private func removeFiles(_ it: SBReviewItem) {
-        if let s = it.shot { try? FileManager.default.removeItem(atPath: Self.dir + "/" + s) }
+        if let s = it.shot { try? FileManager.default.removeItem(atPath: Self.dir + "/" + s); SBReviewShots.removeThumbnails(of: s) }
     }
 
     /// Add an item, or update the one the session already has for that page (same session and
@@ -411,10 +411,11 @@ final class SBReviewList {
         }
         if let d = it.doneBy { o["doneBy"] = d }
         if let s = it.ship { o["ship"] = s }
+        // The page gets the picture through sbreview:// (small copies for the cards); the command, its path.
         if forPage { if let s = Self.shotURL(it) { o["shot"] = s } }
+        else if let s = it.shot { o["shot"] = Self.dir + "/" + s }
         // Is the link's server up (SBReviewProbe)? For the page and for `switchboard review list`.
         if let srv = SBReviewProbe.shared.pageState(it.url) { o["srv"] = srv }
-        else if let s = it.shot { o["shot"] = Self.dir + "/" + s }
         o["feedback"] = (it.feedback ?? []).map { f -> [String: Any] in
             var x: [String: Any] = ["at": Int(f.at), "text": f.text, "sent": f.sent]
             if let v = f.video { x["video"] = v }

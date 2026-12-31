@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import WebKit
+import ImageIO
 
 /// The review list on screen (SBReviewList keeps it): every session's items in a pane on the left,
 /// next to the sidebar (⌘⇧L), or in a window of its own that floats over Switchboard's windows
@@ -277,23 +278,80 @@ final class SBReviewShots: NSObject, WKURLSchemeHandler {
         config.setURLSchemeHandler(shared, forURLScheme: "sbreview")
     }
 
+    /// Tasks WebKit stopped before their picture was ready (a thumbnail is made off the main thread).
+    private var stopped = Set<ObjectIdentifier>()
+    private let work = DispatchQueue(label: "switchboard.review.thumbs", qos: .userInitiated)
+
+    /// `?w=N`: a picture at most N pixels wide or high (cards show screenshots small). A page
+    /// decodes every picture at its full size: 80 screenshots of a Retina screen took about
+    /// 500 MB in the page and its GPU process; thumbnails take an eighth. They are kept in
+    /// review/.thumbs/ and made again when the screenshot is newer.
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url, url.host == "shot" else {
             task.didFailWithError(URLError(.fileDoesNotExist)); return
         }
         let name = url.lastPathComponent
         let path = SBPaths.data + "/review/" + name
-        guard !name.hasPrefix("."), !name.contains("/"), let data = FileManager.default.contents(atPath: path) else {
+        guard !name.hasPrefix("."), !name.contains("/"), FileManager.default.fileExists(atPath: path) else {
             task.didFailWithError(URLError(.fileDoesNotExist)); return
         }
-        let ext = (name as NSString).pathExtension.lowercased()
-        let mime = ["png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"][ext] ?? "application/octet-stream"
-        task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
-        task.didReceive(data)
-        task.didFinish()
+        let width = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .first { $0.name == "w" }?.value.flatMap(Int.init).map { min(max($0, 64), 4096) }
+        let id = ObjectIdentifier(task)
+        work.async {
+            let made = width.flatMap { Self.thumbnail(path, name: name, width: $0) }
+            let data = made ?? FileManager.default.contents(atPath: path)
+            let ext = made != nil ? "png" : (name as NSString).pathExtension.lowercased()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard self.stopped.remove(id) == nil else { return }
+                    guard let data else { task.didFailWithError(URLError(.fileDoesNotExist)); return }
+                    let mime = ["png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"][ext] ?? "application/octet-stream"
+                    task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
+                    task.didReceive(data)
+                    task.didFinish()
+                }
+            }
+        }
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        stopped.insert(ObjectIdentifier(task))
+    }
+
+    /// The small copies of a screenshot that is gone.
+    nonisolated static func removeThumbnails(of name: String) {
+        let dir = SBPaths.data + "/review/.thumbs", base = "-" + (name as NSString).deletingPathExtension + ".png"
+        for f in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where f.hasSuffix(base) {
+            try? FileManager.default.removeItem(atPath: dir + "/" + f)
+        }
+    }
+
+    /// The screenshot at most `width` pixels on its longer side, as PNG (nil: it is already that
+    /// small, or it cannot be read).
+    nonisolated static func thumbnail(_ path: String, name: String, width: Int) -> Data? {
+        let dir = SBPaths.data + "/review/.thumbs"
+        let out = dir + "/\(width)-" + (name as NSString).deletingPathExtension + ".png"
+        let fm = FileManager.default
+        let srcDate = (try? fm.attributesOfItem(atPath: path)[.modificationDate]) as? Date ?? .distantFuture
+        if let d = (try? fm.attributesOfItem(atPath: out)[.modificationDate]) as? Date, d >= srcDate,
+           let data = fm.contents(atPath: out) { return data }
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
+              max(w, h) > width else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceCreateThumbnailWithTransform: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: width]
+        guard let img = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let data = NSMutableData()
+        guard let dst = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dst, img, nil)
+        guard CGImageDestinationFinalize(dst) else { return nil }
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? (data as Data).write(to: URL(fileURLWithPath: out), options: .atomic)
+        return data as Data
+    }
 }
 
 /// The list's pane: its name, how many items wait on you, Float (or Dock) and Close, then the page.

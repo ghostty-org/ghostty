@@ -147,6 +147,8 @@
   const isSent = it => it.status === 'feedback';
   const waits = it => it.status === 'open' || (isSent(it) && isFrozen() && frozen.includes(it.id));
   const shotFile = it => it.shot ? decodeURIComponent(String(it.shot).split('/').pop()) : '';
+  // Cards show a small copy (a page holds every picture at its full size); the big view, the full one.
+  const thumb = it => String(it.shot).startsWith('sbreview:') ? it.shot + (expanded.has(it.id) ? '?w=1000' : '?w=600') : it.shot;
 
   function stateLine(it) {
     const p = pending[it.id];
@@ -188,7 +190,7 @@
   function bodyHTML(it, withSession) {
     if (view === 'pics') {
       const pic = it.shot
-        ? `<img class="it__shot" src="${esc(it.shot)}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`
+        ? `<img class="it__shot" src="${esc(thumb(it))}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`
         : `<div class="it__noshot" aria-hidden="true">${ICON[it.kind] || ''}</div>`;
       const more = expanded.has(it.id)
         ? `${optionsOf(it).rest ? `<p class="it__check open">${esc(optionsOf(it).rest)}</p>` : ''}`
@@ -220,7 +222,7 @@
     const opts = oo.opts.length ? optsHTML(it, false) : '';
     h += `<div class="it__foot${expanded.has(it.id) ? ' open' : ''}${chk ? '' : ' nocheck'}">${chk}${opts}<div class="it__meta">${meta.join('<span class="dot">·</span>')}</div><div class="it__acts">${acts.join('')}</div></div>`;
     // Full view, or an open card: its screenshot under it.
-    if ((view === 'full' || expanded.has(it.id)) && it.shot) h += `<img class="it__shot" src="${esc(it.shot)}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`;
+    if ((view === 'full' || expanded.has(it.id)) && it.shot) h += `<img class="it__shot" src="${esc(thumb(it))}" alt="Screenshot: ${esc(it.title)}" loading="lazy">`;
     return h;
   }
 
@@ -524,7 +526,7 @@
     if (D.zoom) { bridge('zoom', { files, i: shown.indexOf(img) }); return }
     const lb = document.createElement('div');   // an older Switchboard: inside the page
     lb.className = 'lb';
-    lb.innerHTML = `<img src="${esc(img.getAttribute('src'))}" alt="">`;
+    lb.innerHTML = `<img src="${esc(img.getAttribute('src').replace(/\?w=\d+$/, ''))}" alt="">`;
     lb.addEventListener('click', () => lb.remove());
     document.body.appendChild(lb);
     void art;
