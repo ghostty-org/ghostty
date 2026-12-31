@@ -48,10 +48,10 @@ const no_trailing_punctuation =
     \\(?<![,.])
 ;
 
-// A path can't end in sentence punctuation, except for the dots of a
-// `.` or `..` path segment.
+// A path can't end in sentence punctuation or a shell `&`, except for
+// the dots of a `.` or `..` path segment.
 const no_trailing_path_punctuation =
-    \\(?:(?<![:.;!?])|(?<=\/\.)(?!\.)|(?<=\/\.\.)(?!\.))
+    \\(?:(?<![:.;!?&])|(?<=\/\.)(?!\.)|(?<=\/\.\.)(?!\.))
 ;
 
 const dotted_path_lookahead =
@@ -68,11 +68,11 @@ const non_dotted_path_lookahead =
 ;
 
 const dotted_path_space_segments =
-    \\(?:(?<![:;!?]) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)[\w\-.~:\/?#@!$&*+;=%]*[\/.])*
+    \\(?:(?<![:;!?&]) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)[\w\-.~:\/?#@!$&*+;=%]*[\/.])*
 ;
 
 const any_path_space_segments =
-    \\(?:(?<![:;!?]) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)[\w\-.~:\/?#@!$&*+;=%]+)*
+    \\(?:(?<![:;!?&]) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)[\w\-.~:\/?#@!$&*+;=%]+)*
 ;
 
 // Branch 1: URLs with explicit schemes (http, mailto, ftp, etc.).
@@ -539,6 +539,22 @@ test "url regex" {
         .{
             .input = "ls ~/.",
             .expect = "~/.",
+        },
+        // over-match cases:
+        // Trailing period after space should not be included
+        .{
+            .input = "/tmp/ping.txt now.",
+            .expect = "/tmp/ping.txt",
+        },
+        // Trailing period directly on path should not be included
+        .{
+            .input = "/tmp/foo/ping.txt.",
+            .expect = "/tmp/foo/ping.txt",
+        },
+        // Shell operators should not be part of the path
+        .{
+            .input = "/tmp/foo && mv /tmp/bar",
+            .expect = "/tmp/foo",
         },
     };
 
