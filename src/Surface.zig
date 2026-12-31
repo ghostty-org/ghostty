@@ -4970,6 +4970,29 @@ fn scrollToBottom(self: *Surface) !void {
     try self.queueRender();
 }
 
+/// Returns true if the screen has scrollback history that can be scrolled.
+/// Alternate screens and screens with scrollback disabled have `total == len`.
+fn hasScrollback(screen: *terminal.Screen) bool {
+    const sb = screen.pages.scrollbar();
+    return sb.total > sb.len;
+}
+
+/// Queue a viewport scroll on the IO thread if the active screen has scrollback.
+/// Returns true if the scroll was queued, false if there is no scrollback.
+fn queueScrollViewport(
+    self: *Surface,
+    behavior: terminal.Terminal.ScrollViewport,
+) bool {
+    {
+        self.renderer_state.mutex.lockUncancelable(global.io());
+        defer self.renderer_state.mutex.unlock(global.io());
+        if (!hasScrollback(self.io.terminal.screens.active)) return false;
+    }
+
+    self.queueIo(.{ .scroll_viewport = behavior }, .unlocked);
+    return true;
+}
+
 fn hideMouse(self: *Surface) void {
     if (self.mouse.hidden) return;
     self.mouse.hidden = true;
@@ -5422,23 +5445,16 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             }, .unlocked);
         },
 
-        .scroll_to_top => {
-            self.queueIo(.{
-                .scroll_viewport = .{ .top = {} },
-            }, .unlocked);
-        },
+        .scroll_to_top => return self.queueScrollViewport(.{ .top = {} }),
 
-        .scroll_to_bottom => {
-            self.queueIo(.{
-                .scroll_viewport = .{ .bottom = {} },
-            }, .unlocked);
-        },
+        .scroll_to_bottom => return self.queueScrollViewport(.{ .bottom = {} }),
 
         .scroll_to_row => |n| {
             {
                 self.renderer_state.mutex.lockUncancelable(global.io());
                 defer self.renderer_state.mutex.unlock(global.io());
                 const t: *terminal.Terminal = self.renderer_state.terminal;
+                if (!hasScrollback(t.screens.active)) return false;
                 t.screens.active.scroll(.{ .row = n });
             }
 
@@ -5449,6 +5465,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             {
                 self.renderer_state.mutex.lockUncancelable(global.io());
                 defer self.renderer_state.mutex.unlock(global.io());
+                if (!hasScrollback(self.io.terminal.screens.active)) return false;
                 const sel = self.io.terminal.screens.active.selection orelse return false;
                 const tl = sel.topLeft(self.io.terminal.screens.active);
                 self.io.terminal.screens.active.scroll(.{ .pin = tl });
@@ -5459,31 +5476,21 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
 
         .scroll_page_up => {
             const rows: isize = @intCast(self.size.grid().rows);
-            self.queueIo(.{
-                .scroll_viewport = .{ .delta = -1 * rows },
-            }, .unlocked);
+            return self.queueScrollViewport(.{ .delta = -1 * rows });
         },
 
         .scroll_page_down => {
             const rows: isize = @intCast(self.size.grid().rows);
-            self.queueIo(.{
-                .scroll_viewport = .{ .delta = rows },
-            }, .unlocked);
+            return self.queueScrollViewport(.{ .delta = rows });
         },
 
         .scroll_page_fractional => |fraction| {
             const rows: f32 = @floatFromInt(self.size.grid().rows);
             const delta: isize = @intFromFloat(@trunc(fraction * rows));
-            self.queueIo(.{
-                .scroll_viewport = .{ .delta = delta },
-            }, .unlocked);
+            return self.queueScrollViewport(.{ .delta = delta });
         },
 
-        .scroll_page_lines => |lines| {
-            self.queueIo(.{
-                .scroll_viewport = .{ .delta = lines },
-            }, .unlocked);
-        },
+        .scroll_page_lines => |lines| return self.queueScrollViewport(.{ .delta = lines }),
 
         .jump_to_prompt => |delta| {
             self.queueIo(.{
@@ -6802,4 +6809,188 @@ test "promptClickRelativeRow" {
         );
         try testing.expectEqual(case.expected, promptClickRelativeRow(&pages, prompt, click));
     }
+}
+
+fn initScrollTestSurface(
+    alloc: Allocator,
+    mutex: *std.Io.Mutex,
+    opts: terminal.Terminal.Options,
+) !*Surface {
+    const surface = try alloc.create(Surface);
+    errdefer alloc.destroy(surface);
+
+    surface.readonly = false;
+    surface.size = .{
+        .screen = .{
+            .width = @as(u32, opts.cols) * 10,
+            .height = @as(u32, opts.rows) * 10,
+        },
+        .cell = .{ .width = 10, .height = 10 },
+        .padding = .{},
+    };
+
+    surface.io.terminal = try .init(std.testing.io, alloc, opts);
+    errdefer surface.io.terminal.deinit(alloc);
+
+    surface.io.mailbox = try .initSPSC(alloc);
+    errdefer surface.io.mailbox.deinit(alloc);
+
+    surface.renderer_thread.wakeup = try global.xev.Async.init();
+    errdefer surface.renderer_thread.wakeup.deinit();
+
+    surface.renderer_state.mutex = mutex;
+    surface.renderer_state.terminal = &surface.io.terminal;
+    return surface;
+}
+
+fn deinitScrollTestSurface(alloc: Allocator, surface: *Surface) void {
+    surface.renderer_thread.wakeup.deinit();
+    surface.io.mailbox.deinit(alloc);
+    surface.io.terminal.deinit(alloc);
+    alloc.destroy(surface);
+}
+
+test "performBindingAction: scroll actions require scrollback" {
+    // performBindingAction references apprt methods that apprt.none omits.
+    if (comptime apprt.runtime == apprt.none) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    const all_scroll_actions = [_]input.Binding.Action{
+        .scroll_to_top,
+        .scroll_to_bottom,
+        .{ .scroll_to_row = 0 },
+        .scroll_to_selection,
+        .scroll_page_up,
+        .scroll_page_down,
+        .{ .scroll_page_fractional = -0.5 },
+        .{ .scroll_page_lines = -3 },
+    };
+
+    var mutex: std.Io.Mutex = .init;
+    const surface = try initScrollTestSurface(alloc, &mutex, .{
+        .cols = 80,
+        .rows = 5,
+    });
+    defer deinitScrollTestSurface(alloc, surface);
+
+    // Primary screen with no history yet: all scroll actions return false
+    // and nothing is queued to the IO mailbox.
+    for (all_scroll_actions) |action| {
+        try testing.expect(!try surface.performBindingAction(action));
+        try testing.expectEqual(null, surface.io.mailbox.spsc.queue.pop(global.io()));
+    }
+
+    // Grow scrollback history on primary screen.
+    for (0..10) |_| try surface.io.terminal.linefeed();
+
+    // Queued scroll actions return true and enqueue the expected viewport scroll
+    // without mutating the viewport synchronously.
+    const queued_cases = [_]struct {
+        action: input.Binding.Action,
+        expected: terminal.Terminal.ScrollViewport,
+    }{
+        .{ .action = .scroll_to_top, .expected = .{ .top = {} } },
+        .{ .action = .scroll_to_bottom, .expected = .{ .bottom = {} } },
+        .{ .action = .scroll_page_up, .expected = .{ .delta = -5 } },
+        .{ .action = .scroll_page_down, .expected = .{ .delta = 5 } },
+        .{ .action = .{ .scroll_page_fractional = -0.5 }, .expected = .{ .delta = -2 } },
+        .{ .action = .{ .scroll_page_lines = -3 }, .expected = .{ .delta = -3 } },
+    };
+    for (queued_cases) |case| {
+        try testing.expect(try surface.performBindingAction(case.action));
+        const msg = surface.io.mailbox.spsc.queue.pop(global.io()) orelse
+            return error.TestExpectedMessage;
+        try testing.expectEqual(
+            termio.Message{ .scroll_viewport = case.expected },
+            msg,
+        );
+    }
+    try testing.expectEqual(null, surface.io.mailbox.spsc.queue.pop(global.io()));
+    try testing.expect(surface.io.terminal.screens.active.pages.scrollbar().offset > 0);
+
+    // scroll_to_row succeeds synchronously and updates viewport offset.
+    try testing.expect(try surface.performBindingAction(.{ .scroll_to_row = 0 }));
+    try testing.expectEqual(@as(usize, 0), surface.io.terminal.screens.active.pages.scrollbar().offset);
+    try testing.expectEqual(null, surface.io.mailbox.spsc.queue.pop(global.io()));
+
+    // scroll_to_selection returns false without a selection, and true with one.
+    surface.io.terminal.scrollViewport(.{ .bottom = {} });
+    try testing.expect(surface.io.terminal.screens.active.pages.scrollbar().offset > 0);
+    try testing.expect(!try surface.performBindingAction(.scroll_to_selection));
+    {
+        const screen = surface.io.terminal.screens.active;
+        try screen.select(terminal.Selection.init(
+            screen.pages.pin(.{ .screen = .{ .x = 0, .y = 0 } }).?,
+            screen.pages.pin(.{ .screen = .{ .x = 4, .y = 0 } }).?,
+            false,
+        ));
+    }
+    try testing.expect(try surface.performBindingAction(.scroll_to_selection));
+    try testing.expectEqual(@as(usize, 0), surface.io.terminal.screens.active.pages.scrollbar().offset);
+
+    // Switch to alternate screen (even with a selection): all scroll actions return false.
+    _ = try surface.io.terminal.switchScreen(.alternate);
+    {
+        const screen = surface.io.terminal.screens.active;
+        try screen.select(terminal.Selection.init(
+            screen.pages.pin(.{ .active = .{ .x = 0, .y = 0 } }).?,
+            screen.pages.pin(.{ .active = .{ .x = 4, .y = 0 } }).?,
+            false,
+        ));
+    }
+    for (all_scroll_actions) |action| {
+        try testing.expect(!try surface.performBindingAction(action));
+        try testing.expectEqual(null, surface.io.mailbox.spsc.queue.pop(global.io()));
+    }
+
+    // Primary screen with scrollback disabled (max_scrollback_bytes = 0).
+    var mutex_no_sb: std.Io.Mutex = .init;
+    const surface_no_sb = try initScrollTestSurface(alloc, &mutex_no_sb, .{
+        .cols = 80,
+        .rows = 5,
+        .max_scrollback_bytes = 0,
+    });
+    defer deinitScrollTestSurface(alloc, surface_no_sb);
+    for (0..10) |_| try surface_no_sb.io.terminal.linefeed();
+    for (all_scroll_actions) |action| {
+        try testing.expect(!try surface_no_sb.performBindingAction(action));
+        try testing.expectEqual(null, surface_no_sb.io.mailbox.spsc.queue.pop(global.io()));
+    }
+}
+
+test "performBindingAction: scroll actions preserve IO queue order" {
+    // performBindingAction references apprt methods that apprt.none omits.
+    if (comptime apprt.runtime == apprt.none) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var mutex: std.Io.Mutex = .init;
+    const surface = try initScrollTestSurface(alloc, &mutex, .{
+        .cols = 80,
+        .rows = 5,
+    });
+    defer deinitScrollTestSurface(alloc, surface);
+
+    for (0..10) |_| try surface.io.terminal.linefeed();
+
+    // Chaining jump_to_prompt with scroll_page_lines must queue both in order
+    // so the IO thread applies the jump before the relative scroll offset.
+    try testing.expect(try surface.performBindingAction(.{ .jump_to_prompt = -1 }));
+    try testing.expect(try surface.performBindingAction(.{ .scroll_page_lines = -1 }));
+
+    const first = surface.io.mailbox.spsc.queue.pop(global.io()) orelse
+        return error.TestExpectedMessage;
+    try testing.expectEqual(termio.Message{ .jump_to_prompt = -1 }, first);
+
+    const second = surface.io.mailbox.spsc.queue.pop(global.io()) orelse
+        return error.TestExpectedMessage;
+    try testing.expectEqual(
+        termio.Message{ .scroll_viewport = .{ .delta = -1 } },
+        second,
+    );
+
+    try testing.expectEqual(null, surface.io.mailbox.spsc.queue.pop(global.io()));
 }
