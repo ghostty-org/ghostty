@@ -37,9 +37,20 @@ enum SBPaths {
 enum SBLogins {
     static let base = ["~/.claude", "~/.claude-ccl", "~/.claude-ccm"]
     private static var dirsRead: (at: Date?, list: [String]) = (nil, base)
+    /// When logins.json's time was last looked at: at most once a second. The sidebar asks for
+    /// the logins for each of its rows, and a file check for each was 3% of the main thread.
+    private static var dirsCheckedAt: Double = 0
     private static let dirsLock = NSLock()
+    /// Look at logins.json at the next ask (a phone that connects gets the newest list).
+    static func refresh() {
+        dirsLock.lock(); defer { dirsLock.unlock() }
+        dirsCheckedAt = 0
+    }
     static var dirs: [String] {
         dirsLock.lock(); defer { dirsLock.unlock() }
+        let t = Date().timeIntervalSince1970
+        if t - dirsCheckedAt < 1 { return dirsRead.list }
+        dirsCheckedAt = t
         let path = SBPaths.data + "/logins.json"
         let at = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
         if at == dirsRead.at { return dirsRead.list }

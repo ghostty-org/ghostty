@@ -1389,9 +1389,31 @@ final class Switchboard {
     /// The session a name in a transcript means (as `switchboard send` finds it): its name, else
     /// a key or the start of one. The open one first, then the newest.
     func sessionKey(named n: String) -> String? {
+        if let memo = namesMemo {
+            if let hit = memo[n] { return hit }
+            let k = findSessionKey(named: n)
+            namesMemo?[n] = .some(k)
+            return k
+        }
+        return findSessionKey(named: n)
+    }
+
+    /// While the pages' data is built: the sessions by their name in lower case, and the names
+    /// already looked up. Each topic of each row asks for the session its work went to; a walk
+    /// through every session for each was 4% of the main thread. Nil outside a build.
+    private var namesMemo: [String: String?]?
+    private var namesIndex: [String: [SBEntry]]?
+
+    private func findSessionKey(named n: String) -> String? {
         let low = n.lowercased()
         let all = reg.sessions.values
-        let hits = all.filter { ($0.name ?? "").lowercased() == low }
+        let hits: [SBEntry]
+        if namesMemo != nil {
+            if namesIndex == nil { namesIndex = Dictionary(grouping: all) { ($0.name ?? "").lowercased() } }
+            hits = namesIndex?[low] ?? []
+        } else {
+            hits = all.filter { ($0.name ?? "").lowercased() == low }
+        }
         let pick = hits.isEmpty ? all.filter { n.count >= 6 && ($0.key.hasPrefix(n) || $0.key.split(separator: ":").last.map { $0.hasPrefix(n) } == true) } : hits
         return pick.sorted { a, b in a.isOpen != b.isOpen ? a.isOpen : (a.last_activity ?? 0) > (b.last_activity ?? 0) }.first?.key
     }
@@ -1578,7 +1600,12 @@ final class Switchboard {
 
     func payloadObject() -> [String: Any] {
         prKeys = []
-        defer { SBPRs.refresh(Array(prKeys)) }
+        namesMemo = [:]
+        defer {
+            namesMemo = nil
+            namesIndex = nil
+            SBPRs.refresh(Array(prKeys))
+        }
         // A session that never did anything (closed right away) counts from when it closed or began,
         // so it is not the first to drop off a long list.
         let when = { (e: SBEntry) in e.last_activity ?? e.closed_at ?? e.first_seen ?? 0 }

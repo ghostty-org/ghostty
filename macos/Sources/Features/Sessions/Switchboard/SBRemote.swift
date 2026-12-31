@@ -455,6 +455,7 @@ final class SBRemote {
     static let version = 3
 
     private func welcome(_ p: Person, for c: Client) -> [String: Any] {
+        SBLogins.refresh()
         let logins = SBLogins.dirs.map { ["d": $0, "lg": SBLogins.short($0), "email": SBLogins.email($0)] }
         // The agents whose conversation this Mac sends, and the agents the phone may start.
         let agents = [["a": "claude", "n": "Claude"]] + ["codex", "grok", "agy"].compactMap { a in
