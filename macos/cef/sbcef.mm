@@ -468,6 +468,7 @@ static NSString* const kSBResync = @"SBCefResync";
 
 - (void)viewWillMoveToWindow:(NSWindow*)newWindow {
   [super viewWillMoveToWindow:newWindow];
+  if (newWindow != self.window) [self sendMouseExit];
   NSNotificationCenter* nc = NSNotificationCenter.defaultCenter;
   NSArray* names = @[ NSWindowDidChangeOcclusionStateNotification, NSWindowDidBecomeKeyNotification,
                       NSWindowDidBecomeMainNotification ];
@@ -481,6 +482,7 @@ static NSString* const kSBResync = @"SBCefResync";
   if (self.window) {
     [self createBrowserIfNeeded];
     [self resyncVisibility];
+    [self rehoverSoon];
   }
 }
 - (void)windowChanged:(NSNotification*)n {
@@ -536,6 +538,64 @@ static NSString* const kSBResync = @"SBCefResync";
 - (void)didAddSubview:(NSView*)v {
   [super didAddSubview:v];
   [self fitSubviews];
+  [self rehoverSoon];
+}
+// Hover. Chromium's page view hears about the mouse from its tracking area, and AppKit sends a
+// tracking area an exit only when the pointer leaves it, and an enter only when the pointer comes
+// in. Moving the page between places (Bigger and Smaller: the page view leaves the window and
+// joins it again in its new place) does neither: the page view gets no exit when it leaves, and
+// when it comes back with the pointer already inside or already outside, AppKit takes that as
+// the start state and sends nothing. So the page kept the hover of the row it had under the
+// pointer before the move, also with the pointer then on another pane, and the row now under the
+// pointer showed no hover until the pointer moved (Calvin's screen recording, 2026-12-30, build
+// 297: Inbox rows on Capture). Chromium itself sends an exit only when its view is hidden. So
+// this view tells the page: an exit when it leaves its window, and an enter and a move where the
+// pointer is when it is back in place (Chromium ignores the move in a window that is not in
+// front, as it does a real one).
+- (NSView*)renderView {
+  Class cls = NSClassFromString(@"RenderWidgetHostViewCocoa");
+  if (!cls) return nil;
+  NSMutableArray<NSView*>* stack = [NSMutableArray arrayWithArray:self.subviews];
+  while (stack.count) {
+    NSView* v = stack.lastObject;
+    [stack removeLastObject];
+    if ([v isKindOfClass:cls]) return v;
+    [stack addObjectsFromArray:v.subviews];
+  }
+  return nil;
+}
+- (NSEvent*)mouseEventOfType:(NSEventType)type inWindow:(NSWindow*)w {
+  NSPoint p = w.mouseLocationOutsideOfEventStream;
+  NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+  if (type == NSEventTypeMouseMoved)
+    return [NSEvent mouseEventWithType:type location:p modifierFlags:NSEvent.modifierFlags timestamp:now
+                          windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+  return [NSEvent enterExitEventWithType:type location:p modifierFlags:NSEvent.modifierFlags timestamp:now
+                            windowNumber:w.windowNumber context:nil eventNumber:0 trackingNumber:0 userData:nil];
+}
+- (void)sendMouseExit {
+  NSWindow* w = self.window;
+  NSView* rv = [self renderView];
+  if (!w || !rv || NSEvent.pressedMouseButtons) return;
+  [rv mouseExited:[self mouseEventOfType:NSEventTypeMouseExited inWindow:w]];
+}
+- (void)rehoverSoon {
+  // After the layout of the new place, and after the page's view read its visibility again.
+  __weak SBCefHostView* weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    [weakSelf rehover];
+  });
+}
+- (void)rehover {
+  NSWindow* w = self.window;
+  NSView* rv = [self renderView];
+  if (!w || !rv || rv.isHiddenOrHasHiddenAncestor || NSEvent.pressedMouseButtons) return;
+  // Only when the pointer is on this window (not on a window in front of it, or another tab's).
+  if ([NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] != w.windowNumber) return;
+  NSPoint p = [rv convertPoint:w.mouseLocationOutsideOfEventStream fromView:nil];
+  if (!NSPointInRect(p, rv.visibleRect)) return;
+  [rv mouseEntered:[self mouseEventOfType:NSEventTypeMouseEntered inWindow:w]];
+  [rv mouseMoved:[self mouseEventOfType:NSEventTypeMouseMoved inWindow:w]];
 }
 - (void)setFrameSize:(NSSize)size {
   [super setFrameSize:size];
