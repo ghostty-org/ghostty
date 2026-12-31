@@ -1317,6 +1317,10 @@ final class SessionsAPI {
                 if req.json["reset_opened"] as? Bool == true { SessionsLinkOpener.lastOpened = [] }
                 let b = panes.browser(ws, create: true)!
                 for u in req.json["open"] as? [String] ?? [] { if let url = URL(string: u) { panes.open(url, session: ws) } }
+                // {"open_card": [url]}: as a review card opens it (its note at the bottom).
+                for u in req.json["open_card"] as? [String] ?? [] {
+                    if let url = URL(string: u) { SessionBrowser.nextOpenFromReview = url; panes.open(url, session: ws) }
+                }
                 if let n = req.json["note"] as? String { b.setNote(n, fromHelper: true) }
                 if let y = req.json["you"] as? String { b.noteYou = y }
                 if let f = req.json["fold"] as? Bool { b.noteFolded = f; b.noteShown = true }

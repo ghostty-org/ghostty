@@ -140,11 +140,16 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
             // session that does not run is not started for it: the page opens in the browser in front.
             guard let k = body["k"] as? String, let s = body["url"] as? String, let url = URL(string: s) else { return }
             let key = list.currentKey(k)
+            // The note goes under the cards, not over them (SessionBrowser.noteBottom).
             if SBReviewList.frontKey() == key || !running(key) {
+                SessionBrowser.nextOpenFromReview = url
                 SessionsLinkOpener.open(url)
             } else {
                 open(key)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { SessionsLinkOpener.open(url) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    SessionBrowser.nextOpenFromReview = url
+                    SessionsLinkOpener.open(url)
+                }
             }
         case "answer":
             // An option on a card (A, B…): the answer goes to its session, as a reply goes.

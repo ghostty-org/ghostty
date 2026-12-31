@@ -61,11 +61,13 @@ Commands (each takes --json for machine-readable output):
       [--login NAME] --name NAME [--column COL] "first message" | -
                                    start a new session; it shows in the sidebar and on the Board
   machines                         each machine: does it answer, load, free memory, sessions, notes
-  review add --title T [--url U] [--check TEXT] [--shot PNG] [--kind review|decision|planned|working]
-             [--ship]              put an item on the review list for this session (prints its id;
+  review add --title T [--url U] [--check TEXT] [--note TEXT] [--shot PNG]
+             [--kind review|decision|planned|working] [--ship]
+                                   put an item on the review list for this session (prints its id;
                                    the same url again updates that item and opens it again).
+                                   --note: more for the sticky note on the page, never the check again
                                    --ship: there is a code change to ship, so the card has Ship it
-  review update ID [--title …] [--url …] [--check …] [--shot …] [--kind …] [--ship|--no-ship] [--reopen]
+  review update ID [--title …] [--url …] [--check …] [--note …] [--shot …] [--kind …] [--ship|--no-ship] [--reopen]
   review done ID | reopen ID | rm ID
   review list [--all]              this session's items, with the checks and feedback from Switchboard
   review clear [--done]            take this session's items (or only the checked-off ones) away
@@ -592,7 +594,7 @@ def read_shot(a):
 
 
 def review_fields(a, body):
-    for name in ("title", "url", "check", "kind", "ship"):
+    for name in ("title", "url", "check", "note", "kind", "ship"):
         v = getattr(a, name, None)
         if v is not None:
             body[name] = v
@@ -618,6 +620,8 @@ def review_line(it, name=None):
         lines.append("    url: %s" % it["url"])
     if it.get("check"):
         lines.append("    check: %s" % one_line(it["check"]))
+    if it.get("note"):
+        lines.append("    note: %s" % one_line(it["note"]))
     if it.get("shot"):
         lines.append("    screenshot: yes")
     if it.get("ship"):
@@ -830,6 +834,9 @@ def parser():
         r.add_argument("--title", required=new, help="what it is, in a few words")
         r.add_argument("--url", help="the page to look at (opens in the session's browser)")
         r.add_argument("--check", help="what to check there (the Review: line)")
+        r.add_argument("--note", help="more for the sticky note on the page: only what the card does not say "
+                                      "(the note never shows the check again). No --note: no sticky note"
+                                      + ("" if new else "; \"\" takes it away"))
         r.add_argument("--shot", metavar="PATH", help="a screenshot (PNG or JPEG) of the thing")
         r.add_argument("--shot-b64", help=argparse.SUPPRESS)
         r.add_argument("--kind", choices=["review", "decision", "planned", "working"],

@@ -103,6 +103,12 @@ final class SessionBrowser: ObservableObject {
     }
     @Published var noteFolded = false { didSet { if noteFolded != oldValue { changed() } } }
     @Published var notePos: CGPoint?
+    /// The page came from a card of the review list: the note's first place is at the bottom, under
+    /// the cards, not over them (Calvin, 2026-12-31: "when I click to open one of these cards and
+    /// open it in the browser, then move the Post-it note down below").
+    @Published var noteBottom = false
+    /// The link a review card opens next (SBReviewPane sets it just before it opens the link).
+    static var nextOpenFromReview: URL?
     /// Where the note shows now (its place after it is kept inside the window), for a drag.
     var noteShownAt = CGPoint.zero
     /// The tallest the note gets: 40% of the window it is in. Its text scrolls past that.
@@ -171,6 +177,10 @@ final class SessionBrowser: ObservableObject {
     /// it again (the session opens it again after a change).
     func open(_ link: URL, show: Bool = true) {
         if show { setHidden(false) }   // a new link shows the browser again (in Bigger if it was)
+        let fromCard = Self.nextOpenFromReview.map { Self.samePage($0, link) } ?? false
+        Self.nextOpenFromReview = nil
+        if fromCard { notePos = nil }   // a card puts the note at its first place: the bottom
+        if fromCard != noteBottom { noteBottom = fromCard }
         let (url, phone) = Self.phoneMark(link)
         if let same = tab(for: url) {
             if show { front = same }
@@ -216,6 +226,9 @@ final class SessionBrowser: ObservableObject {
     /// like three things I need to review … bullet, bullet, bullet"). The conversation may get it a
     /// moment after the link opened: look again every 3 seconds, for 30 seconds. A note the session
     /// gave with switchboard-open --note stays.
+    ///
+    /// A page the session put on the review list takes its note from that item instead: only its
+    /// --note, never its check, which the card already shows. No --note: no note.
     func fillReview(_ page: DocPage) {
         guard let link = page.openedURL else { return }
         page.reviewGen += 1
@@ -223,6 +236,7 @@ final class SessionBrowser: ObservableObject {
         Task { @MainActor [weak self, weak page] in
             for _ in 0..<11 {
                 guard let page, page.reviewGen == gen, !page.noteFromHelper else { return }
+                if let it = self?.reviewItem(for: link) { self?.useItemNote(it, on: page); return }
                 if let e = Switchboard.shared.entry(key), let r = await SBReview.review(for: link, entry: e) {
                     guard page.reviewGen == gen, !page.noteFromHelper else { return }
                     if r.makesNote, page.noteAgent != r.note { self?.setNote(r.note, on: page) }
@@ -230,6 +244,45 @@ final class SessionBrowser: ObservableObject {
                 }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
+        }
+    }
+
+    /// This session's review item for a page (the newest, when there are more).
+    func reviewItem(for url: URL) -> SBReviewItem? {
+        let list = SBReviewList.shared
+        return list.items.filter { it in
+            guard let s = it.url, let u = URL(string: s) else { return false }
+            return (it.k == key || list.currentKey(it.k) == key) && Self.samePage(Self.phoneMark(u).0, url)
+        }.max { $0.updated < $1.updated }
+    }
+
+    /// The note of a page from its review item: the item's note, or none. Your own words stay.
+    func useItemNote(_ it: SBReviewItem, on page: DocPage) {
+        guard !page.noteFromHelper else { return }
+        page.reviewGen += 1   // a look for a Review line that still runs stops
+        let n = (it.note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !n.isEmpty {
+            let text = SBReview.bulleted(n)
+            guard page.noteAgent != text || !page.noteShown else { return }
+            page.noteAgent = text
+            page.noteAt = Date().timeIntervalSince1970
+            page.noteShown = true
+            noteFolded = false
+        } else {
+            guard !page.noteAgent.isEmpty else { return }
+            page.noteAgent = ""
+            if page.noteYou.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { page.noteShown = false }
+        }
+        noteChanged()
+    }
+
+    /// A review item was added or changed: the open tabs of its page show its note.
+    func reviewItemChanged(_ it: SBReviewItem) {
+        guard it.k == key || SBReviewList.shared.currentKey(it.k) == key,
+              let s = it.url, let u = URL(string: s) else { return }
+        let url = Self.phoneMark(u).0
+        for page in tabs where Self.samePage(page.url, url) || Self.samePage(page.openedURL, url) {
+            if let newest = reviewItem(for: url), newest.id == it.id { useItemNote(it, on: page) }
         }
     }
 
@@ -827,6 +880,11 @@ final class BrowserStore {
 // MARK: - All sessions' browsers
 
 extension SessionsDocPanes {
+    /// A review item was added or changed: its session's browser shows its note on its page.
+    func reviewItemChanged(_ it: SBReviewItem) {
+        for b in browsers.values { b.reviewItemChanged(it) }
+    }
+
     /// The browser of a session. `create: false` gives one only when it has saved tabs or a note.
     func browser(_ ws: String, create: Bool) -> SessionBrowser? {
         if let b = browsers[ws] { return b }
@@ -1911,7 +1969,7 @@ final class BrowserPageHolder: NSView {
     }
 
     /// The note at its place from the page's top left corner (first: just left of the page, near
-    /// its top; in a window of its own: the window's top left corner). It goes anywhere in the
+    /// its top, or at the window's bottom for a page from a review card; in a window of its own: the window's top left corner). It goes anywhere in the
     /// window, over the terminal and the sidebar too (Calvin, 2026-11-30: "I can't move it out past
     /// here"); only its title bar must stay inside, so you can always take it again.
     private func placeNote() {
@@ -1922,12 +1980,14 @@ final class BrowserPageHolder: NSView {
         let page = convert(bounds, to: top)
         let area = content.convert(content.bounds, to: top)
         let w = SessionBrowser.noteWidth, h = min(note.fittingSize.height, maxH)
-        let off = browser.notePos ?? (browser.popped ? CGPoint(x: 12, y: 12) : CGPoint(x: -(w + 10), y: 16))
+        let pageTop = top.isFlipped ? page.minY : page.maxY, areaTop = top.isFlipped ? area.minY : area.maxY
+        let fromTop = abs(pageTop - areaTop)
+        // From a review card: at the bottom of the window, under the cards.
+        let firstY = browser.noteBottom ? area.height - 16 - h - fromTop : 16
+        let off = browser.notePos ?? (browser.popped ? CGPoint(x: 12, y: 12) : CGPoint(x: -(w + 10), y: firstY))
         // Inside the window, 4 points from its edges, while the window is big enough for the whole
         // note; when it is not, the note goes past the bottom edge, never past the top.
         let left = max(area.minX + 4 - page.minX, min(off.x, area.maxX - 4 - w - page.minX))
-        let pageTop = top.isFlipped ? page.minY : page.maxY, areaTop = top.isFlipped ? area.minY : area.maxY
-        let fromTop = abs(pageTop - areaTop)
         let down = max(4 - fromTop, min(off.y, max(4, area.height - 4 - h) - fromTop))
         browser.noteShownAt = CGPoint(x: left, y: down)
         let y = top.isFlipped ? pageTop + down : pageTop - down - h

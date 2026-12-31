@@ -31,6 +31,11 @@ struct SBReviewItem: Codable {
     var url: String?
     /// What to check there.
     var check: String?
+    /// More for the sticky note on the page (`--note`): what the card does not already say. The
+    /// note never repeats the check (Calvin, 2026-12-31: "make sure the Post-it note doesn't …
+    /// double-repeat what's already on the task itself … the session, when it creates the thing
+    /// with the card … can also put additional stuff on a Post-it … This should be the same system").
+    var note: String?
     /// The screenshot's file name in review/.
     var shot: String?
     /// review | decision | planned | working (working: in progress)
@@ -165,6 +170,7 @@ final class SBReviewList {
             var it = items[i]
             it.title = title
             if let c = Self.clean(j["check"], 2000) { it.check = c }
+            if let n = j["note"] as? String { it.note = Self.clean(n, 2000) }
             if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
             if let b = j["ship"] as? Bool { it.ship = b }
             it.kind = kind
@@ -179,11 +185,13 @@ final class SBReviewList {
             }
             items[i] = it
             save()
+            SessionsDocPanes.shared.reviewItemChanged(it)
             return (it, nil, true)
         }
         let id = newID()
         var it = SBReviewItem(id: id, k: k, title: title, url: url, check: Self.clean(j["check"], 2000), shot: nil,
                               kind: kind, status: "open", created: now, updated: now, doneBy: nil, feedback: nil)
+        it.note = Self.clean(j["note"], 2000)
         if let o = Self.options(j["options"]), !o.isEmpty { it.options = o }
         if let b = j["ship"] as? Bool { it.ship = b }
         if let b = j["shot"] as? String, !b.isEmpty {
@@ -193,17 +201,19 @@ final class SBReviewList {
         }
         items.append(it)
         save()
+        SessionsDocPanes.shared.reviewItemChanged(it)
         return (it, nil, false)
     }
 
-    /// Change an item's title, url, check, kind, ship or screenshot. `reopen`: open again (another look).
-    /// "" for url, check or shot takes it away.
+    /// Change an item's title, url, check, note, kind, ship or screenshot. `reopen`: open again (another look).
+    /// "" for url, check, note or shot takes it away.
     func update(_ j: [String: Any]) -> (item: SBReviewItem?, problem: String?) {
         guard let id = j["id"] as? String, let i = index(id) else { return (nil, "No review item with that id.") }
         var it = items[i]
         if let t = Self.clean(j["title"], 300) { it.title = t }
         if let u = j["url"] as? String { it.url = Self.clean(u, 4000) }
         if let c = j["check"] as? String { it.check = Self.clean(c, 2000) }
+        if let n = j["note"] as? String { it.note = Self.clean(n, 2000) }
         if let o = Self.options(j["options"]) { it.options = o.isEmpty ? nil : o }
         if let b = j["ship"] as? Bool { it.ship = b }
         if let kind = Self.clean(j["kind"], 20) {
@@ -225,6 +235,7 @@ final class SBReviewList {
         it.updated = Date().timeIntervalSince1970
         items[i] = it
         save()
+        SessionsDocPanes.shared.reviewItemChanged(it)
         return (it, nil)
     }
 
@@ -394,6 +405,7 @@ final class SBReviewList {
                                 "created": Int(it.created), "updated": Int(it.updated)]
         if let u = it.url { o["url"] = u }
         if let c = it.check { o["check"] = c }
+        if let n = it.note { o["note"] = n }
         if let opts = it.options {
             o["options"] = opts.map { op -> [String: Any] in ["label": op.label, "text": op.text, "pick": op.pick == true] }
         }
