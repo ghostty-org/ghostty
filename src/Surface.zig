@@ -372,8 +372,8 @@ const DerivedConfig = struct {
             var links: std.ArrayList(DerivedConfig.Link) = .empty;
             defer links.deinit(alloc);
             for (config.link.links.items) |link| {
-                var regex = try link.oniRegex();
-                errdefer regex.deinit();
+                var regex = try link.sharedRegex();
+                errdefer input.Link.releaseSharedRegex(&regex);
                 try links.append(alloc, .{
                     .regex = regex,
                     .action = link.action,
@@ -384,7 +384,7 @@ const DerivedConfig = struct {
             break :links try links.toOwnedSlice(alloc);
         };
         errdefer {
-            for (links) |*link| link.regex.deinit();
+            for (links) |*link| input.Link.releaseSharedRegex(&link.regex);
             alloc.free(links);
         }
 
@@ -444,7 +444,7 @@ const DerivedConfig = struct {
     }
 
     pub fn deinit(self: *DerivedConfig) void {
-        for (self.links) |*link| link.regex.deinit();
+        for (self.links) |*link| input.Link.releaseSharedRegex(&link.regex);
         self.arena.deinit();
     }
 

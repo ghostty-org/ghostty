@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const oni = @import("oniguruma");
 const key = @import("key.zig");
+const global = @import("../global.zig");
 const Mods = key.Mods;
 
 /// The regular expression that will be used to match the link. Ownership
@@ -74,6 +75,62 @@ pub fn oniRegex(self: *const Link) !oni.Regex {
         null,
     );
 }
+
+/// The compiled regex for this link, shared by every surface and renderer
+/// that uses the same pattern. Compiling the default URL regex costs about
+/// 200 KB, and every terminal compiled it twice (once for clicks, once for
+/// the renderer's highlights). Oniguruma keeps all search state per call,
+/// so one compiled regex can be searched from several threads at once.
+/// Pair every call with `releaseSharedRegex`.
+pub fn sharedRegex(self: *const Link) !oni.Regex {
+    SharedRegexes.mutex.lockUncancelable(global.io());
+    defer SharedRegexes.mutex.unlock(global.io());
+
+    for (SharedRegexes.list.items) |*e| {
+        if (std.mem.eql(u8, e.pattern, self.regex)) {
+            e.refs += 1;
+            return e.regex;
+        }
+    }
+
+    const alloc = std.heap.c_allocator;
+    var regex = try self.oniRegex();
+    errdefer regex.deinit();
+    const pattern = try alloc.dupe(u8, self.regex);
+    errdefer alloc.free(pattern);
+    try SharedRegexes.list.append(alloc, .{ .pattern = pattern, .regex = regex, .refs = 1 });
+    return regex;
+}
+
+/// Give back a regex from `sharedRegex`. The last user frees it.
+pub fn releaseSharedRegex(regex: *oni.Regex) void {
+    SharedRegexes.mutex.lockUncancelable(global.io());
+    defer SharedRegexes.mutex.unlock(global.io());
+
+    for (SharedRegexes.list.items, 0..) |*e, i| {
+        if (e.regex.value != regex.value) continue;
+        e.refs -= 1;
+        if (e.refs == 0) {
+            e.regex.deinit();
+            std.heap.c_allocator.free(e.pattern);
+            _ = SharedRegexes.list.swapRemove(i);
+        }
+        return;
+    }
+
+    // Not from `sharedRegex`: it is this caller's own.
+    regex.deinit();
+}
+
+const SharedRegexes = struct {
+    const Entry = struct {
+        pattern: []const u8,
+        regex: oni.Regex,
+        refs: usize,
+    };
+    var mutex: std.Io.Mutex = .init;
+    var list: std.ArrayList(Entry) = .empty;
+};
 
 /// Deep clone the link.
 pub fn clone(self: *const Link, alloc: Allocator) Allocator.Error!Link {

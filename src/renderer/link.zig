@@ -19,7 +19,7 @@ pub const Link = struct {
     highlight: inputpkg.Link.Highlight,
 
     pub fn deinit(self: *Link) void {
-        self.regex.deinit();
+        inputpkg.Link.releaseSharedRegex(&self.regex);
     }
 
     /// Returns true if this link's highlight condition matches the given mouse state.
@@ -52,8 +52,8 @@ pub const Set = struct {
         defer links.deinit(alloc);
 
         for (config) |link| {
-            var regex = try link.oniRegex();
-            errdefer regex.deinit();
+            var regex = try link.sharedRegex();
+            errdefer inputpkg.Link.releaseSharedRegex(&regex);
             try links.append(alloc, .{
                 .regex = regex,
                 .highlight = link.highlight,
