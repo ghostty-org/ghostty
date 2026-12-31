@@ -18,7 +18,7 @@ enum PillDebugMenu {
         TestPill(
             title: "Low Priority",
             category: .init(name: "debug-low", priority: .low),
-            tint: .teal, foreground: .white, icon: "leaf.fill",
+            tint: .teal, foreground: .white, icon: "keyboard.badge.eye",
             text: "Low Priority Pill", hasPopover: true),
         TestPill(
             title: "Normal Priority A",
