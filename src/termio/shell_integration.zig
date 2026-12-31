@@ -1009,6 +1009,56 @@ test "zsh: missing resources" {
     try testing.expectEqual(0, env.count());
 }
 
+// Regression test for #15724. Runs the real integration script, so this is
+// skipped if zsh isn't installed.
+test "zsh: working directory isn't reported from subshells" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const io = testing.io;
+
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    try tmp_dir.dir.writeFile(io, .{
+        .sub_path = "ghostty-integration",
+        .data = @embedFile("../shell-integration/zsh/ghostty-integration"),
+    });
+    try tmp_dir.dir.createDirPath(io, "parent");
+    try tmp_dir.dir.createDirPath(io, "subshell");
+    const path = try tmp_dir.dir.realPathFileAlloc(io, ".", alloc);
+
+    // The integration writes to the TTY. Point it at a copy of stdout so that
+    // we can capture its output, even from within a command substitution.
+    const script =
+        \\unset GHOSTTY_SHELL_FEATURES
+        \\builtin cd -- "$1" || exit 1
+        \\source ./ghostty-integration || exit 1
+        \\exec {_ghostty_fd}>&1
+        \\_ghostty_deferred_init
+        \\: $(cd subshell)
+        \\(cd subshell)
+        \\cd parent
+    ;
+
+    const result = std.process.run(alloc, io, .{
+        // -f skips the user's config. +m disables job control so that the
+        // interactive shell doesn't take over the terminal running the tests.
+        .argv = &.{ "zsh", "-f", "-i", "+m", "-c", script, "zsh", path },
+    }) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    errdefer std.debug.print("zsh stderr: {s}\n", .{result.stderr});
+
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, result.term);
+    try testing.expect(std.mem.find(u8, result.stdout, "/parent\x07") != null);
+    try testing.expect(std.mem.find(u8, result.stdout, "/subshell\x07") == null);
+}
+
 /// Test helper that creates a temporary resources directory with shell integration paths.
 const TmpResourcesDir = struct {
     tmp_dir: std.testing.TmpDir,

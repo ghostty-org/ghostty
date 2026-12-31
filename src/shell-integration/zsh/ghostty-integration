@@ -246,6 +246,10 @@ _ghostty_deferred_init() {
     #      ESC or BEL) that may be part of the name. $HOST gets the same
     #      treatment. The title code below does the same thing.
     _ghostty_report_pwd() {
+      # Subshells inherit our chpwd hook, but a cd in one doesn't move the
+      # interactive shell. For example, zsh's SSH host completion runs
+      # $(cd ~/.ssh; cat ...) to follow Include lines in the SSH config.
+      (( ZSH_SUBSHELL )) && builtin return 0
       builtin print -rnu $_ghostty_fd -- \
         $'\e]7;kitty-shell-cwd://'"${HOST//[[:cntrl:]]}""${PWD//[[:cntrl:]]}"$'\a'
     }
