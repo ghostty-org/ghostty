@@ -541,6 +541,12 @@ pub fn parseAutoStruct(
     // optionals).
     var result: T = undefined;
 
+    // parseIntoField checks whether an optional field is already set, so
+    // these can't be left undefined.
+    inline for (info.field_names, info.field_types) |field, field_type| {
+        if (@typeInfo(field_type) == .optional) @field(result, field) = null;
+    }
+
     // Keep track of which fields were set so we can error if a required
     // field was not set.
     const FieldSet = std.bit_set.Static(info.field_names.len);
@@ -1245,6 +1251,47 @@ test "parseIntoField: struct with basic fields" {
         error.InvalidValue,
         parseIntoField(@TypeOf(data), alloc, &data, "value", "a:hello"),
     );
+}
+
+// Without initialized optionals this passes, but it reads undefined memory
+// which `zig build test-valgrind` reports.
+test "parseIntoField: struct with optional fields with parse func" {
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const NoAlloc = struct {
+        v: []const u8,
+
+        pub fn parseCLI(self: *@This(), value: ?[]const u8) !void {
+            self.* = .{ .v = value.? };
+        }
+    };
+    const WithAlloc = struct {
+        v: []const u8,
+
+        pub fn parseCLI(self: *@This(), a: Allocator, value: ?[]const u8) !void {
+            self.* = .{ .v = try a.dupe(u8, value.?) };
+        }
+    };
+
+    var data: struct {
+        value: struct {
+            a: ?NoAlloc = null,
+            b: ?WithAlloc = null,
+        } = undefined,
+    } = .{};
+
+    // Set all fields
+    try parseIntoField(@TypeOf(data), alloc, &data, "value", "a:hello,b:world");
+    try testing.expectEqualStrings("hello", data.value.a.?.v);
+    try testing.expectEqualStrings("world", data.value.b.?.v);
+
+    // Unset fields get their default
+    try parseIntoField(@TypeOf(data), alloc, &data, "value", "b:42");
+    try testing.expect(data.value.a == null);
+    try testing.expectEqualStrings("42", data.value.b.?.v);
 }
 
 test "parseIntoField: tagged union" {
