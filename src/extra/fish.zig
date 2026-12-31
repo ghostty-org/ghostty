@@ -46,21 +46,27 @@ fn writeCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !voi
     try writer.writeAll("complete -c ghostty -s e -l help -f\n");
     try writer.writeAll("complete -c ghostty -n \"not __fish_seen_subcommand_from $commands\" -l version -f\n");
 
-    inline for (@typeInfo(Config).@"struct".field_names, @typeInfo(Config).@"struct".field_types) |field, field_type| {
+    inline for (@typeInfo(Config).@"struct".field_names) |field| {
         if (field[0] == '_') continue;
+
+        const Field = switch (@typeInfo(@FieldType(Config, field))) {
+            .optional => |optional| optional.child,
+            else => @FieldType(Config, field),
+        };
 
         try writer.writeAll("complete -c ghostty -n \"not __fish_seen_subcommand_from $commands\" -l ");
         try writer.writeAll(field);
-        try writer.writeAll(if (field_type != bool) " -r" else " ");
+        if (Field != bool) try writer.writeAll(" -r");
         if (std.mem.startsWith(u8, field, "font-family"))
-            try writer.writeAll(" -f  -a \"(ghostty +list-fonts | grep '^[A-Z]')\"")
+            try writer.writeAll(" -f -a \"(ghostty +list-fonts | grep '^[A-Z]')\"")
         else if (std.mem.eql(u8, "theme", field))
             try writer.writeAll(" -f -a \"(ghostty +list-themes | sed -E 's/^(.*) \\(.*\\$/\\1/')\"")
         else if (std.mem.eql(u8, "working-directory", field))
             try writer.writeAll(" -f -k -a \"(__fish_complete_directories)\"")
         else {
-            try writer.writeAll(if (field_type != Config.RepeatablePath) " -f" else " -F");
-            switch (@typeInfo(field_type)) {
+            try writer.writeAll(if (Field != Config.RepeatablePath) " -f" else " -F");
+            switch (@typeInfo(Field)) {
+                .optional => @compileError("unwrap optionals to determine the completion"),
                 .bool => {},
                 .@"enum" => |info| {
                     try writer.writeAll(" -a \"");
@@ -70,16 +76,16 @@ fn writeCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !voi
                     }
                     try writer.writeAll("\"");
                 },
-                .@"union" => if (completion.unionValues(field_type, os).len > 0) {
+                .@"union" => if (completion.unionValues(Field, os).len > 0) {
                     try writer.writeAll(" -a \"");
-                    for (completion.unionValues(field_type, os), 0..) |f, i| {
+                    for (completion.unionValues(Field, os), 0..) |f, i| {
                         if (i > 0) try writer.writeAll(" ");
                         try writer.writeAll(f);
                     }
                     try writer.writeAll("\"");
                 },
                 .@"struct" => |info| {
-                    if (!@hasDecl(field_type, "parseCLI") and info.layout == .@"packed") {
+                    if (!@hasDecl(Field, "parseCLI") and info.layout == .@"packed") {
                         try writer.writeAll(" -a \"");
                         for (info.field_names, 0..) |f, i| {
                             if (i > 0) try writer.writeAll(" ");
@@ -122,18 +128,25 @@ fn writeCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !voi
         if (std.mem.eql(u8, "version", field)) continue;
 
         const options = @field(Action, field).options();
-        inline for (@typeInfo(options).@"struct".field_names, @typeInfo(options).@"struct".field_types) |opt, opt_type| {
+        inline for (@typeInfo(options).@"struct".field_names) |opt| {
             if (opt[0] == '_') continue;
+
+            const Opt = switch (@typeInfo(@FieldType(options, opt))) {
+                .optional => |optional| optional.child,
+                else => @FieldType(options, opt),
+            };
+
             try writer.writeAll("complete -c ghostty -n \"__fish_seen_subcommand_from +" ++ field ++ "\" -l ");
             try writer.writeAll(opt);
-            try writer.writeAll(if (opt_type != bool) " -r" else "");
+            if (Opt != bool) try writer.writeAll(" -r");
 
             // special case +validate_config --config-file
             if (std.mem.eql(u8, "config-file", opt)) {
                 try writer.writeAll(" -F");
             } else try writer.writeAll(" -f");
 
-            switch (@typeInfo(opt_type)) {
+            switch (@typeInfo(Opt)) {
+                .optional => @compileError("unwrap optionals to determine the completion"),
                 .bool => {},
                 .@"enum" => |info| {
                     try writer.writeAll(" -a \"");
@@ -142,19 +155,6 @@ fn writeCompletions(writer: *std.Io.Writer, comptime os: std.Target.Os.Tag) !voi
                         try writer.writeAll(f);
                     }
                     try writer.writeAll("\"");
-                },
-                .optional => |optional| {
-                    switch (@typeInfo(optional.child)) {
-                        .@"enum" => |info| {
-                            try writer.writeAll(" -a \"");
-                            for (info.field_names, 0..) |f, i| {
-                                if (i > 0) try writer.writeAll(" ");
-                                try writer.writeAll(f);
-                            }
-                            try writer.writeAll("\"");
-                        },
-                        else => {},
-                    }
                 },
                 else => {},
             }
