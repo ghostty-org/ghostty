@@ -14,7 +14,8 @@ import Network
 ///   Simplero who that is (GET /api/mobile/v1/users/me) and lets in only its owner: the
 ///   first Simplero person who connects from one of your devices (remote.json).
 /// - Messages are JSON. Phone → Mac: hello, watch, screen (on/off), send, keys, op, new,
-///   put (a file from the phone, in parts: photos, videos, files; send and new name them).
+///   put (a file from the phone, in parts: photos, videos, files; send and new name them),
+///   devcheck (a dev page did not load in the phone's browser: does this Mac reach it? SBDevProxy).
 ///   A send with a "cid" (the phone's id for the message) is typed once: the phone sends it
 ///   again until it hears the answer, and the Mac answers a repeat without typing it again.
 ///   Mac → phone: welcome / denied, sessions (the full list first, then only changed rows
@@ -101,6 +102,8 @@ final class SBRemote {
         guard !startedListening, UserDefaults.standard.object(forKey: "SwitchboardRemote") as? Bool != false else { return }
         startedListening = true
         listen()
+        // The phone's in-app browser for dev pages goes through this Mac (SBDevProxy).
+        SBDevProxy.shared.start()
         timer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { _ in
             MainActor.assumeIsolated { SBRemote.shared.pollWatches() }
         }
@@ -281,6 +284,7 @@ final class SBRemote {
         case "op": op(c, msg)
         case "search": search(c, msg)
         case "route": route(c, msg)
+        case "devcheck": devCheck(c, msg)
         default: reply(c, msg, ok: false, "Unknown request “\(t)”.")
         }
     }
@@ -508,6 +512,7 @@ final class SBRemote {
     /// - classes, labels: what Class and Labels offer
     /// - dep: the Deploy buttons; restore: sessions that vanished together ({n, at})
     /// - machines: the other machines ({n, ok})
+    /// - dev: the dev-page proxy for the phone's browser ({host, port, tlds, roots}: SBDevProxy), null when it does not listen
     private func parts(_ p: [String: Any], rows: [[String: Any]]) -> [String: Any] {
         func lean(_ x: Any?) -> [String: Any] {
             var out: [String: Any] = [:]
@@ -540,6 +545,7 @@ final class SBRemote {
             "classes": p["classes"] ?? [], "labels": p["labels"] ?? [],
             "dep": p["dep"] ?? [], "restore": p["restore"] ?? NSNull(),
             "machines": machines(),
+            "dev": SBDevProxy.shared.phoneInfo ?? NSNull(),
         ]
     }
 
@@ -587,6 +593,16 @@ final class SBRemote {
                     if let msg = shared.sessionsMessage(for: c, payload: payload) { shared.send(c, msg) }
                 }
             }
+        }
+    }
+
+    /// A dev page did not load in the phone's browser: does this Mac reach its host and port?
+    /// ok, or the reason in words ("om01 does not answer on port 3051.").
+    private func devCheck(_ c: Client, _ msg: [String: Any]) {
+        let url = msg["url"] as? String ?? ""
+        Task {
+            let why = await SBDevProxy.shared.check(url)
+            reply(c, msg, ok: why == nil, why ?? "")
         }
     }
 
