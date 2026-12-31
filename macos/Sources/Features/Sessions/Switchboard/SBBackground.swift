@@ -600,6 +600,23 @@ enum SBBackground {
         return out
     }
 
+    /// Every transcript file by conversation id, from one pass over the project folders: one
+    /// listing per folder, where looking up each of ~500 conversations alone checked every
+    /// project folder for it (tens of thousands of file checks a minute).
+    static func transcriptIndex() -> [String: String] {
+        let fm = FileManager.default
+        var out: [String: String] = [:]
+        for root in projectRoots {
+            for dir in (try? fm.contentsOfDirectory(atPath: root)) ?? [] {
+                for f in (try? fm.contentsOfDirectory(atPath: root + "/" + dir)) ?? [] where f.hasSuffix(".jsonl") {
+                    let sid = String(f.dropLast(6))
+                    if out[sid] == nil { out[sid] = root + "/" + dir + "/" + f }
+                }
+            }
+        }
+        return out
+    }
+
     /// The transcript file of a conversation id.
     static func transcriptPath(_ sid: String) -> String? {
         let fm = FileManager.default
@@ -942,8 +959,9 @@ enum SBBackground {
         }
         var new: [[String: Any]] = []
         let now = Int(Date().timeIntervalSince1970)
+        let paths = transcriptIndex()
         for (sid, loginDir) in sessions {
-            guard let f = transcriptPath(sid),
+            guard let f = paths[sid],
                   let size = (try? FileManager.default.attributesOfItem(atPath: f)[.size] as? NSNumber)?.intValue else { continue }
             let start = offsets[f] ?? 0
             guard size > start, let fh = FileHandle(forReadingAtPath: f) else { continue }
