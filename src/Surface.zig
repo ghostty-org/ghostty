@@ -1151,9 +1151,9 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
             try self.showDesktopNotification(title, body);
         },
 
-        .redraw => self.redraw(),
-
-        .renderer_health => |health| self.updateRendererHealth(health),
+        // These only wake us. What happened is in the renderer's flags,
+        // which may hold more than one message's worth.
+        .redraw, .renderer_health => self.takeRendererNotifications(),
 
         .scrollbar => |scrollbar| self.updateScrollbar(scrollbar),
 
@@ -1776,6 +1776,19 @@ fn mouseRefreshLinks(
         try self.queueRender();
         return;
     }
+}
+
+/// Act on whatever the renderer thread has told us since we last looked.
+/// The app calls this for every surface after it drains its mailbox,
+/// because the renderer doesn't wait for room in a full mailbox, and so
+/// the message that would have told us may have been dropped. Called on
+/// the main thread.
+pub fn takeRendererNotifications(self: *Surface) void {
+    const notify = &self.renderer.surface_notify;
+    if (notify.take(.redraw)) self.redraw();
+    if (notify.take(.health)) self.updateRendererHealth(
+        self.renderer.health.load(.seq_cst),
+    );
 }
 
 /// Called when our renderer health state changes.
