@@ -367,6 +367,9 @@ pub const Action = union(Key) {
     /// Set the application window theme for this session.
     set_window_theme: WindowTheme,
 
+    /// Set the color indicator of the target's tab.
+    colorize_tab: ColorizeTab,
+
     /// Sync with: ghostty_action_tag_e
     pub const Key = enum(c_int) {
         quit,
@@ -440,6 +443,7 @@ pub const Action = union(Key) {
         move_tab_to_new_window,
         resize_window,
         set_window_theme,
+        colorize_tab,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
@@ -634,6 +638,33 @@ pub const WindowTheme = enum(c_int) {
     test "ghostty.h WindowTheme" {
         try lib.checkGhosttyHEnum(WindowTheme, "GHOSTTY_ACTION_WINDOW_THEME_");
     }
+};
+
+/// Sync with: ghostty_action_colorize_tab_s
+pub const ColorizeTab = extern struct {
+    color: Color,
+    /// Only used when color is `custom`.
+    r: u8,
+    g: u8,
+    b: u8,
+
+    pub const Color = enum(c_int) {
+        none,
+        blue,
+        purple,
+        pink,
+        red,
+        orange,
+        yellow,
+        green,
+        teal,
+        graphite,
+        custom,
+
+        test "ghostty.h ColorizeTab.Color" {
+            try lib.checkGhosttyHEnum(Color, "GHOSTTY_ACTION_TAB_COLOR_");
+        }
+    };
 };
 
 /// The inspector mode to toggle to if we're toggling the inspector.

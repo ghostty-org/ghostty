@@ -11,6 +11,7 @@ const EntryFormatter = @import("../config/formatter.zig").EntryFormatter;
 const deepEqual = @import("../datastruct/comparison.zig").deepEqual;
 const key = @import("key.zig");
 const key_mods = @import("key_mods.zig");
+const RGB = @import("../terminal/color.zig").RGB;
 const KeyEvent = key.KeyEvent;
 
 /// The trigger that needs to be performed to execute the action.
@@ -629,6 +630,23 @@ pub const Action = union(enum) {
     /// Only implement on Linux.
     set_window_title: []const u8,
 
+    /// Set the color indicator of the current tab, the same one you can
+    /// pick from the tab's context menu.
+    ///
+    /// Valid values:
+    ///
+    ///   * `none` - Clear the tab color.
+    ///   * `blue`, `purple`, `pink`, `red`, `orange`, `yellow`, `green`,
+    ///     `teal`, `graphite` - The colors of the tab's context menu.
+    ///   * Any other color, as a hex value (`#rrggbb`, `#rgb`) or an X11
+    ///     color name. The names above always mean the context menu colors,
+    ///     not the X11 colors of the same name.
+    ///
+    /// For example, `colorize_tab:blue` or `colorize_tab:#3b82f6`.
+    ///
+    /// Only implemented on macOS.
+    colorize_tab: TabColor,
+
     /// Create a new split in the specified direction.
     ///
     /// Valid arguments:
@@ -1237,6 +1255,50 @@ pub const Action = union(enum) {
         dark,
     };
 
+    pub const TabColor = union(enum) {
+        none,
+        blue,
+        purple,
+        pink,
+        red,
+        orange,
+        yellow,
+        green,
+        teal,
+        graphite,
+        custom: RGB,
+
+        pub fn parse(param: []const u8) !TabColor {
+            if (std.meta.stringToEnum(std.meta.Tag(TabColor), param)) |tag| switch (tag) {
+                // `custom` needs a color, so it is never a valid name.
+                .custom => return Error.InvalidFormat,
+                inline else => |t| return t,
+            };
+
+            return .{ .custom = RGB.parse(param) catch return Error.InvalidFormat };
+        }
+
+        /// For config values that hold an action, such as `command-palette-entry`.
+        pub fn parseCLI(input: ?[]const u8) !TabColor {
+            return TabColor.parse(input orelse return error.ValueRequired) catch error.InvalidValue;
+        }
+
+        pub fn clone(
+            self: TabColor,
+            alloc: Allocator,
+        ) Allocator.Error!TabColor {
+            _ = alloc;
+            return self;
+        }
+
+        pub fn format(self: TabColor, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+            switch (self) {
+                .custom => |rgb| try writer.print("#{x:0>2}{x:0>2}{x:0>2}", .{ rgb.r, rgb.g, rgb.b }),
+                else => try writer.writeAll(@tagName(self)),
+            }
+        }
+    };
+
     fn parseEnum(comptime T: type, value: []const u8) !T {
         return std.meta.stringToEnum(T, value) orelse return Error.InvalidFormat;
     }
@@ -1426,6 +1488,7 @@ pub const Action = union(enum) {
             .set_surface_title,
             .set_tab_title,
             .set_window_title,
+            .colorize_tab,
             .clear_screen,
             .select_all,
             .scroll_to_top,
@@ -1602,6 +1665,10 @@ pub const Action = union(enum) {
                         }
                     }
                 },
+                .@"union" => if (@hasDecl(Value, "format"))
+                    try value.format(writer)
+                else
+                    @compileError("unhandled union type: " ++ @typeName(Value)),
                 else => @compileError("unhandled type: " ++ @typeName(Value)),
             },
         }
@@ -1643,6 +1710,8 @@ pub const Action = union(enum) {
                 value
             else
                 try value.clone(alloc),
+
+            .@"union" => try value.clone(alloc),
 
             else => {
                 @compileLog(@TypeOf(value));
@@ -3425,6 +3494,36 @@ test "parse: action with enum" {
     }
 }
 
+test "parse: colorize_tab" {
+    const testing = std.testing;
+
+    {
+        const binding = try parseSingle("a=colorize_tab:blue");
+        try testing.expectEqual(Action.TabColor.blue, binding.action.colorize_tab);
+    }
+    {
+        // A palette name wins over the X11 color of the same name.
+        const binding = try parseSingle("a=colorize_tab:red");
+        try testing.expectEqual(Action.TabColor.red, binding.action.colorize_tab);
+    }
+    {
+        const binding = try parseSingle("a=colorize_tab:none");
+        try testing.expectEqual(Action.TabColor.none, binding.action.colorize_tab);
+    }
+    {
+        const binding = try parseSingle("a=colorize_tab:#3b82f6");
+        try testing.expect(binding.action.colorize_tab.custom.eql(.{ .r = 0x3b, .g = 0x82, .b = 0xf6 }));
+    }
+    {
+        // Other X11 names are custom colors.
+        const binding = try parseSingle("a=colorize_tab:navy");
+        try testing.expect(binding.action.colorize_tab.custom.eql(.{ .r = 0, .g = 0, .b = 0x80 }));
+    }
+    try testing.expectError(Error.InvalidFormat, parseSingle("a=colorize_tab:custom"));
+    try testing.expectError(Error.InvalidFormat, parseSingle("a=colorize_tab:notacolor"));
+    try testing.expectError(Error.InvalidFormat, parseSingle("a=colorize_tab"));
+}
+
 test "parse: action with enum with default" {
     const testing = std.testing;
 
@@ -4689,6 +4788,19 @@ test "action: format set title" {
     defer buf.deinit();
     try a.format(&buf.writer);
     try testing.expectEqualStrings("set_tab_title:foo bar", buf.written());
+}
+
+test "action: format colorize_tab" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    for ([_][]const u8{ "colorize_tab:#3b82f6", "colorize_tab:teal", "colorize_tab:none" }) |input| {
+        const a = try Action.parse(input);
+        var buf: std.Io.Writer.Allocating = .init(alloc);
+        defer buf.deinit();
+        try a.format(&buf.writer);
+        try testing.expectEqualStrings(input, buf.written());
+    }
 }
 
 test "set: appendChain with no parent returns error" {

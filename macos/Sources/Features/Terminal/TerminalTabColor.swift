@@ -1,7 +1,9 @@
 import AppKit
 import SwiftUI
 
-enum TerminalTabColor: Int, CaseIterable, Codable {
+/// The color of a tab's color indicator: one of the palette colors from the
+/// tab's context menu, or any other color set with the `colorize_tab` action.
+enum TerminalTabColor: Hashable {
     case none
     case blue
     case purple
@@ -12,6 +14,7 @@ enum TerminalTabColor: Int, CaseIterable, Codable {
     case green
     case teal
     case graphite
+    case custom(red: UInt8, green: UInt8, blue: UInt8)
 
     var localizedName: String {
         switch self {
@@ -35,6 +38,8 @@ enum TerminalTabColor: Int, CaseIterable, Codable {
             return "Teal"
         case .graphite:
             return "Graphite"
+        case .custom:
+            return "Custom"
         }
     }
 
@@ -64,6 +69,12 @@ enum TerminalTabColor: Int, CaseIterable, Codable {
             }
         case .graphite:
             return .systemGray
+        case let .custom(red, green, blue):
+            return NSColor(
+                srgbRed: CGFloat(red) / 255,
+                green: CGFloat(green) / 255,
+                blue: CGFloat(blue) / 255,
+                alpha: 1)
         }
     }
 
@@ -101,6 +112,49 @@ enum TerminalTabColor: Int, CaseIterable, Codable {
             }
 
             return true
+        }
+    }
+}
+
+// MARK: - Codable
+
+extension TerminalTabColor: Codable {
+    /// Palette colors are saved as their index here, the Int raw value they had
+    /// when this enum was `Int`-backed, so saved window state keeps loading.
+    /// Only append to this list.
+    private static let palette: [TerminalTabColor] = [
+        .none, .blue, .purple, .pink, .red, .orange, .yellow, .green, .teal, .graphite,
+    ]
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let index = try? container.decode(Int.self) {
+            guard Self.palette.indices.contains(index) else {
+                throw DecodingError.dataCorruptedError(
+                    in: container,
+                    debugDescription: "unknown tab color \(index)")
+            }
+            self = Self.palette[index]
+            return
+        }
+
+        let rgb = try container.decode([UInt8].self)
+        guard rgb.count == 3 else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "tab color must have 3 components, got \(rgb.count)")
+        }
+        self = .custom(red: rgb[0], green: rgb[1], blue: rgb[2])
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case let .custom(red, green, blue):
+            try container.encode([red, green, blue])
+        default:
+            // Every other case is in the palette.
+            try container.encode(Self.palette.firstIndex(of: self)!)
         }
     }
 }
