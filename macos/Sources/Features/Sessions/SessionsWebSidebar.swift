@@ -32,8 +32,10 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         config.websiteDataStore = .default()
         let controller = WKUserContentController()
         config.userContentController = controller
-        webView = SessionsWebView(frame: .zero, configuration: config)
+        let web = SessionsWebView(frame: .zero, configuration: config)
+        webView = web
         super.init()
+        web.owner = self
         controller.add(self, name: "sessions")
         controller.addScriptMessageHandler(self, contentWorld: .page, name: "sessionsReply")
         webView.navigationDelegate = self
@@ -86,6 +88,7 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         let jump = SBConvView.shared.takeJump(k)
         guard let data = try? JSONSerialization.data(withJSONObject: ["k": k, "jump": jump as Any? ?? NSNull()] as [String: Any]),
               let json = String(data: data, encoding: .utf8) else { return }
+        sendUnsent()
         webView.evaluateJavaScript("window.Conv && Conv.show(\(json))")
         // The reply box gets the keyboard, not the terminal under the view (after the session
         // switch, which gives its terminal the keyboard).
@@ -114,10 +117,35 @@ final class SessionsWeb: NSObject, WKScriptMessageHandler, WKScriptMessageHandle
         load()
     }
 
-    /// The sessions (the tracker's JSON), whenever they change.
+    /// The newest data while the page is not shown: it gets it when it shows (`shown`).
+    private var unsent: String?
+
+    /// The sessions (the tracker's JSON), whenever they change. The Conversation page gets nothing
+    /// while it is not in a window or is hidden (no Conversation view shows): each call woke it up
+    /// for nothing, about 47 times a minute (2026-12-30). The sidebar and the panel always get it:
+    /// the sidebar's order drives ⌘↑ and ⌘↓ also while it is hidden.
     func setData(_ json: String) {
+        if path == "conv", webView.window == nil || webView.isHiddenOrHasHiddenAncestor {
+            unsent = json
+            return
+        }
+        unsent = nil
         let fn = path == "sidebar" ? "Sessions" : path == "conv" ? "Conv" : "Banner"
         webView.evaluateJavaScript("window.\(fn) && \(fn).setData && \(fn).setData(\(json))")
+    }
+
+    /// The page is shown again (in a window, not hidden): the data it missed meanwhile.
+    func shown() {
+        guard let json = unsent, webView.window != nil, !webView.isHiddenOrHasHiddenAncestor else { return }
+        setData(json)
+    }
+
+    /// The data the Conversation page missed, now, before it shows a session (its reply box
+    /// names the session from these rows).
+    private func sendUnsent() {
+        guard let json = unsent else { return }
+        unsent = nil
+        webView.evaluateJavaScript("window.Conv && Conv.setData && Conv.setData(\(json))")
     }
 
     // MARK: Banner context (which window, its terminals, its tabs, update)
@@ -1040,6 +1068,14 @@ final class SessionsWebView: WKWebView {
     /// The new-session form is open (the page says so with `newWarm`).
     static var newFormOpen = false
 
+    /// The page this view shows (it gets the data it missed while hidden when it shows).
+    weak var owner: SessionsWeb?
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        owner?.shown()
+    }
+
     /// This page (or a view inside it) has the keyboard.
     var hasKeyboard: Bool {
         guard let r = window?.firstResponder as? NSView else { return false }
@@ -1107,6 +1143,7 @@ final class SessionsWebView: WKWebView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        owner?.shown()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self, let w = self.window else { return }
             let r = w.firstResponder
