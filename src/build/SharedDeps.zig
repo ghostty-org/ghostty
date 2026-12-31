@@ -816,12 +816,20 @@ fn addGtk(
         );
         scanner.addSystemProtocol("staging/xdg-activation/xdg-activation-v1.xml");
         scanner.addSystemProtocol("staging/ext-background-effect/ext-background-effect-v1.xml");
+        // Part of wayland-protocols since 1.50. Vendored until our
+        // wayland_protocols dependency is new enough to include it.
+        scanner.addCustomProtocol(
+            b.path("src/apprt/gtk/winproto/wayland/protocols/xx-hotkey-v1.xml"),
+        );
+        // The predecessor of xx-hotkey-v1, for compositors that
+        // don't implement the latter.
         scanner.addCustomProtocol(
             b.path("src/apprt/gtk/winproto/wayland/protocols/vicinae-hotkey-v1.xml"),
         );
 
         scanner.generate("wl_compositor", 1);
-        // Only referenced by vicinae_hotkey_manager_v1.bind (nullable arg).
+        // Only referenced by xx_hotkey_v1.set_seat and
+        // vicinae_hotkey_manager_v1.bind (nullable args).
         scanner.generate("wl_seat", 1);
         scanner.generate("org_kde_kwin_server_decoration_manager", 1);
         scanner.generate("org_kde_kwin_slide_manager", 1);
@@ -829,6 +837,7 @@ fn addGtk(
         scanner.generate("xdg_activation_v1", 1);
         scanner.generate("ext_background_effect_manager_v1", 1);
         scanner.generate("vicinae_hotkey_manager_v1", 1);
+        scanner.generate("xx_hotkey_manager_v1", 1);
 
         step.root_module.addImport("wayland", b.createModule(.{
             .root_source_file = scanner.result,

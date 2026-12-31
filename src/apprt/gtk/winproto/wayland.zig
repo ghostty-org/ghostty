@@ -49,16 +49,13 @@ pub const App = struct {
             gdk_wayland_display.getWlDisplay() orelse return error.NoWaylandDisplay,
         ));
 
-        const globals: *Globals = try .init(alloc, display);
+        const globals: *Globals = try .init(alloc, display, app_id);
         errdefer globals.deinit();
-
-        var hotkeys: Hotkeys = try .init(alloc, app_id);
-        errdefer hotkeys.deinit();
 
         return .{
             .display = display,
             .globals = globals,
-            .hotkeys = hotkeys,
+            .hotkeys = .init(alloc),
         };
     }
 
@@ -72,8 +69,16 @@ pub const App = struct {
         shortcuts: *GlobalShortcuts,
         config: *const Config,
     ) bool {
-        const manager = self.globals.get(.vicinae_hotkey_manager) orelse return false;
-        self.hotkeys.bind(manager, shortcuts, config);
+        // vicinae-hotkey-v1 is the predecessor of xx-hotkey-v1 and is
+        // only kept for compositors that haven't made the switch yet.
+        const manager: Hotkeys.Manager = if (self.globals.get(.xx_hotkey_manager)) |v|
+            .{ .xx = v }
+        else if (self.globals.get(.vicinae_hotkey_manager)) |v|
+            .{ .vicinae = v }
+        else
+            return false;
+
+        self.hotkeys.bind(manager, self.globals.app_id, shortcuts, config);
         return true;
     }
 

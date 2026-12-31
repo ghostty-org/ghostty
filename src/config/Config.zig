@@ -1814,15 +1814,20 @@ class: ?[:0]const u8 = null,
 /// you can find these permissions in System Preferences -> Privacy & Security
 /// -> Accessibility.
 ///
-/// Since Ghostty 1.4.0, global shortcuts on Linux are primarily supported
-/// through the [`vicinae-hotkey-v1`](https://github.com/vicinaehq/vicinae-wayland-protocols/tree/main/staging/vicinae-hotkey)
+/// Since Ghostty 1.4.1, global shortcuts on Linux are primarily supported
+/// through the [`xx-hotkey-v1`](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/tree/main/experimental/xx-hotkey)
 /// protocol, available out-of-the-box with the following Wayland compositors
 /// and desktop environments:
 ///
-///   - Hyprland since version 0.56.0
+///   - Hyprland since version 0.57.0
 ///
-/// On X11 or when your Wayland compositor/desktop environment does not
-/// support `vicinae-hotkey-v1`, the much more widely-used
+/// Its predecessor, `vicinae-hotkey-v1`, is used instead with compositors
+/// that only support that one:
+///
+///   - Hyprland 0.56
+///
+/// On X11 or when your Wayland compositor/desktop environment supports
+/// neither of these protocols, the much more widely-used
 /// [XDG Global Shortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html)
 /// protocol is used instead.
 ///
@@ -1844,7 +1849,7 @@ class: ?[:0]const u8 = null,
 ///    outlined on the [Hyprland Wiki](https://wiki.hypr.land/Configuring/Basics/Binds/#dbus-global-shortcuts)
 ///    to set up D-Bus-based global shortcuts correctly.
 ///
-/// Desktop environments and compositors that don't implement either protocol
+/// Desktop environments and compositors that don't implement any of these protocols
 /// do not support global shortcuts, like wlroots-based compositors e.g. Sway
 /// (see [upstream issue](https://github.com/emersion/xdg-desktop-portal-wlr/issues/240))
 /// and COSMIC.
