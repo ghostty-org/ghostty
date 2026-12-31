@@ -355,6 +355,23 @@ pub const LoadingImage = struct {
             };
         }
 
+        // Validate temporary file paths before touching the filesystem so
+        // untrusted output cannot probe arbitrary file existence/readability
+        // or open blocking paths outside temporary directories. The canonical
+        // path from the open handle is validated again below against TOCTOU
+        // swaps and symlinks.
+        if (medium == .temporary_file) {
+            assert(self.temporary_directory != null);
+            if (hasParentDirComponent(path) or !try isPathInTempDir(
+                io,
+                alloc,
+                self.temporary_directory.?,
+                path,
+                isRawPathInDir,
+            )) return error.TemporaryFileNotInTempDir;
+            if (!hasTempFileMarker(path)) return error.TemporaryFileNotNamedCorrectly;
+        }
+
         // The canonical path buffer is sized for the longest path the
         // platform allows, which is about 96 KiB on Windows, so it is
         // heap allocated rather than placed on the stack of whichever
@@ -363,18 +380,12 @@ pub const LoadingImage = struct {
         const abs_buf = try alloc.alloc(u8, std.Io.Dir.max_path_bytes);
         defer alloc.free(abs_buf);
 
-        // Open our file right away before we do validation. This avoids
-        // TOCTOU issues.
-        var file = std.Io.Dir.cwd().openFile(
-            io,
-            path,
-            .{},
-        ) catch |err| {
-            log.warn("failed to open image file: {}", .{err});
-            return error.InvalidData;
-        };
+        // Open non-blocking on POSIX so opening a FIFO or blocking device node
+        // cannot hang the VT/IO thread before we inspect the opened handle.
+        var file = try openFileNonBlocking(io, path);
 
-        // We'll populate a delete path if this is a temporary file.
+        // We'll populate a delete path only after confirming the open handle
+        // is a regular file in a temporary directory with the required marker.
         var delete_path: ?[]const u8 = null;
         defer {
             file.close(io);
@@ -383,6 +394,18 @@ pub const LoadingImage = struct {
                     log.warn("failed to delete temporary file: {}", .{err});
                 };
             }
+        }
+
+        // File must be a regular file. Check this before arming delete_path
+        // so rejected non-regular files (such as FIFOs) are never unlinked.
+        if (file.stat(io)) |stat| {
+            if (stat.kind != .file) {
+                log.warn("file is not a regular file kind={}", .{stat.kind});
+                return error.InvalidData;
+            }
+        } else |err| {
+            log.warn("failed to stat file: {}", .{err});
+            return error.InvalidData;
         }
 
         // Derive the path from the open handle so the file we validate is the
@@ -397,7 +420,10 @@ pub const LoadingImage = struct {
             return error.InvalidData;
         };
 
-        // Temporary file logic
+        // Re-validate temporary file constraints on the canonical path. Any
+        // failure here (e.g. a symlink pointing outside a temporary directory
+        // or to a differently named file) returns InvalidData so the response
+        // matches open failures and cannot be used as an existence oracle.
         if (medium == .temporary_file) {
             assert(self.temporary_directory != null);
             if (!try isPathInTempDir(
@@ -405,24 +431,16 @@ pub const LoadingImage = struct {
                 alloc,
                 self.temporary_directory.?,
                 abs_path,
-            )) return error.TemporaryFileNotInTempDir;
-            if (std.mem.indexOf(
-                u8,
-                abs_path,
-                "tty-graphics-protocol",
-            ) == null) return error.TemporaryFileNotNamedCorrectly;
-            delete_path = abs_path;
-        }
-
-        // File must be a regular file
-        if (file.stat(io)) |stat| {
-            if (stat.kind != .file) {
-                log.warn("file is not a regular file kind={}", .{stat.kind});
+                isPathInDir,
+            )) {
+                log.warn("temporary file resolved outside temp dir", .{});
                 return error.InvalidData;
             }
-        } else |err| {
-            log.warn("failed to stat file: {}", .{err});
-            return error.InvalidData;
+            if (!hasTempFileMarker(abs_path)) {
+                log.warn("temporary file resolved to invalid name", .{});
+                return error.InvalidData;
+            }
+            delete_path = abs_path;
         }
 
         var buf: [4096]u8 = undefined;
@@ -472,6 +490,63 @@ pub const LoadingImage = struct {
         self.data = managed;
     }
 
+    /// Opens `path` read-only without blocking on FIFOs or device nodes on
+    /// POSIX platforms. `std.Io.Dir.openFile` does not expose `O_NONBLOCK`,
+    /// so POSIX targets call `openat` directly with `O_NONBLOCK`, `O_NOCTTY`,
+    /// and `O_CLOEXEC`.
+    fn openFileNonBlocking(io: std.Io, path: []const u8) error{InvalidData}!std.Io.File {
+        const use_posix_nonblocking = switch (builtin.target.os.tag) {
+            .windows, .wasi, .freestanding, .uefi, .other => false,
+            else => @hasField(posix.O, "NONBLOCK"),
+        };
+
+        if (comptime !use_posix_nonblocking) {
+            return std.Io.Dir.cwd().openFile(io, path, .{}) catch |err| {
+                log.warn("failed to open image file: {}", .{err});
+                return error.InvalidData;
+            };
+        }
+
+        // Respect failing/no-filesystem `std.Io` implementations rather than
+        // bypassing them with raw syscalls.
+        if (io.vtable.dirOpenFile == std.Io.failingDirOpenFile) {
+            return error.InvalidData;
+        }
+
+        var path_buf: [posix.PATH_MAX]u8 = undefined;
+        const path_posix = std.Io.Threaded.pathToPosix(path, &path_buf) catch |err| {
+            log.warn("failed to open image file: {}", .{err});
+            return error.InvalidData;
+        };
+
+        var flags: posix.O = .{
+            .ACCMODE = .RDONLY,
+        };
+        flags.NONBLOCK = true;
+        if (@hasField(posix.O, "CLOEXEC")) flags.CLOEXEC = true;
+        if (@hasField(posix.O, "LARGEFILE")) flags.LARGEFILE = true;
+        if (@hasField(posix.O, "NOCTTY")) flags.NOCTTY = true;
+
+        const mode: posix.mode_t = 0;
+        const openat_sym = if (posix.lfs64_abi) posix.system.openat64 else posix.system.openat;
+        const fd: posix.fd_t = while (true) {
+            const rc = openat_sym(posix.AT.FDCWD, path_posix, flags, mode);
+            switch (posix.errno(rc)) {
+                .SUCCESS => break @intCast(rc),
+                .INTR => continue,
+                else => |err| {
+                    log.warn("failed to open image file: {}", .{err});
+                    return error.InvalidData;
+                },
+            }
+        };
+
+        return .{
+            .handle = fd,
+            .flags = .{ .nonblocking = true },
+        };
+    }
+
     /// Returns the canonical path of an open file after applying the file
     /// transmission blocklist.
     fn validatedFilePath(io: std.Io, file: std.Io.File, buf: []u8) ![]const u8 {
@@ -502,11 +577,12 @@ pub const LoadingImage = struct {
         alloc: Allocator,
         dir: []const u8,
         path: []const u8,
+        comptime matchFn: fn ([]const u8, []const u8) bool,
     ) Allocator.Error!bool {
         for (builtin_temp_dirs) |builtin_dir| {
-            if (isPathInDir(builtin_dir, path)) return true;
+            if (matchFn(builtin_dir, path)) return true;
         }
-        if (isPathInDir(dir, path)) return true;
+        if (matchFn(dir, path)) return true;
 
         // The temporary dir is sometimes a symlink. On macOS for
         // example /tmp is /private/var/... On Windows the directory a
@@ -521,7 +597,7 @@ pub const LoadingImage = struct {
             dir,
             buf,
         ) catch return false];
-        if (isPathInDir(real_dir, path)) return true;
+        if (matchFn(real_dir, path)) return true;
 
         return false;
     }
@@ -954,12 +1030,53 @@ fn validSharedMemoryName(name: []const u8, name_max: usize) bool {
 const builtin_temp_dirs = [_][]const u8{ "/tmp", "/dev/shm" } ++
     if (builtin.target.os.tag.isDarwin()) [_][]const u8{"/private/tmp"} else [_][]const u8{};
 
+/// Returns true if `path` contains a `..` path component.
+fn hasParentDirComponent(path: []const u8) bool {
+    const seps = if (comptime builtin.target.os.tag == .windows) "\\/" else "/";
+    var it = std.mem.splitAny(u8, path, seps);
+    while (it.next()) |component| {
+        if (std.mem.eql(u8, component, "..")) return true;
+    }
+    return false;
+}
+
+/// Returns true if `path` contains the required Kitty temporary file marker.
+/// Windows paths are matched case-insensitively so differently cased spellings
+/// (e.g. from GetTempPath) are accepted.
+fn hasTempFileMarker(path: []const u8) bool {
+    const marker = "tty-graphics-protocol";
+    return if (comptime builtin.target.os.tag == .windows)
+        std.ascii.findIgnoreCase(path, marker) != null
+    else
+        std.mem.indexOf(u8, path, marker) != null;
+}
+
 /// Returns true if `path` is `dir` or is contained within it, requiring a
 /// path-separator boundary so similarly prefixed directories do not match.
 fn isPathInDir(dir: []const u8, path: []const u8) bool {
     if (dir.len == 0 or !std.mem.startsWith(u8, path, dir)) return false;
     if (path.len == dir.len or std.fs.path.isSep(dir[dir.len - 1])) return true;
     return std.fs.path.isSep(path[dir.len]);
+}
+
+/// Like `isPathInDir`, but matches Windows paths case-insensitively and treats
+/// `/` and `\` as equivalent separators for pre-open raw path validation.
+fn isRawPathInDir(dir: []const u8, path: []const u8) bool {
+    if (comptime builtin.target.os.tag != .windows) return isPathInDir(dir, path);
+    return isRawPathInDirWindows(dir, path);
+}
+
+fn isRawPathInDirWindows(dir: []const u8, path: []const u8) bool {
+    if (dir.len == 0 or path.len < dir.len) return false;
+    for (dir, path[0..dir.len]) |d, p| {
+        const d_sep = std.fs.path.PathType.windows.isSep(u8, d);
+        const p_sep = std.fs.path.PathType.windows.isSep(u8, p);
+        if (d_sep and p_sep) continue;
+        if (d_sep != p_sep) return false;
+        if (std.ascii.toLower(d) != std.ascii.toLower(p)) return false;
+    }
+    if (path.len == dir.len or std.fs.path.PathType.windows.isSep(u8, dir[dir.len - 1])) return true;
+    return std.fs.path.PathType.windows.isSep(u8, path[dir.len]);
 }
 
 test {
@@ -977,6 +1094,37 @@ test "temporary file path must be inside directory" {
     try testing.expect(!isPathInDir("/tmp", "/tmpX/tty-graphics-protocol-image.data"));
     try testing.expect(!isPathInDir("/dev/shm", "/dev/shm-evil/tty-graphics-protocol-image.data"));
     try testing.expect(!isPathInDir("/custom/tmp", "/custom/tmp-suffix/tty-graphics-protocol-image.data"));
+}
+
+test "temporary file path rejects parent directory components" {
+    const testing = std.testing;
+
+    try testing.expect(hasParentDirComponent("/tmp/../etc/passwd"));
+    try testing.expect(hasParentDirComponent("/tmp/tty-graphics-protocol/../secret"));
+    try testing.expect(hasParentDirComponent("/tmp/.."));
+    try testing.expect(hasParentDirComponent(".."));
+
+    try testing.expect(!hasParentDirComponent("/tmp/tty-graphics-protocol-image.data"));
+    try testing.expect(!hasParentDirComponent("/tmp/a..b/tty-graphics-protocol-image.data"));
+    try testing.expect(!hasParentDirComponent("/tmp/./tty-graphics-protocol-image.data"));
+}
+
+test "windows raw temporary file directory matching" {
+    const testing = std.testing;
+
+    try testing.expect(isRawPathInDirWindows(
+        "C:\\Users\\Test\\Temp",
+        "C:/users/test/temp/TTY-GRAPHICS-PROTOCOL-image.data",
+    ));
+    try testing.expect(isRawPathInDirWindows(
+        "C:\\USERS\\TEST\\TEMP\\",
+        "c:\\users\\test\\temp\\tty-graphics-protocol-image.data",
+    ));
+    try testing.expect(!isRawPathInDirWindows(
+        "C:\\Users\\Test\\Temp",
+        "C:\\Users\\Test\\Temp-suffix\\tty-graphics-protocol-image.data",
+    ));
+    try testing.expect(!isRawPathInDirWindows("", "C:\\Temp\\tty-graphics-protocol-image.data"));
 }
 
 test "shared memory names" {
@@ -1516,6 +1664,298 @@ test "image load: temporary file outside directory prefix is rejected" {
 
     // Rejection must happen before temporary-file cleanup is armed.
     try outside_dir.access(io, filename, .{});
+}
+
+test "image load: temporary file validation runs before open" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    try tmp_dir.dir.createDir(io, "temp", .default_dir);
+    try tmp_dir.dir.createDir(io, "outside", .default_dir);
+
+    var trusted_dir = try tmp_dir.dir.openDir(io, "temp", .{});
+    defer trusted_dir.close(io);
+    var outside_dir = try tmp_dir.dir.openDir(io, "outside", .{});
+    defer outside_dir.close(io);
+
+    try outside_dir.writeFile(io, .{ .sub_path = "existing.data", .data = "secret" });
+    try trusted_dir.writeFile(io, .{ .sub_path = "existing.data", .data = "secret" });
+
+    var trusted_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const trusted_path = trusted_buf[0..try trusted_dir.realPath(io, &trusted_buf)];
+    var outside_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const outside_path = outside_buf[0..try outside_dir.realPath(io, &outside_buf)];
+
+    for (builtin_temp_dirs) |builtin_dir| {
+        if (isPathInDir(builtin_dir, outside_path)) return error.SkipZigTest;
+    }
+
+    const limits: LoadingImage.Limits = .allWithTempDir(trusted_path);
+
+    // Outside the temp dir, existing, missing, and traversal paths must all
+    // fail with the same error before openFile is ever called.
+    const outside_cases = [_][]const u8{
+        try std.fs.path.join(alloc, &.{ outside_path, "existing.data" }),
+        try std.fs.path.join(alloc, &.{ outside_path, "missing.data" }),
+        try std.fmt.allocPrint(alloc, "{s}/../outside/existing.data", .{trusted_path}),
+        try std.fmt.allocPrint(alloc, "{s}/../outside/missing.data", .{trusted_path}),
+    };
+    defer for (outside_cases) |p| alloc.free(p);
+    for (outside_cases) |path| {
+        const cmd: command.Command = .{
+            .control = .{ .transmit = .{
+                .format = .rgb,
+                .medium = .temporary_file,
+                .width = 1,
+                .height = 1,
+                .image_id = 31,
+            } },
+            .data = path,
+        };
+        try testing.expectError(
+            error.TemporaryFileNotInTempDir,
+            LoadingImage.init(io, alloc, &cmd, limits, unlimited),
+        );
+    }
+
+    // Inside the temp dir without the required marker, existing and missing
+    // files must also fail with the same error before openFile is called.
+    const unnamed_cases = [_][]const u8{
+        try std.fs.path.join(alloc, &.{ trusted_path, "existing.data" }),
+        try std.fs.path.join(alloc, &.{ trusted_path, "missing.data" }),
+    };
+    defer for (unnamed_cases) |p| alloc.free(p);
+    for (unnamed_cases) |path| {
+        const cmd: command.Command = .{
+            .control = .{ .transmit = .{
+                .format = .rgb,
+                .medium = .temporary_file,
+                .width = 1,
+                .height = 1,
+                .image_id = 31,
+            } },
+            .data = path,
+        };
+        try testing.expectError(
+            error.TemporaryFileNotNamedCorrectly,
+            LoadingImage.init(io, alloc, &cmd, limits, unlimited),
+        );
+    }
+
+    try outside_dir.access(io, "existing.data", .{});
+    try trusted_dir.access(io, "existing.data", .{});
+}
+
+test "image load: temporary file symlink outside temp dir or without marker returns InvalidData" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    try tmp_dir.dir.createDir(io, "temp", .default_dir);
+    try tmp_dir.dir.createDir(io, "outside", .default_dir);
+
+    var trusted_dir = try tmp_dir.dir.openDir(io, "temp", .{});
+    defer trusted_dir.close(io);
+    var outside_dir = try tmp_dir.dir.openDir(io, "outside", .{});
+    defer outside_dir.close(io);
+
+    try outside_dir.writeFile(io, .{ .sub_path = "tty-graphics-protocol-secret.data", .data = "abc" });
+    try trusted_dir.writeFile(io, .{ .sub_path = "secret.data", .data = "abc" });
+
+    var trusted_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const trusted_path = trusted_buf[0..try trusted_dir.realPath(io, &trusted_buf)];
+    var outside_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const outside_target = outside_buf[0..try outside_dir.realPathFile(
+        io,
+        "tty-graphics-protocol-secret.data",
+        &outside_buf,
+    )];
+
+    for (builtin_temp_dirs) |builtin_dir| {
+        if (isPathInDir(builtin_dir, outside_target)) return error.SkipZigTest;
+    }
+
+    const unnamed_target = try std.fs.path.join(alloc, &.{ trusted_path, "secret.data" });
+    defer alloc.free(unnamed_target);
+    const missing_target = try std.fs.path.join(alloc, &.{ trusted_path, "does-not-exist.data" });
+    defer alloc.free(missing_target);
+
+    try trusted_dir.symLink(io, outside_target, "tty-graphics-protocol-link-outside", .{});
+    try trusted_dir.symLink(io, unnamed_target, "tty-graphics-protocol-link-unnamed", .{});
+    try trusted_dir.symLink(io, missing_target, "tty-graphics-protocol-link-broken", .{});
+
+    const limits: LoadingImage.Limits = .allWithTempDir(trusted_path);
+    const link_names = [_][]const u8{
+        "tty-graphics-protocol-link-outside",
+        "tty-graphics-protocol-link-unnamed",
+        "tty-graphics-protocol-link-broken",
+    };
+    for (link_names) |name| {
+        const path = try std.fs.path.join(alloc, &.{ trusted_path, name });
+        defer alloc.free(path);
+        const cmd: command.Command = .{
+            .control = .{ .transmit = .{
+                .format = .rgb,
+                .medium = .temporary_file,
+                .width = 1,
+                .height = 1,
+                .image_id = 31,
+            } },
+            .data = path,
+        };
+        // All three must return InvalidData so symlinks cannot distinguish
+        // existing targets from broken ones.
+        try testing.expectError(
+            error.InvalidData,
+            LoadingImage.init(io, alloc, &cmd, limits, unlimited),
+        );
+    }
+
+    // Neither targets nor symlinks may be deleted.
+    try outside_dir.access(io, "tty-graphics-protocol-secret.data", .{});
+    try trusted_dir.access(io, "secret.data", .{});
+    try trusted_dir.access(io, "tty-graphics-protocol-link-outside", .{});
+    try trusted_dir.access(io, "tty-graphics-protocol-link-unnamed", .{});
+}
+
+test "image load: FIFO does not block and temporary FIFO is not deleted" {
+    if (comptime builtin.target.os.tag == .windows or
+        builtin.target.os.tag == .wasi or
+        builtin.target.os.tag == .freestanding)
+    {
+        return error.SkipZigTest;
+    }
+    if (comptime builtin.target.os.tag != .linux and !builtin.link_libc) {
+        return error.SkipZigTest;
+    }
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp_dir.dir.realPath(io, &dir_buf)];
+
+    const fifo_name = "tty-graphics-protocol-fifo";
+    const fifo_path = try std.fs.path.join(alloc, &.{ dir_path, fifo_name });
+    defer alloc.free(fifo_path);
+
+    if (comptime builtin.target.os.tag == .linux) {
+        const rc = std.os.linux.mknodat(
+            tmp_dir.dir.handle,
+            fifo_name,
+            std.os.linux.S.IFIFO | 0o600,
+            0,
+        );
+        try testing.expectEqual(std.os.linux.E.SUCCESS, std.os.linux.errno(rc));
+    } else {
+        const c = struct {
+            extern "c" fn mkfifo(path: [*:0]const u8, mode: posix.mode_t) c_int;
+        };
+        var fifo_path_buf: [posix.PATH_MAX]u8 = undefined;
+        const fifo_path_z = try std.Io.Threaded.pathToPosix(fifo_path, &fifo_path_buf);
+        try testing.expectEqual(@as(c_int, 0), c.mkfifo(fifo_path_z, 0o600));
+    }
+
+    const limits: LoadingImage.Limits = .allWithTempDir(dir_path);
+
+    // Without O_NONBLOCK, opening a FIFO with no writer hangs indefinitely.
+    // With delete_path armed before stat.kind == .file, rejecting the FIFO
+    // would also unlink it.
+    for ([_]command.Transmission.Medium{ .temporary_file, .file }) |medium| {
+        const cmd: command.Command = .{
+            .control = .{ .transmit = .{
+                .format = .rgb,
+                .medium = medium,
+                .width = 1,
+                .height = 1,
+                .image_id = 31,
+            } },
+            .data = fifo_path,
+        };
+        try testing.expectError(
+            error.InvalidData,
+            LoadingImage.init(io, alloc, &cmd, limits, unlimited),
+        );
+    }
+
+    // The FIFO must not be unlinked.
+    try tmp_dir.dir.access(io, fifo_name, .{});
+}
+
+test "image load: temporary directory matching marker is rejected without deleting" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const io = testing.io;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const sub_name = "tty-graphics-protocol-dir";
+    try tmp_dir.dir.createDir(io, sub_name, .default_dir);
+
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp_dir.dir.realPath(io, &dir_buf)];
+    const sub_path = try std.fs.path.join(alloc, &.{ dir_path, sub_name });
+    defer alloc.free(sub_path);
+
+    const cmd: command.Command = .{
+        .control = .{ .transmit = .{
+            .format = .rgb,
+            .medium = .temporary_file,
+            .width = 1,
+            .height = 1,
+            .image_id = 31,
+        } },
+        .data = sub_path,
+    };
+    try testing.expectError(
+        error.InvalidData,
+        LoadingImage.init(io, alloc, &cmd, .allWithTempDir(dir_path), unlimited),
+    );
+
+    try tmp_dir.dir.access(io, sub_name, .{});
+}
+
+test "image load: failing io does not open or delete temporary file" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const filename = "tty-graphics-protocol-image.data";
+    try tmp_dir.dir.writeFile(testing.io, .{ .sub_path = filename, .data = "abc" });
+
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_path = dir_buf[0..try tmp_dir.dir.realPath(testing.io, &dir_buf)];
+    const file_path = try std.fs.path.join(alloc, &.{ dir_path, filename });
+    defer alloc.free(file_path);
+
+    const cmd: command.Command = .{
+        .control = .{ .transmit = .{
+            .format = .rgb,
+            .medium = .temporary_file,
+            .width = 1,
+            .height = 1,
+            .image_id = 31,
+        } },
+        .data = file_path,
+    };
+    try testing.expectError(
+        error.InvalidData,
+        LoadingImage.init(std.Io.failing, alloc, &cmd, .allWithTempDir(dir_path), unlimited),
+    );
+
+    try tmp_dir.dir.access(testing.io, filename, .{});
 }
 
 test "image load: temporary file in /tmp on macOS" {
