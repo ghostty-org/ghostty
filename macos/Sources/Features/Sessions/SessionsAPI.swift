@@ -752,9 +752,8 @@ final class SessionsAPI {
             return (200, ["terminals": terminals()])
         case ("GET", "/text"):
             guard let view = surface(req.query["id"]) else { return (404, ["error": "no such terminal"]) }
-            let all = view.cachedScreenContents.get()
             let n = Int(req.query["lines"] ?? "0") ?? 0
-            let text = n > 0 ? all.components(separatedBy: "\n").suffix(n).joined(separator: "\n") : all
+            let text = n > 0 ? SessionsAPI.tailText(of: view, lines: n) : view.cachedScreenContents.get()
             return (200, ["text": text])
         case ("POST", "/input"):
             guard let id = req.json["id"] as? String,
@@ -2072,8 +2071,29 @@ final class SessionsAPI {
     /// The screen text of a terminal (with scrollback), the last `lines` lines.
     static func screenText(_ id: String, lines: Int = 120) -> String? {
         guard let view = surface(id: id) else { return nil }
-        let all = view.cachedScreenContents.get()
-        return lines > 0 ? all.components(separatedBy: "\n").suffix(lines).joined(separator: "\n") : all
+        return lines > 0 ? tailText(of: view, lines: lines) : view.cachedScreenContents.get()
+    }
+
+    /// The last `lines` lines of a terminal, scrollback included. It reads only the last rows,
+    /// not the whole scrollback (a long session has tens of thousands of rows: copying them all
+    /// to keep 120 cost megabytes and milliseconds each time). Soft-wrapped rows join into one
+    /// line, so it reads 4 rows per line, and more if long lines leave it short.
+    static func tailText(of view: Ghostty.SurfaceView, lines: Int) -> String {
+        guard let s = view.surface, lines > 0 else { return "" }
+        var rows = max(lines * 4, 64)
+        var parts: [Substring] = []
+        // A second, larger read only when very long lines left the first one short (or the
+        // session is shorter than asked; reading past its top costs nothing).
+        for _ in 0..<2 {
+            var text = ghostty_text_s()
+            guard ghostty_surface_read_text_tail(s, UInt32(rows), &text) else { break }
+            let all = String(cString: text.text)
+            ghostty_surface_free_text(s, &text)
+            parts = all.split(separator: "\n", omittingEmptySubsequences: false)
+            if parts.count >= lines { break }
+            rows *= 8
+        }
+        return parts.suffix(lines).joined(separator: "\n")
     }
 
     /// The active area of a terminal (its last screenful, whatever is scrolled into view).

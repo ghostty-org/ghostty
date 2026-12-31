@@ -1963,6 +1963,27 @@ pub const CAPI = struct {
         return readTextLocked(surface, core_sel, result);
     }
 
+    /// Read the last `rows` rows of the screen (scrollback included), from the
+    /// start of the row `rows` up from the bottom to the bottom-right corner.
+    /// Unlike reading the whole screen, this costs only the rows read, so
+    /// callers can poll the tail of a long session cheaply. Soft-wrapped rows
+    /// join into one line, so the text can have fewer lines than rows.
+    export fn ghostty_surface_read_text_tail(
+        surface: *Surface,
+        rows: u32,
+        result: *Text,
+    ) bool {
+        surface.core_surface.renderer_state.mutex.lockUncancelable(global.io());
+        defer surface.core_surface.renderer_state.mutex.unlock(global.io());
+
+        if (rows == 0) return false;
+        const screen = surface.core_surface.renderer_state.terminal.screens.active;
+        const br = screen.pages.getBottomRight(.screen) orelse return false;
+        var tl = br.up(rows - 1) orelse screen.pages.getTopLeft(.screen);
+        tl.x = 0;
+        return readTextLocked(surface, terminal.Selection.init(tl, br, false), result);
+    }
+
     fn readTextLocked(
         surface: *Surface,
         core_sel: terminal.Selection,
