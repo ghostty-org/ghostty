@@ -26,6 +26,9 @@ pub fn rgbaFromFormat(
         .gray => wuffs.swizzle.gToRgba(alloc, data),
         .gray_alpha => wuffs.swizzle.gaToRgba(alloc, data),
 
+        // Indexed images cannot participate in animation or composition.
+        .indexed, .indexed_alpha => unreachable,
+
         // PNG is decoded to RGBA during image loading.
         .png => unreachable,
     };

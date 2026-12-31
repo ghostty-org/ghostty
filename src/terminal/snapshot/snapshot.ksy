@@ -56,6 +56,8 @@ enums:
     2: png
     3: gray_alpha
     4: gray
+    5: indexed
+    6: indexed_alpha
   kitty_compression:
     0: none
     1: zlib

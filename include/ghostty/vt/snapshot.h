@@ -145,6 +145,16 @@ typedef enum GHOSTTY_ENUM_TYPED {
    */
   GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT = 4,
 
+  /**
+   * Restore indexed images and enable GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_INDEXED
+   * on the returned terminal. False or NULL (the default) skips indexed
+   * images and partial indexed transmissions. Skipping a partial
+   * transmission doesn't remove the image it would have replaced.
+   *
+   * Input type: bool *
+   */
+  GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_INDEXED = 5,
+
   GHOSTTY_SNAPSHOT_DECODER_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttySnapshotDecoderOption;
 
@@ -326,8 +336,9 @@ typedef enum GHOSTTY_ENUM_TYPED {
    *
    * Zero means the pixels were consumed and validated but dropped. That
    * happens when live input deleted the image or sent a new image with the
-   * same ID, when the image did not fit the storage limit, or when its
-   * screen was removed or replaced. Returns GHOSTTY_NO_VALUE unless the
+   * same ID, when the image did not fit the storage limit, when it is
+   * indexed and GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_INDEXED is off, or
+   * when its screen was removed or replaced. Returns GHOSTTY_NO_VALUE unless the
    * progress kind is GHOSTTY_SNAPSHOT_DECODER_PROGRESS_KIND_IMAGE.
    *
    * Output type: size_t *
@@ -386,6 +397,14 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Output type: uint64_t *
    */
   GHOSTTY_SNAPSHOT_DECODER_DATA_KITTY_PENDING_BYTES_ALTERNATE = 18,
+
+  /**
+   * Whether the decoder restores indexed Kitty images. Defaults to false.
+   * See GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_INDEXED.
+   *
+   * Output type: bool *
+   */
+  GHOSTTY_SNAPSHOT_DECODER_DATA_KITTY_IMAGE_INDEXED = 19,
 
   GHOSTTY_SNAPSHOT_DECODER_DATA_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttySnapshotDecoderData;
@@ -661,8 +680,9 @@ GHOSTTY_API GhosttyResult ghostty_snapshot_decoder_ready(
  * The terminal may be rendered, resized, and fed live PTY input between calls.
  * If a history page can no longer be applied safely, it is still consumed and
  * validated and progress reports zero rows. Image pixels work the same way:
- * if live input deleted the image, or sent a new image with the same ID, the
- * pixels are consumed and validated and progress reports zero bytes. The
+ * if live input deleted the image, or sent a new image with the same ID, or the
+ * image is indexed and the decoder didn't enable those, the pixels are consumed
+ * and validated and progress reports zero bytes. The
  * decoder applies history and pixels to your terminal produced
  * by its READY operation.
  *

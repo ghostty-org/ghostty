@@ -548,6 +548,7 @@ pub fn decode(
             options.kitty_image_storage_limit,
         );
         result.kitty_images.image_limits = options.kitty_image_loading_limits;
+        result.kitty_images.indexed = options.kitty_image_indexed;
     }
 
     // All fallible reconstruction is complete; verify the native invariants

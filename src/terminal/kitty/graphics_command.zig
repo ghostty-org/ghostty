@@ -524,7 +524,14 @@ pub const Transmission = struct {
         // support.
         "gray_alpha",
         "gray",
+        // Indexed color data, appended to preserve the C enum values.
+        "indexed", // 8
+        "indexed_alpha", // 16
     });
+
+    pub fn isIndexed(format: Format) bool {
+        return format == .indexed or format == .indexed_alpha;
+    }
 
     pub const Medium = lib.Enum(lib.target, &.{
         "direct", // d
@@ -553,8 +560,8 @@ pub const Transmission = struct {
 
     pub fn formatBpp(format: Format) u8 {
         return switch (format) {
-            .gray => 1,
-            .gray_alpha => 2,
+            .gray, .indexed => 1,
+            .gray_alpha, .indexed_alpha => 2,
             .rgb => 3,
             .rgba => 4,
             .png => unreachable, // Must be validated before
@@ -565,6 +572,8 @@ pub const Transmission = struct {
         var result: Transmission = .{};
         if (kv.get('f')) |v| {
             result.format = switch (v) {
+                8 => .indexed,
+                16 => .indexed_alpha,
                 24 => .rgb,
                 0, 32 => .rgba,
                 100 => .png,
@@ -1763,6 +1772,8 @@ test "known format values are not unknown" {
     const alloc = testing.allocator;
 
     for ([_]struct { []const u8, Transmission.Format }{
+        .{ "f=8", .indexed },
+        .{ "f=16", .indexed_alpha },
         .{ "f=24", .rgb },
         .{ "f=32", .rgba },
         .{ "f=100", .png },

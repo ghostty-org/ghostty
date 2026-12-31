@@ -291,7 +291,10 @@ int draw_images(GhosttyRenderState state,
      * Read the pixels to upload them as a texture. A real renderer keys
      * its textures by protocol, image ID and image generation, and only
      * gets here when it has no texture for that key yet. The generation
-     * changes whenever the pixels do, so most frames skip this.
+     * changes whenever the stored pixels do, so most frames skip this.
+     * If you expand INDEXED or INDEXED_ALPHA to RGBA, also refresh the
+     * texture when the palette changes. That leaves the indices and
+     * image generation unchanged.
      */
     GhosttyKittyGraphicsImage image =
         ghostty_kitty_graphics_image(graphics, image_id);

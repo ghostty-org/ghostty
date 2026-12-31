@@ -195,6 +195,9 @@ pub const DecodeOptions = struct {
     /// exactly as a live transmission would. The newest images are kept.
     /// Zero disables Kitty graphics on the restored terminal.
     kitty_image_storage_limit: ?usize = null,
+
+    /// Restore and accept indexed Kitty images only for capable renderers.
+    kitty_image_indexed: bool = false,
 };
 
 /// One decoded Terminal and the bytes needed to resume its Stream.
@@ -473,6 +476,9 @@ pub const Decoder = struct {
                     explicit_lines,
             };
         };
+        if (comptime build_options.kitty_graphics) {
+            screen_options.kitty_image_indexed = options.kitty_image_indexed;
+        }
         if (options.kitty_image_storage_limit) |limit| {
             screen_options.kitty_image_storage_limit = limit;
         }
@@ -691,7 +697,8 @@ pub const Decoder = struct {
     ///
     ///   * their screen was removed, or removed and recreated, since READY;
     ///   * live input deleted the image, or sent a new image with the same
-    ///     ID, since READY.
+    ///     ID, since READY;
+    ///   * the image is indexed and `kitty_image_indexed` is off.
     pub fn next(
         self: *Decoder,
         alloc: Allocator,

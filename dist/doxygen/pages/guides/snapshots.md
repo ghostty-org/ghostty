@@ -71,6 +71,7 @@ default.
 | #GHOSTTY_SNAPSHOT_DECODER_OPT_RETAIN_CONTINUATION       | Keep tracking unfinished input on the restored terminal. Tracking is off by default.               |
 | #GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY          | Compress each history page right after restoring it.                                               |
 | #GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT | The image storage limit for each restored screen. The snapshot doesn't carry the original's limit. |
+| #GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_INDEXED       | Restore indexed images. Off by default, which skips them.                                          |
 
 If you retain the continuation and don't need tracking after you've exported it,
 set #GHOSTTY_TERMINAL_OPT_CONTINUATION_MAX_BYTES to zero before you write any
@@ -143,8 +144,9 @@ terminal alive until FINISH validates or the decoder is freed.
 If a history page can't be applied safely anymore, it's still consumed and
 validated, and progress reports zero rows. Image pixels work the same way, and
 report zero bytes. That happens if live input deleted the image or sent a new
-image with the same id, if the image didn't fit the storage limit, or if its
-screen was removed or replaced.
+image with the same id, if the image didn't fit the storage limit, if it's an
+indexed image and you didn't enable those, or if its screen was removed or
+replaced.
 
 #GHOSTTY_SNAPSHOT_DECODER_DATA_PROGRESS_REMAINING counts the page records left
 in the same screen's history, not in the whole snapshot.
