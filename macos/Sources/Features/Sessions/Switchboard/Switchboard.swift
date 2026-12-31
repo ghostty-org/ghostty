@@ -1485,8 +1485,9 @@ final class Switchboard {
     /// what they were made from. Each scan made all of them again, also with nothing changed
     /// (the QA copy used 27.5% CPU with no session open, 2026-12-30). A running session's row
     /// is always made again: its screen, links, brief and pull requests change on their own.
-    private var stillRows: [String: (inputs: RowInputs, row: [String: Any])] = [:]
-    private var stillRowsUsed: [String: (inputs: RowInputs, row: [String: Any])] = [:]
+    /// `json`: the row as JSON (sorted keys), made at the first publish that needs it.
+    private var stillRows: [String: (inputs: RowInputs, row: [String: Any], json: Data?)] = [:]
+    private var stillRowsUsed: [String: (inputs: RowInputs, row: [String: Any], json: Data?)] = [:]
 
     private func row(_ e: SBEntry) -> [String: Any] {
         guard !e.isOpen else { return compact(e) }
@@ -1499,7 +1500,7 @@ final class Switchboard {
             return c.row
         }
         let r = compact(e)
-        stillRowsUsed[e.key] = (inputs, r)
+        stillRowsUsed[e.key] = (inputs, r, nil)
         return r
     }
 
@@ -1713,7 +1714,7 @@ final class Switchboard {
         guard loaded else { return }
         var p = payloadObject()
         p["at"] = 0
-        guard let same = try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys]) else { return }
+        guard let same = changeJSON(&p) else { return }
         // The other machines' sessions (SBPeers): for the pages here only, never for the phone.
         let peers = peersPart(p)
         let peersData = try? JSONSerialization.data(withJSONObject: peers, options: [.sortedKeys])
@@ -1739,6 +1740,55 @@ final class Switchboard {
         SessionsWeb.conv.setData(json)
         SessionsDocPanes.shared.pushTools()
     }
+
+    /// The JSON that publish compares (sorted keys). The rows of sessions that do not run keep
+    /// their JSON from the last time (stillRows), so only the running sessions' rows and the
+    /// rest of the payload are encoded: encoding every row with sorted keys at each scan was
+    /// most of what the main thread still did (2026-12-31, the QA copy at 30 sessions).
+    private func changeJSON(_ p: inout [String: Any]) -> Data? {
+        let rows = p["s"] as? [[String: Any]] ?? []
+        p["s"] = Self.rowsMark
+        let shell = try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys])
+        p["s"] = rows
+        guard let shell, let at = shell.range(of: Self.rowsMarkJSON) else {
+            return try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys])
+        }
+        var list = Data("[".utf8)
+        for (i, r) in rows.enumerated() {
+            if i > 0 { list.append(UInt8(ascii: ",")) }
+            let k = r["k"] as? String ?? ""
+            if let c = stillRows[k], let j = c.json {
+                list.append(j)
+                continue
+            }
+            // A running session's row, the same as at the last scan: comparing is much cheaper
+            // than encoding (sorting the keys is most of that).
+            if stillRows[k] == nil, let o = openJSON[k], o.row.isEqual(to: r) {
+                list.append(o.json)
+                continue
+            }
+            guard let j = try? JSONSerialization.data(withJSONObject: r, options: [.sortedKeys]) else {
+                return try? JSONSerialization.data(withJSONObject: p, options: [.sortedKeys])
+            }
+            if var c = stillRows[k] { c.json = j; stillRows[k] = c } else { openJSON[k] = (r as NSDictionary, j) }
+            list.append(j)
+        }
+        list.append(UInt8(ascii: "]"))
+        if openJSON.count > rows.count { openJSON = openJSON.filter { e in rows.contains { $0["k"] as? String == e.key } } }
+        var out = shell
+        out.replaceSubrange(at, with: list)
+        return out
+    }
+
+    /// The rows of running sessions as JSON, with the row they were made from.
+    private var openJSON: [String: (row: NSDictionary, json: Data)] = [:]
+
+    /// Stands in for the rows while the rest of the payload is encoded.
+    private static let rowsMark = "\u{1}rows\u{1}"
+    private static let rowsMarkJSON: Data = {
+        let d = (try? JSONSerialization.data(withJSONObject: [rowsMark])) ?? Data()
+        return d.count > 2 ? d.dropFirst().dropLast() : Data(#""\u0001rows\u0001""#.utf8)
+    }()
 
     /// `{"at":0,…}` (sorted keys, so "at" is first) with the time, and the peers' keys added at
     /// the end. Nil when the JSON is not in that form (then it is encoded again).
