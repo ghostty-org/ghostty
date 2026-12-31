@@ -3346,42 +3346,37 @@ fn setGtkEnv(config: *const CoreConfig) std.Io.Writer.Error!void {
         vulkan: bool = true,
     } = .{};
 
-    {
-        var buf: [1024]u8 = undefined;
-        var writer: std.Io.Writer = .fixed(&buf);
-        var first: bool = true;
-        inline for (@typeInfo(@TypeOf(gdk_debug)).@"struct".field_names) |field| {
-            if (@field(gdk_debug, field)) {
-                if (!first) try writer.writeAll(",");
-                try writer.writeAll(field);
-                first = false;
-            }
-        }
-        try writer.writeByte(0);
-        const value = writer.buffered();
-        log.warn("setting GDK_DEBUG={s}", .{value[0 .. value.len - 1]});
-        _ = setenv("GDK_DEBUG", @ptrCast(value[0 .. value.len - 1 :0]), 1);
-    }
-
-    {
-        var buf: [1024]u8 = undefined;
-        var writer: std.Io.Writer = .fixed(&buf);
-        var first: bool = true;
-        inline for (@typeInfo(@TypeOf(gdk_disable)).@"struct".field_names) |field| {
-            if (@field(gdk_disable, field)) {
-                if (!first) try writer.writeAll(",");
-                try writer.writeAll(field);
-                first = false;
-            }
-        }
-        try writer.writeByte(0);
-        const value = writer.buffered();
-        log.warn("setting GDK_DISABLE={s}", .{value[0 .. value.len - 1]});
-        _ = setenv("GDK_DISABLE", @ptrCast(value[0 .. value.len - 1 :0]), 1);
-    }
+    try setGdkFlagsEnv("GDK_DEBUG", gdk_debug);
+    try setGdkFlagsEnv("GDK_DISABLE", gdk_disable);
 
     // Sync environ after altering system env
     global.syncEnviron();
+}
+
+/// Set the environment variable `name` to the comma-separated names of the
+/// true fields of `flags`, after any value the user already set. Keeping the
+/// user's value lets them pass their own flags to GTK, such as
+/// `GDK_DISABLE=offload` to work around a graphics offload bug.
+fn setGdkFlagsEnv(
+    comptime name: [:0]const u8,
+    flags: anytype,
+) std.Io.Writer.Error!void {
+    var buf: [1024]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    if (global.environ().getPosix(name)) |existing| {
+        // Trim separators so appending ours doesn't make an empty entry.
+        try writer.writeAll(std.mem.trimEnd(u8, existing, ",:; \t"));
+    }
+    inline for (@typeInfo(@TypeOf(flags)).@"struct".field_names) |field| {
+        if (@field(flags, field)) {
+            if (writer.buffered().len > 0) try writer.writeAll(",");
+            try writer.writeAll(field);
+        }
+    }
+    try writer.writeByte(0);
+    const value = writer.buffered();
+    log.warn("setting {s}={s}", .{ name, value[0 .. value.len - 1] });
+    _ = setenv(name.ptr, @ptrCast(value[0 .. value.len - 1 :0]), 1);
 }
 
 fn findActiveWindow(data: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) c_int {
