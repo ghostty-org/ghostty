@@ -1627,6 +1627,13 @@ final class Switchboard {
         return payload
     }
 
+    /// The data of the last publish: the payload (this Mac's rows, for the phones) and the pages'
+    /// JSON (with the other machines' rows). Every page and the phones get this one build; before,
+    /// each built it again, 2 to 4 times for one change (2026-12-30). A change shows on the pages
+    /// only through publish, so they all see the same.
+    private var lastPayload: [String: Any]?
+    private var lastJSON: String?
+
     /// Send the sidebar and the panel the current data, if it changed.
     func publish() {
         guard loaded else { return }
@@ -1636,30 +1643,55 @@ final class Switchboard {
         // The other machines' sessions (SBPeers): for the pages here only, never for the phone.
         let peers = peersPart(p)
         let peersData = try? JSONSerialization.data(withJSONObject: peers, options: [.sortedKeys])
+        p["at"] = Int(now)
+        lastPayload = p
         if same == lastPushed && peersData == lastPeers { return }
+        // The pages' JSON is the compared JSON with the time and the other machines' rows put in:
+        // not a second encoding of the whole list.
+        var full = p
+        for (k, v) in peers { full[k] = v }
+        guard let data = Self.pagesJSON(same, peers: peersData, at: Int(now))
+                ?? (try? JSONSerialization.data(withJSONObject: full)) else { return }
+        lastJSON = String(decoding: data, as: UTF8.self)
         if same != lastPushed { SBRemote.shared.sessionsChanged() }
         lastPushed = same
         lastPeers = peersData
-        for (k, v) in peers { p[k] = v }
-        p["at"] = Int(now)
-        guard let data = try? JSONSerialization.data(withJSONObject: p) else { return }
         if let decoded = try? JSONDecoder().decode(SidebarPayload.self, from: data) {
             SessionsStore.shared.payload = decoded
         }
-        let json = String(decoding: data, as: UTF8.self)
+        let json = lastJSON!
         SessionsWeb.shared.setData(json)
         SessionsWeb.banner.setData(json)
         SessionsWeb.conv.setData(json)
         SessionsDocPanes.shared.pushTools()
     }
 
-    /// The current data as JSON, for a page that just loaded.
+    /// `{"at":0,…}` (sorted keys, so "at" is first) with the time, and the peers' keys added at
+    /// the end. Nil when the JSON is not in that form (then it is encoded again).
+    nonisolated static func pagesJSON(_ base: Data, peers: Data?, at: Int) -> Data? {
+        let head = Data(#"{"at":0,"#.utf8)
+        guard base.starts(with: head), base.last == UInt8(ascii: "}") else { return nil }
+        var out = Data(#"{"at":\#(at),"#.utf8)
+        out.append(base.dropFirst(head.count).dropLast())
+        if let peers, peers.count > 2, peers.first == UInt8(ascii: "{"), peers.last == UInt8(ascii: "}") {
+            out.append(UInt8(ascii: ","))
+            out.append(peers.dropFirst().dropLast())
+        }
+        out.append(UInt8(ascii: "}"))
+        return out
+    }
+
+    /// The current data as JSON, for a page that just loaded: the last publish's.
     func currentJSON() -> String? {
         guard loaded else { return nil }
-        var p = payloadObject()
-        for (k, v) in peersPart(p) { p[k] = v }
-        guard let d = try? JSONSerialization.data(withJSONObject: p) else { return nil }
-        return String(decoding: d, as: UTF8.self)
+        if lastJSON == nil { publish() }
+        return lastJSON
+    }
+
+    /// The payload of the last publish (built now when there was none yet), for the phones.
+    func sharedPayload() -> [String: Any] {
+        if lastPayload == nil { publish() }
+        return lastPayload ?? payloadObject()
     }
 
     /// The sidebar's rows of the other machines ("peers": one group per machine) and the one

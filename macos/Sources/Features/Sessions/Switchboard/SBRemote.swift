@@ -466,7 +466,7 @@ final class SBRemote {
                                 // The new-session form may offer "Keep running when Switchboard quits".
                                 "tmux": SBLocalTmux.available]
         // The rest of the list's parts (the Board, usage, …): here once, then in `sessions` when they change.
-        let payload = Switchboard.shared.payloadObject()
+        let payload = Switchboard.shared.sharedPayload()
         for (k, v) in parts(payload, rows: phoneRows(payload)) {
             m[k] = v
             c.sentParts[k] = try? JSONSerialization.data(withJSONObject: [v], options: [.sortedKeys])
@@ -553,7 +553,7 @@ final class SBRemote {
     /// changed and the keys that left the list, and the parts (`parts`) that changed. Nil when
     /// nothing changed.
     private func sessionsMessage(for c: Client, payload: [String: Any]? = nil) -> [String: Any]? {
-        let p = payload ?? Switchboard.shared.payloadObject()
+        let p = payload ?? Switchboard.shared.sharedPayload()
         let rows = phoneRows(p)
         let full = c.sentRows.isEmpty
         var now: [String: Data] = [:]
@@ -588,7 +588,7 @@ final class SBRemote {
             MainActor.assumeIsolated {
                 let shared = SBRemote.shared
                 shared.pushScheduled = false
-                let payload = Switchboard.shared.payloadObject()
+                let payload = Switchboard.shared.sharedPayload()
                 for c in shared.clients.values where c.person != nil {
                     if let msg = shared.sessionsMessage(for: c, payload: payload) { shared.send(c, msg) }
                 }
