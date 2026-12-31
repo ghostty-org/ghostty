@@ -251,6 +251,10 @@ const Mouse = struct {
     pending_scroll_x: f64 = 0,
     pending_scroll_y: f64 = 0,
 
+    /// The screen that was active when the current scroll momentum began, or
+    /// null if we haven't seen momentum begin.
+    momentum_screen: ?terminal.ScreenSet.Key = null,
+
     /// True if the mouse is hidden
     hidden: bool = false,
 
@@ -264,6 +268,31 @@ const Mouse = struct {
     /// Return the left-click pin only if it still belongs to the active screen.
     fn activeLeftClickPin(self: *const Mouse, screens: *const terminal.ScreenSet) ?*terminal.Pin {
         return self.selection_gesture.validatedLeftClickPin(screens);
+    }
+
+    /// Update `momentum_screen` for a scroll event while `screen` is active.
+    /// Returns false if the event is momentum that began on another screen.
+    /// Momentum events keep arriving after the fingers are lifted, so without
+    /// this the inertia from scrolling a full screen program would scroll the
+    /// primary screen once the program exits.
+    fn acceptMomentum(
+        self: *Mouse,
+        momentum: input.MouseMomentum,
+        screen: terminal.ScreenSet.Key,
+    ) bool {
+        switch (momentum) {
+            .none, .may_begin => return true,
+            .began => self.momentum_screen = screen,
+            .stationary, .changed, .ended, .cancelled => {},
+        }
+
+        defer switch (momentum) {
+            .ended, .cancelled => self.momentum_screen = null,
+            else => {},
+        };
+
+        const began = self.momentum_screen orelse return true;
+        return began == screen;
     }
 };
 
@@ -3742,6 +3771,17 @@ pub fn scrollCallback(
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
 
+        // Drop momentum that began on another screen, along with any partial
+        // cell accumulated so far.
+        if (!self.mouse.acceptMomentum(
+            scroll_mods.momentum,
+            self.io.terminal.screens.active_key,
+        )) {
+            self.mouse.pending_scroll_x = 0;
+            self.mouse.pending_scroll_y = 0;
+            return;
+        }
+
         // If we have an active mouse reporting mode, clear the selection.
         // The selection can occur if the user uses the shift mod key to
         // override mouse grabbing from the window.
@@ -6760,6 +6800,51 @@ test "Mouse.click_state holds every button" {
     }
     for (mouse.click_state) |state| {
         try std.testing.expectEqual(.press, state);
+    }
+}
+
+test "Mouse.acceptMomentum drops momentum that began on another screen" {
+    const testing = std.testing;
+    const Key = terminal.ScreenSet.Key;
+    for ([_][2]Key{
+        .{ .alternate, .primary },
+        .{ .primary, .alternate },
+    }) |keys| {
+        const from, const to = keys;
+        for ([_]input.MouseMomentum{ .ended, .cancelled }) |end| {
+            var mouse: Mouse = .{};
+            try testing.expect(mouse.acceptMomentum(.none, from));
+            try testing.expect(mouse.acceptMomentum(.began, from));
+            try testing.expect(mouse.acceptMomentum(.changed, from));
+
+            // The screen changes. Direct input still works, and doesn't let
+            // the old momentum through.
+            try testing.expect(!mouse.acceptMomentum(.changed, to));
+            try testing.expect(!mouse.acceptMomentum(.stationary, to));
+            try testing.expect(mouse.acceptMomentum(.none, to));
+            try testing.expect(!mouse.acceptMomentum(.changed, to));
+            try testing.expect(!mouse.acceptMomentum(end, to));
+
+            // New momentum belongs to the new screen.
+            try testing.expect(mouse.acceptMomentum(.began, to));
+            try testing.expect(mouse.acceptMomentum(.changed, to));
+            try testing.expect(mouse.acceptMomentum(end, to));
+        }
+    }
+}
+
+test "Mouse.acceptMomentum accepts momentum without a beginning" {
+    // Scripts can send momentum phases in any order.
+    const testing = std.testing;
+    var mouse: Mouse = .{};
+    try testing.expect(mouse.acceptMomentum(.changed, .alternate));
+    try testing.expect(mouse.acceptMomentum(.changed, .primary));
+
+    // Nothing is left over once momentum has ended.
+    for ([_]input.MouseMomentum{ .ended, .cancelled }) |end| {
+        try testing.expect(mouse.acceptMomentum(.began, .alternate));
+        try testing.expect(!mouse.acceptMomentum(end, .primary));
+        try testing.expect(mouse.acceptMomentum(.changed, .primary));
     }
 }
 

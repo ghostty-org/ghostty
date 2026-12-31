@@ -29,6 +29,7 @@ pub const Mods = key_mods.Mods;
 pub const MouseAction = mouse.Action;
 pub const MouseButton = mouse.Button;
 pub const MouseButtonState = mouse.ButtonState;
+pub const MouseMomentum = mouse.Momentum;
 pub const MousePressureStage = mouse.PressureStage;
 pub const OptionAsAlt = config.OptionAsAlt;
 pub const ScrollMods = mouse.ScrollMods;
