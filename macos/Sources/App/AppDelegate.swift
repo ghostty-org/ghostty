@@ -637,7 +637,7 @@ class AppDelegate: NSObject,
 
     /// This handles events from the NSEvent.addLocalEventMonitor. We use this so we can get
     /// events without any terminal windows open.
-    private func localEventHandler(_ event: NSEvent) -> NSEvent? {
+    @MainActor private func localEventHandler(_ event: NSEvent) -> NSEvent? {
         return switch event.type {
         case .keyDown:
             localEventKeyDown(event)
@@ -647,7 +647,7 @@ class AppDelegate: NSObject,
         }
     }
 
-    private func localEventKeyDown(_ event: NSEvent) -> NSEvent? {
+    @MainActor private func localEventKeyDown(_ event: NSEvent) -> NSEvent? {
         // If the tab overview is visible and escape is pressed, close it.
         // This can't POSSIBLY be right and is probably a FirstResponder problem
         // that we should handle elsewhere in our program. But this works and it
@@ -707,7 +707,7 @@ class AppDelegate: NSObject,
         return event
     }
 
-    @objc private func windowDidBecomeKey(_ notification: Notification) {
+    @MainActor @objc private func windowDidBecomeKey(_ notification: Notification) {
         syncFloatOnTopMenu(notification.object as? NSWindow)
     }
 
@@ -1262,10 +1262,10 @@ extension AppDelegate {
         syncMenuShortcut(config, action: "new_split:down", menuItem: self.menuSplitDown)
         syncMenuShortcut(config, action: "new_split:up", menuItem: self.menuSplitUp)
 
-        syncMenuShortcut(config, action: "undo", menuItem: self.menuUndo)
-        syncMenuShortcut(config, action: "redo", menuItem: self.menuRedo)
-        syncMenuShortcut(config, action: "copy_to_clipboard", menuItem: self.menuCopy)
-        syncMenuShortcut(config, action: "paste_from_clipboard", menuItem: self.menuPaste)
+        syncMenuShortcut(config, action: "undo", menuItem: self.menuUndo, includePerformable: true)
+        syncMenuShortcut(config, action: "redo", menuItem: self.menuRedo, includePerformable: true)
+        syncMenuShortcut(config, action: "copy_to_clipboard", menuItem: self.menuCopy, includePerformable: true)
+        syncMenuShortcut(config, action: "paste_from_clipboard", menuItem: self.menuPaste, includePerformable: true)
         syncMenuShortcut(config, action: "paste_from_selection", menuItem: self.menuPasteSelection)
         syncMenuShortcut(config, action: "select_all", menuItem: self.menuSelectAll)
         syncMenuShortcut(config, action: "start_search", menuItem: self.menuFind)
@@ -1312,8 +1312,14 @@ extension AppDelegate {
         reloadDockMenu()
     }
 
-    @MainActor private func syncMenuShortcut(_ config: Ghostty.Config, action: String, menuItem: NSMenuItem?) {
-        menuShortcutManager.syncMenuShortcut(config, action: action, menuItem: menuItem)
+    @MainActor private func syncMenuShortcut(
+        _ config: Ghostty.Config,
+        action: String,
+        menuItem: NSMenuItem?,
+        includePerformable: Bool = false
+    ) {
+        menuShortcutManager.syncMenuShortcut(
+            config, action: action, menuItem: menuItem, includePerformable: includePerformable)
     }
 
     @MainActor func performGhosttyBindingMenuKeyEquivalent(with event: NSEvent) -> Bool {
