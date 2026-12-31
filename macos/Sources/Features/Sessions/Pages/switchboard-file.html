@@ -35,6 +35,11 @@ td.t{white-space:pre;padding:0 16px 0 10px}
 tr.on td{background:var(--mark)}
 tr.on td.n{background:var(--mark-num);color:var(--ink);font-weight:700;box-shadow:inset 3px 0 0 var(--mark-edge)}
 .img{padding:16px;text-align:center}
+/* A picture zooms with a pinch (or ⌃ scroll) around the pointer; double-click: fit ↔ actual size;
+   drag or scroll moves it when it is bigger than the pane. */
+.img.zoomed{text-align:left;width:max-content;min-width:100%;box-sizing:border-box}
+.img.zoomed img{max-width:none;cursor:grab}
+.img.zoomed.drag img{cursor:grabbing}
 .img img{max-width:100%;height:auto;border:1px solid var(--line, rgba(127,127,127,.3));border-radius:6px;background:repeating-conic-gradient(rgba(127,127,127,.12) 0 25%,transparent 0 50%) 0 0/16px 16px}
 .empty{margin:60px auto;max-width:520px;padding:0 20px;text-align:center;color:var(--muted);font-size:14px;line-height:1.5}
 .empty b{display:block;color:var(--ink);font-size:16px;margin-bottom:6px;word-break:break-word}
@@ -120,7 +125,11 @@ function render(){
   warn.innerHTML = F.cut ? `<div class="warnbar">The file is very large: you see its first 3 MB.</div>` : '';
   if (F.loading){ code.innerHTML = `<div class="empty"><span class="spin">◌</span> Reading ${esc(sp)}${F.machine ? ' on ' + esc(F.machine) : ''}…</div>`; return; }
   if (F.error){ code.innerHTML = `<div class="empty"><b>${esc(name)}</b>${esc(F.error)}</div>`; return; }
-  if (F.image){ code.innerHTML = `<div class="img"><img src="${F.image}" alt="${esc(name)}"></div>`; return; }
+  if (F.image){
+    code.innerHTML = `<div class="img"><img src="${F.image}" alt="${esc(name)}" draggable="false"></div>`;
+    zoom = 1; top.insertAdjacentHTML('beforeend', `<button class="btn" data-act="fit" id="zoompct" hidden title="Fit the picture to the pane (double-click)"></button>`);
+    return;
+  }
   const text = String(F.text || '');
   const rows = hlLines(text.endsWith('\n') ? text.slice(0, -1) : text, langOf(F.path));
   const a = F.start || 0, b = F.end || a;
@@ -134,6 +143,73 @@ function render(){
   goLine();
 }
 
+// Picture zoom: 1 = fit to the pane (as it opens); pinch, ⌃ scroll or double-click to zoom.
+let zoom = 1;
+const pic = () => document.querySelector('.img img');
+function fitWidth(img){
+  const box = $('#code');
+  return Math.min(img.naturalWidth || img.width, Math.max(40, box.clientWidth - 34));
+}
+// Zoom to `z` (times the fit size), keeping the picture point under (cx, cy) where it is.
+function zoomTo(z, cx, cy){
+  const img = pic(); if (!img || !img.naturalWidth) return;
+  const box = $('#code'), wrap = img.parentElement;
+  const maxZ = Math.max(1, (img.naturalWidth * 8) / fitWidth(img));
+  z = Math.max(1, Math.min(maxZ, z));
+  const r = box.getBoundingClientRect();
+  if (cx == null){ cx = r.left + box.clientWidth / 2; cy = r.top + box.clientHeight / 2; }
+  const ir = img.getBoundingClientRect();
+  const fx = ir.width ? (cx - ir.left) / ir.width : 0.5, fy = ir.height ? (cy - ir.top) / ir.height : 0.5;
+  zoom = z;
+  if (z <= 1.001){
+    zoom = 1; wrap.classList.remove('zoomed'); img.style.width = '';
+  } else {
+    wrap.classList.add('zoomed'); img.style.width = Math.round(fitWidth(img) * z) + 'px';
+  }
+  const nr = img.getBoundingClientRect();
+  box.scrollLeft += (nr.left + fx * nr.width) - cx;
+  box.scrollTop += (nr.top + fy * nr.height) - cy;
+  const b = $('#zoompct');
+  if (b){ b.hidden = zoom === 1; b.textContent = Math.round(nr.width / img.naturalWidth * 100) + '% · Fit'; }
+}
+const code0 = $('#code');
+code0.addEventListener('wheel', e => {
+  if (!e.ctrlKey || !pic()) return;
+  e.preventDefault();
+  zoomTo(zoom * Math.exp(-e.deltaY * 0.01), e.clientX, e.clientY);
+}, {passive: false});
+let gestureZ = 1;
+document.addEventListener('gesturestart', e => { if (!pic()) return; e.preventDefault(); gestureZ = 1; });
+document.addEventListener('gesturechange', e => {
+  if (!pic()) return;
+  e.preventDefault(); zoomTo(zoom * e.scale / gestureZ, e.clientX, e.clientY); gestureZ = e.scale;
+});
+document.addEventListener('gestureend', e => { if (pic()) e.preventDefault(); });
+code0.addEventListener('dblclick', e => {
+  const img = pic(); if (!img) return;
+  // By place, not target: a drag's pointer capture makes the pane the target.
+  const r = img.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+  e.preventDefault();
+  const actual = img.naturalWidth / fitWidth(img);
+  zoomTo(zoom > 1 ? 1 : (actual > 1.2 ? actual : 2), e.clientX, e.clientY);
+});
+// Drag a zoomed picture to move it.
+let dragAt = null;
+code0.addEventListener('pointerdown', e => {
+  const img = pic(); if (!img || zoom === 1 || e.target !== img || e.button !== 0) return;
+  dragAt = {x: e.clientX, y: e.clientY, l: code0.scrollLeft, t: code0.scrollTop};
+  img.parentElement.classList.add('drag'); code0.setPointerCapture(e.pointerId); e.preventDefault();
+});
+code0.addEventListener('pointermove', e => {
+  if (!dragAt) return;
+  code0.scrollLeft = dragAt.l - (e.clientX - dragAt.x); code0.scrollTop = dragAt.t - (e.clientY - dragAt.y);
+});
+const endDrag = () => { dragAt = null; const w = document.querySelector('.img'); if (w) w.classList.remove('drag'); };
+code0.addEventListener('pointerup', endDrag);
+code0.addEventListener('pointercancel', endDrag);
+window.addEventListener('resize', () => { if (pic() && zoom > 1) zoomTo(zoom); });
+
 // The first line the link names, a third of the way down the view.
 function goLine(){
   const code = $('#code');
@@ -146,9 +222,16 @@ function goLine(){
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   if (b.dataset.act === 'line') goLine();
+  if (b.dataset.act === 'fit') zoomTo(1);
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey){ e.preventDefault(); bridge('close'); }
+  // ⌘= / ⌘+ / ⌘- / ⌘0 zoom a picture (matched by character: works on any keyboard layout).
+  if (pic() && e.metaKey && !e.altKey && !e.ctrlKey){
+    if (e.key === '=' || e.key === '+'){ e.preventDefault(); zoomTo(zoom * 1.25); }
+    else if (e.key === '-'){ e.preventDefault(); zoomTo(zoom / 1.25); }
+    else if (e.key === '0'){ e.preventDefault(); zoomTo(1); }
+  }
 });
 bridge('ready');
 </script>
