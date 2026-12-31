@@ -47,6 +47,16 @@ pub const Flags = packed struct {
     /// if it doesn't exist.
     performable: bool = false,
 
+    /// Write the config prefixes for the flags that differ from their
+    /// defaults, such as `unconsumed:performable:`. This writes nothing
+    /// for the default flags.
+    pub fn format(self: Flags, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (self.all) try writer.writeAll("all:");
+        if (self.global) try writer.writeAll("global:");
+        if (!self.consumed) try writer.writeAll("unconsumed:");
+        if (self.performable) try writer.writeAll("performable:");
+    }
+
     /// C type
     pub const C = u8;
 
@@ -2206,9 +2216,14 @@ pub const Set = struct {
         /// that is shared between calls to nested levels of the set.
         /// For example, 'a>b>c=x' and 'a>b>d=y' will reuse the 'a>b' written
         /// to the buffer before flushing it to the formatter with 'c=x' and 'd=y'.
+        ///
+        /// `flags_offset` is the offset in the buffer where a leaf's flag
+        /// prefixes (such as `performable:`) are inserted. It is 0 for the
+        /// root set and just past the `name/` prefix for a key table.
         pub fn formatEntries(
             self: Value,
             buffer: *std.Io.Writer,
+            flags_offset: usize,
             formatter: EntryFormatter,
         ) !void {
             switch (self) {
@@ -2225,7 +2240,7 @@ pub const Set = struct {
                         // fixed-size buffer writer this should work just fine.
                         buffer.end = pos;
                         buffer.print(">{f}", .{binding.key_ptr.*}) catch return error.OutOfMemory;
-                        try binding.value_ptr.*.formatEntries(buffer, formatter);
+                        try binding.value_ptr.*.formatEntries(buffer, flags_offset, formatter);
                     }
                 },
 
@@ -2233,7 +2248,7 @@ pub const Set = struct {
                     // When we get to the leaf, the buffer_stream contains
                     // the full sequence of keys needed to reach this action.
                     buffer.print("={f}", .{leaf.action}) catch return error.OutOfMemory;
-                    try formatter.formatEntry([]const u8, buffer.buffer[0..buffer.end]);
+                    try formatEntryWithFlags(buffer.buffered(), flags_offset, leaf.flags, formatter);
                 },
 
                 .leaf_chained => |leaf| {
@@ -2241,17 +2256,39 @@ pub const Set = struct {
                     for (leaf.actions.items, 0..) |action, i| {
                         if (i == 0) {
                             buffer.print("={f}", .{action}) catch return error.OutOfMemory;
+                            try formatEntryWithFlags(buffer.buffered(), flags_offset, leaf.flags, formatter);
                         } else {
+                            // Flags belong to the first entry of the chain.
                             buffer.end = 0;
                             buffer.print("chain={f}", .{action}) catch return error.OutOfMemory;
+                            try formatter.formatEntry([]const u8, buffer.buffered());
                         }
-                        try formatter.formatEntry([]const u8, buffer.buffer[0..buffer.end]);
                         buffer.end = pos;
                     }
                 },
             }
         }
     };
+
+    /// Write one configuration entry, inserting the config prefixes for
+    /// `flags` at `flags_offset` in `entry`. A key table entry such as
+    /// `name/a=x` takes its flags after the table name: `name/performable:a=x`.
+    fn formatEntryWithFlags(
+        entry: []const u8,
+        flags_offset: usize,
+        flags: Flags,
+        formatter: EntryFormatter,
+    ) !void {
+        if (flags == Flags{}) return formatter.formatEntry([]const u8, entry);
+
+        // The longest set of flag prefixes is "all:global:unconsumed:performable:".
+        var buf: [1024 + 64]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&buf);
+        writer.writeAll(entry[0..flags_offset]) catch return error.OutOfMemory;
+        flags.format(&writer) catch return error.OutOfMemory;
+        writer.writeAll(entry[flags_offset..]) catch return error.OutOfMemory;
+        try formatter.formatEntry([]const u8, writer.buffered());
+    }
 
     /// Leaf node of a set is an action to trigger. This is a "leaf" compared
     /// to the inner nodes which are "leaders" for sequences.
@@ -4868,7 +4905,7 @@ test "set: formatEntries leaf_chained" {
 
     // Write the trigger first (as formatEntry in Config.zig does)
     try entry.key_ptr.format(&writer);
-    try entry.value_ptr.formatEntries(&writer, formatterpkg.entryFormatter("keybind", &output.writer));
+    try entry.value_ptr.formatEntries(&writer, 0, formatterpkg.entryFormatter("keybind", &output.writer));
 
     const expected =
         \\keybind = a=new_window
@@ -4904,7 +4941,7 @@ test "set: formatEntries leaf_chained multiple chains" {
     var writer: std.Io.Writer = .fixed(&buf);
 
     try entry.key_ptr.format(&writer);
-    try entry.value_ptr.formatEntries(&writer, formatterpkg.entryFormatter("keybind", &output.writer));
+    try entry.value_ptr.formatEntries(&writer, 0, formatterpkg.entryFormatter("keybind", &output.writer));
 
     const expected =
         \\keybind = ctrl+a=new_window
@@ -4936,7 +4973,7 @@ test "set: formatEntries leaf_chained with text action" {
 
     const entry = s.get(.{ .key = .{ .unicode = 'a' } }).?;
     try entry.key_ptr.format(&writer);
-    try entry.value_ptr.formatEntries(&writer, formatterpkg.entryFormatter("keybind", &output.writer));
+    try entry.value_ptr.formatEntries(&writer, 0, formatterpkg.entryFormatter("keybind", &output.writer));
 
     const expected =
         \\keybind = a=text:hello
