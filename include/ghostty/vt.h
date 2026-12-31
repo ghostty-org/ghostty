@@ -37,6 +37,12 @@
  * sequences. You need these as soon as a real program runs in the terminal.
  */
 
+/** @example c-vt-clipboard-defer/src/main.c
+ * Ask before a program uses the clipboard without blocking the terminal:
+ * defer OSC 52 and OSC 5522 reads and writes from their callbacks and
+ * answer them later.
+ */
+
 /** @example c-vt-compression/src/main.c
  * Compress scrollback while the terminal is idle.
  */
