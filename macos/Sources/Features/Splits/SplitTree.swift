@@ -136,12 +136,12 @@ extension SplitTree {
         return root.path(to: node) != nil
     }
 
-    /// Insert a new view at the given view point by creating a split in the given direction.
+    /// Insert a new view at the given view point by creating a split in the given direction and ratio.
     /// This will always reset the zoomed state of the tree.
-    func inserting(view: ViewType, at: ViewType, direction: NewDirection) throws -> Self {
+    func inserting(view: ViewType, at: ViewType, direction: NewDirection, ratio: Double = 0.5) throws -> Self {
         guard let root else { throw SplitError.viewNotFound }
         return .init(
-            root: try root.inserting(view: view, at: at, direction: direction),
+            root: try root.inserting(view: view, at: at, direction: direction, ratio: ratio),
             zoomed: nil)
     }
     /// Find a node containing a view with the specified ID.
@@ -522,10 +522,11 @@ extension SplitTree.Node {
     ///   - view: The new view to insert into the tree
     ///   - at: The existing view at whose location the split should be created
     ///   - direction: The direction relative to the existing view where the new view should be placed
+    ///   - ratio: The ratio relative to the existing view that the new view should have
     ///
     /// - Note: If the existing view (`at`) is not found in the tree, this method does nothing. We should
     /// maybe throw instead but at the moment we just do nothing.
-    func inserting(view: ViewType, at: ViewType, direction: NewDirection) throws -> Self {
+    func inserting(view: ViewType, at: ViewType, direction: NewDirection, ratio: Double = 0.5) throws -> Self {
         // Get the path to our insertion point. If it doesn't exist we do
         // nothing.
         guard let path = path(to: .leaf(view: at)) else {
@@ -555,7 +556,7 @@ extension SplitTree.Node {
         let existingNode: Node = .leaf(view: at)
         let newSplit: Node = .split(.init(
             direction: splitDirection,
-            ratio: 0.5,
+            ratio: newViewOnLeft ? ratio : 1.0 - ratio,
             left: newViewOnLeft ? newNode : existingNode,
             right: newViewOnLeft ? existingNode : newNode
         ))

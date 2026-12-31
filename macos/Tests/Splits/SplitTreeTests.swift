@@ -730,4 +730,62 @@ struct SplitTreeTests {
         nodeIds.insert(s.right.structuralIdentity)
         #expect(nodeIds.count == 2)
     }
+
+    // MARK: - Inserting With Custom Ratio
+
+    @Test(arguments: [
+        (SplitTree<MockView>.NewDirection.left, 0.3, 0.3),
+        (SplitTree<MockView>.NewDirection.right, 0.3, 0.7),
+        (SplitTree<MockView>.NewDirection.up, 0.3, 0.3),
+        (SplitTree<MockView>.NewDirection.down, 0.3, 0.7),
+    ])
+    func insertingWithCustomRatio(
+        direction: SplitTree<MockView>.NewDirection,
+        requestedRatio: Double,
+        expectedStoredRatio: Double
+    ) throws {
+        let view1 = MockView()
+        let view2 = MockView()
+        let tree = try SplitTree<MockView>(view: view1)
+            .inserting(view: view2, at: view1, direction: direction, ratio: requestedRatio)
+
+        guard case .split(let split) = tree.root else {
+            Issue.record("expected split root")
+            return
+        }
+
+        #expect(abs(split.ratio - expectedStoredRatio) < 0.0001)
+    }
+
+    @Test func insertingDefaultsToHalfRatio() throws {
+        let view1 = MockView()
+        let view2 = MockView()
+        let tree = try SplitTree<MockView>(view: view1)
+            .inserting(view: view2, at: view1, direction: .right)
+
+        guard case .split(let split) = tree.root else {
+            Issue.record("expected split root")
+            return
+        }
+
+        #expect(split.ratio == 0.5)
+    }
+
+    @Test func insertingNestedSplitWithCustomRatio() throws {
+        let view1 = MockView()
+        let view2 = MockView()
+        let view3 = MockView()
+        let tree = try SplitTree<MockView>(view: view1)
+            .inserting(view: view2, at: view1, direction: .right)
+            .inserting(view: view3, at: view2, direction: .down, ratio: 0.25)
+
+        guard case .split(let rootSplit) = tree.root,
+              case .split(let nestedSplit) = rootSplit.right else {
+            Issue.record("expected nested split on right")
+            return
+        }
+
+        #expect(rootSplit.ratio == 0.5)
+        #expect(abs(nestedSplit.ratio - 0.75) < 0.0001)
+    }
 }

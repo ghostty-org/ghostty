@@ -93,9 +93,9 @@ pub const Action = union(Key) {
     /// tabs, depending on the mode.
     close_tab: CloseTabMode,
 
-    /// Create a new split. The value determines the location of the split
-    /// relative to the target.
-    new_split: SplitDirection,
+    /// Create a new split. The value determines the location and size of the
+    /// split relative to the target.
+    new_split: NewSplit,
 
     /// Close all open windows.
     close_all_windows,
@@ -525,6 +525,12 @@ pub const SplitDirection = enum(c_int) {
     test "ghostty.h SplitDirection" {
         try lib.checkGhosttyHEnum(SplitDirection, "GHOSTTY_SPLIT_DIRECTION_");
     }
+};
+
+/// The ratio and direction of the new split.
+pub const NewSplit = extern struct {
+    direction: SplitDirection,
+    ratio: f32,
 };
 
 // This is made extern (c_int) to make interop easier with our embedded

@@ -203,8 +203,11 @@ pub const SplitTree = extern struct {
     /// Create a new split in the given direction from the currently
     /// active surface.
     ///
+    /// `ratio` is the fraction of the target surface allocated to the newly
+    /// created split (e.g. 0.5 for an equal split).
+    ///
     /// If the tree is empty this will create a new tree with a new surface
-    /// and ignore the direction.
+    /// and ignore the direction and ratio.
     ///
     /// The parent will be used as the parent of the surface regardless of
     /// if that parent is in this split tree or not. This allows inheriting
@@ -212,6 +215,7 @@ pub const SplitTree = extern struct {
     pub fn newSplit(
         self: *Self,
         direction: Surface.Tree.Split.Direction,
+        ratio: f16,
         parent_: ?*Surface,
         overrides: Overrides,
     ) Allocator.Error!void {
@@ -258,12 +262,19 @@ pub const SplitTree = extern struct {
         // surface but this might be the handle of the given parent if we want.
         const handle = self.getActiveSurfaceHandle() orelse .root;
 
+        // SplitTree stores ratio as the left/top child's fraction, whereas
+        // `ratio` is the fraction allocated to the newly created split.
+        const split_ratio: f16 = switch (direction) {
+            .left, .up => ratio,
+            .right, .down => 1 - ratio,
+        };
+
         // Create our split!
         var new_tree = try old_tree.split(
             alloc,
             handle,
             direction,
-            0.5, // Always split equally for new splits
+            split_ratio,
             &single_tree,
         );
         defer new_tree.deinit();
@@ -734,6 +745,7 @@ pub const SplitTree = extern struct {
 
         self.newSplit(
             direction,
+            0.5,
             self.getActiveSurface(),
             .none,
         ) catch |err| {

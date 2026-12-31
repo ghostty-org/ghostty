@@ -214,7 +214,7 @@ pub const Tab = extern struct {
         tab.as(gobject.Object).notifyByPspec(properties.config.impl.param_spec);
 
         // Create our initial surface in the split tree.
-        priv.split_tree.newSplit(.right, null, .{
+        priv.split_tree.newSplit(.right, 0.5, null, .{
             .command = overrides.command,
             .shell_integration = overrides.shell_integration,
             .working_directory = overrides.working_directory,

@@ -332,8 +332,10 @@ extension Ghostty.Notification {
     static let NewSurfaceConfigKey = "com.mitchellh.ghostty.newSurfaceConfig"
 
     /// Posted when a new split is requested. The sending object will be the surface that had focus. The
-    /// userdata has one key "direction" with the direction to split to.
+    /// userdata has "direction" with the direction to split to and NewSplitRatioKey with the ratio
+    /// allocated to the newly created split.
     static let ghosttyNewSplit = Notification.Name("com.mitchellh.ghostty.newSplit")
+    static let NewSplitRatioKey = ghosttyNewSplit.rawValue + ".ratio"
 
     /// Close the calling surface.
     static let ghosttyCloseSurface = Notification.Name("com.mitchellh.ghostty.closeSurface")
