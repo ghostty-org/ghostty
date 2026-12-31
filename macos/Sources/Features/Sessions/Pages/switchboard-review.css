@@ -119,9 +119,21 @@ a.it__title:hover{text-decoration:underline;text-underline-offset:2px}
 .it.v-pics .it__acts{margin-left:0}
 
 .reply{display:flex;align-items:flex-end;gap:5px;margin-left:24px}
-.reply textarea{flex:1 1 auto;min-width:0;min-height:28px;max-height:160px;resize:none;border:1px solid var(--line2);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit;font-size:12.5px;line-height:1.4;padding:4px 7px;overflow-y:auto}
-.reply textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
+/* The box: the files as small pictures above the text, inside one border (as in Coach's input). */
+.reply__box{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;border:1px solid var(--line2);border-radius:6px;background:var(--bg)}
+.reply__box:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
+.reply textarea{display:block;width:100%;box-sizing:border-box;min-height:26px;max-height:160px;resize:none;border:0;border-radius:6px;background:transparent;color:var(--ink);font:inherit;font-size:12.5px;line-height:1.4;padding:4px 7px;overflow-y:auto}
+.reply textarea:focus{outline:none}
 .reply textarea:disabled{opacity:.6}
+.atts{display:flex;flex-wrap:wrap;gap:6px;padding:6px 6px 0}
+.att{position:relative;flex:none;width:56px;height:56px;border-radius:7px;border:1px solid var(--line2);background:var(--surface)}
+.att img{display:block;width:100%;height:100%;object-fit:cover;border-radius:6px;cursor:zoom-in}
+.att--file{width:auto;max-width:170px}
+.att__file{display:flex;align-items:center;gap:5px;height:100%;padding:0 8px;font-size:11.5px;color:var(--ink2);min-width:0}
+.att__file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att__file svg{flex:none;width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.att__x{position:absolute;top:-6px;right:-6px;width:18px;height:18px;padding:0;border-radius:50%;border:1px solid var(--line2);background:var(--surface);color:var(--ink);font-size:13px;line-height:15px;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.att__x:hover{border-color:var(--accent)}
 .ib{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;min-width:28px;padding:0 6px;border:1px solid var(--line2);border-radius:6px;background:var(--surface);color:var(--ink2);cursor:pointer;font-size:12px;font-weight:700}
 .ib:hover{border-color:var(--accent);color:var(--ink)}
 .ib svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}

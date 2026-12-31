@@ -85,6 +85,12 @@
   const nodes = new Map();   // item id → its card (kept, so a half-typed feedback stays)
   const pending = {};        // item id → {text, bad} while it sends, or why it did not
   const replying = new Set();  // items whose reply box is open
+  // Files for each item's reply (pictures show as small pictures in the box, as in Coach's input).
+  // They go with the text as paths at its end, which the session reads.
+  const atts = new Map();
+  const IMG = /\.(png|jpe?g|gif|webp|heic|heif|tiff?|bmp)$/i;
+  const attURL = (p, w) => 'sbreview://file/?p=' + encodeURIComponent(p) + '&w=' + w;
+  const hasDraft = id => !!((nodes.get(id)?.querySelector('textarea')?.value || '').trim() || (atts.get(id) || []).length);
   const shipping = new Set();  // items whose Ship it stamp is on its way (one click sends once)
   const SHIP_RE = /^Ship it! merge pr for review item /;
   const shipped = it => (it.feedback || []).some(f => f.sent && SHIP_RE.test(f.text || ''));
@@ -208,7 +214,7 @@
         acts.push(`<button class="qb" data-quick="start" title="Tell the session to start on it now">${ICON.play}Start now</button>`);
         acts.push(`<button class="qb" data-quick="prd" title="Ask the session for a project outline (PRD) to kick it off">${ICON.doc}Write a PRD</button>`);
       }
-      const draft = (nodes.get(it.id)?.querySelector('textarea')?.value || '').trim();
+      const draft = hasDraft(it.id);
       if (canShip(it) && !shipped(it))
         acts.push(`<button class="qb qb--ship" data-ship title="Ship it: tell the session to merge the PR"${shipping.has(it.id) ? ' disabled' : ''}>${ICON.ship}Ship it</button>`);
       acts.push(`<button class="qb qb--reply${replying.has(it.id) ? ' on' : ''}" data-op="reply" aria-expanded="${replying.has(it.id)}">${ICON.reply}${draft && !replying.has(it.id) ? 'Reply (draft)' : 'Reply'}</button>`);
@@ -233,16 +239,31 @@
       n.dataset.id = it.id;
       n.innerHTML = `<div class="it__body"></div>
         <div class="reply" hidden>
-          <textarea rows="1" placeholder="Your feedback. Enter sends." aria-label="Feedback"></textarea>
+          <div class="reply__box">
+            <div class="atts" aria-label="Files to send with the reply" hidden></div>
+            <textarea rows="1" placeholder="Your feedback. Enter sends. Paste or drop a picture to attach it." aria-label="Feedback"></textarea>
+          </div>
           <button class="ib dict" title="Dictate: speak, and the words go in the box" aria-label="Dictate">${ICON.mic}</button>
           <button class="ib rec" title="Record the browser with your voice; click again to stop and send" aria-label="Record">${ICON.rec}</button>
         </div>`;
       const ta = n.querySelector('textarea');
       const grow = () => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight + 2) + 'px' };
-      ta.addEventListener('input', grow);
+      ta.addEventListener('input', e => {
+        if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDrop') pullPaths(it.id, ta);
+        grow();
+      });
       ta.addEventListener('keydown', e => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(it.id) }
-        if (e.key === 'Escape' && !ta.value.trim()) { e.preventDefault(); replying.delete(it.id); render() }
+        if (e.key === 'Escape' && !hasDraft(it.id)) { e.preventDefault(); replying.delete(it.id); render() }
+      });
+      // A pasted screenshot or copied files: Switchboard gives their paths (a picture is saved as
+      // a file), and they show as pictures in the box.
+      ta.addEventListener('paste', e => {
+        const cd = e.clipboardData;
+        if (!cd || ![...cd.types].includes('Files')) return;
+        e.preventDefault();
+        pasteText[it.id] = cd.getData('text/plain');
+        bridge('pasteFiles', { id: it.id });
       });
       n.querySelector('.dict').addEventListener('click', () => { ta.focus(); bridge('dictate', { id: it.id }) });
       n.querySelector('.rec').addEventListener('click', () => {
@@ -257,7 +278,8 @@
     n.className = `it it--${it.kind} v-${view}` + (it.status === 'done' ? ' is-done' : '') + (it.status === 'feedback' ? ' is-sent' : '') + (expanded.has(it.id) ? ' is-open' : '');
     n.setAttribute('aria-expanded', expanded.has(it.id));
     n.title = expanded.has(it.id) ? 'Click to show less' : 'Click to show all';
-    const draft = (n.querySelector('textarea').value || '').trim();
+    drawAtts(n, it.id);
+    const draft = hasDraft(it.id);
     const sig = JSON.stringify([it, withSession, view, Math.floor((D.now || 0) / 60), D.sessions && D.sessions[it.k], pending[it.id],
                                 replying.has(it.id), expanded.has(it.id), !!draft]);
     if (n._sig !== sig) { n.querySelector('.it__body').innerHTML = bodyHTML(it, withSession); n._sig = sig }
@@ -326,10 +348,50 @@
     }, 250 + 700);
   }
 
+  const pasteText = {};
+
+  // The tiles: a picture for an image, the name for another file; × takes it out.
+  function drawAtts(n, id) {
+    const list = atts.get(id) || [], box = n.querySelector('.atts'), sig = list.join('\n');
+    if (box._sig === sig) return;
+    box._sig = sig;
+    box.hidden = !list.length;
+    box.innerHTML = list.map((p, i) => {
+      const name = esc(p.split('/').pop());
+      const inner = IMG.test(p) ? `<img src="${esc(attURL(p, 160))}" alt="${name}" data-attzoom="${i}">`
+                                : `<span class="att__file">${ICON.doc}<span>${name}</span></span>`;
+      return `<span class="att${IMG.test(p) ? '' : ' att--file'}" title="${esc(p)}">${inner}<button class="att__x" data-unatt="${i}" title="Do not send this file" aria-label="Remove ${name}">×</button></span>`;
+    }).join('');
+  }
+
+  function addAtts(id, paths) {
+    const list = atts.get(id) || [];
+    for (const p of paths || []) if (p && !list.includes(p)) list.push(p);
+    atts.set(id, list);
+    replying.add(id);
+    render();
+    nodes.get(id)?.querySelector('textarea')?.focus();
+  }
+
+  // A pasted or dropped path, alone on its line (/…/file.png, ~/…, file://…): it becomes a tile.
+  function pullPaths(id, ta) {
+    const found = [], keep = [];
+    for (const line of ta.value.split('\n')) {
+      let t = line.trim();
+      if (/^file:\/\//.test(t)) { try { t = decodeURIComponent(t.replace(/^file:\/\/(localhost)?/, '')) } catch (e) {} }
+      if (/^(\/|~\/)[^\n]*[^\s/]\.[A-Za-z0-9]{1,5}$/.test(t) && !/\s{2}/.test(t)) found.push(t); else keep.push(line);
+    }
+    if (!found.length) return;
+    ta.value = keep.join('\n').replace(/^\s*\n+|\n+\s*$/g, '');
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    addAtts(id, found);
+  }
+
   function send(id) {
     const n = nodes.get(id), ta = n && n.querySelector('textarea');
     if (!ta) return;
-    const text = ta.value.trim();
+    const files = atts.get(id) || [];
+    const text = [ta.value.trim(), files.join('\n')].filter(Boolean).join('\n\n');
     if (!text) return;
     if (D.dict && D.dict.id === id) { bridge('dictate', { id, stop: true }); delete dict[id] }
     ta.disabled = true;
@@ -538,6 +600,22 @@
   root.addEventListener('click', e => {
     const t = e.target;
     const art = t.closest('article.it'), id = art && art.dataset.id;
+    const unatt = t.closest('[data-unatt]');
+    if (unatt && id) {
+      (atts.get(id) || []).splice(+unatt.dataset.unatt, 1);
+      render();
+      nodes.get(id)?.querySelector('textarea')?.focus();
+      return;
+    }
+    const az = t.closest('[data-attzoom]');
+    if (az && id) {
+      const lb = document.createElement('div');
+      lb.className = 'lb';
+      lb.innerHTML = `<img src="${esc(attURL((atts.get(id) || [])[+az.dataset.attzoom] || '', 2400))}" alt="">`;
+      lb.addEventListener('click', () => lb.remove());
+      document.body.appendChild(lb);
+      return;
+    }
     const it = id && D.items.find(x => x.id === id);
     if (t.closest('.cb') && it) {
       const on = it.status === 'open';
@@ -658,16 +736,36 @@
       render();
     }
   });
+  document.addEventListener('dragover', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault() });
+  document.addEventListener('drop', e => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault() });
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') { const lb = document.querySelector('.lb'); if (lb) { lb.remove(); e.preventDefault() } }
   });
 
   window.SBR = {
     set(d) { D = d; render() },
+    // Pasted files or a picture (their paths, from Switchboard); none: the copied text goes in.
+    addFiles(id, paths) {
+      const text = pasteText[id]; delete pasteText[id];
+      if (paths && paths.length) { addAtts(id, paths); return }
+      const ta = nodes.get(id)?.querySelector('textarea');
+      if (ta && text) { ta.focus(); document.execCommand('insertText', false, text) }
+    },
+    // Files dropped on the page (Switchboard takes the drop): the card under the pointer, else
+    // the card whose box has the keyboard, else the only open box.
+    dropFiles(paths, x, y) {
+      let art = document.elementFromPoint(x, y)?.closest('article.it');
+      if (!art) art = document.activeElement?.closest?.('article.it');
+      if (!art) { const open = [...root.querySelectorAll('article.it')].filter(a => !a.querySelector('.reply').hidden); if (open.length === 1) art = open[0] }
+      if (!art) return false;
+      addAtts(art.dataset.id, paths);
+      return true;
+    },
     // Feedback went (or did not): the box empties and closes, or says why.
     sent(id, ok, message) {
       const n = nodes.get(id), ta = n && n.querySelector('textarea');
       if (ta) { ta.disabled = false; if (ok) { ta.value = ''; ta.style.height = '' } }
+      if (ok) atts.delete(id);
       if (ok) replying.delete(id);
       if (!ok) shipping.delete(id);
       delete pending[id];
@@ -693,6 +791,7 @@
                               cards: [...root.querySelectorAll('article.it')].map(a => a.dataset.id),
                               groups: [...root.querySelectorAll('.grp__name')].map(b => b.textContent),
                               chips: [...root.querySelectorAll('.sum__k')].map(b => b.textContent.trim()),
+                              atts: Object.fromEntries([...atts].map(([k, v]) => [k, v.map(p => p.split('/').pop())])),
                               replies: [...root.querySelectorAll('article.it')].filter(a => !a.querySelector('.reply').hidden).map(a => a.dataset.id),
                               open: [...root.querySelectorAll('article.it.is-open')].map(a => a.dataset.id),
                               opts: Object.fromEntries([...root.querySelectorAll('article.it')].map(a => [a.dataset.id, [...a.querySelectorAll('.opt')].map(b => b.dataset.opt + (b.classList.contains('pick') ? '*' : '') + (b.classList.contains('on') ? '!' : ''))])),

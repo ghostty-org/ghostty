@@ -30,7 +30,7 @@ final class SBToolPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         // In this session shows the review list of the session in front, with its screenshots.
         if kind == .session { SBReviewShots.register(config) }
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = kind == .session ? SBReviewWebView(frame: .zero, configuration: config) : WKWebView(frame: .zero, configuration: config)
         web.setValue(false, forKey: "drawsBackground")
         webView = web
         super.init()

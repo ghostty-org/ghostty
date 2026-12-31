@@ -183,6 +183,13 @@ final class SBReviewPane: NSObject, ObservableObject, NSWindowDelegate {
                 let r = await list.sendQuick(id, what)
                 sent(web, id, r.ok, r.message)
             }
+        case "pasteFiles":
+            // ⌘V with files or a picture in a card's box: their paths (a picture is saved as a
+            // file), shown as small pictures in the box and sent with the reply.
+            guard let id = body["id"] as? String else { return }
+            let paths = SessionsAttachments.fromPasteboard(.general)
+            guard let d = try? JSONSerialization.data(withJSONObject: [id, paths]) else { return }
+            web.evaluateJavaScript("window.SBR && SBR.addFiles && SBR.addFiles(...\(String(decoding: d, as: UTF8.self)))")
         case "zoom":
             // A screenshot, big over the whole Switchboard window (arrows: the others on the page).
             let files = body["files"] as? [String] ?? []
@@ -235,7 +242,7 @@ final class SBReviewPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     override init() {
         let config = WKWebViewConfiguration()
         SBReviewShots.register(config)
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = SBReviewWebView(frame: .zero, configuration: config)
         web.setValue(false, forKey: "drawsBackground")
         webView = web
         super.init()
@@ -270,7 +277,47 @@ final class SBReviewPage: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     }
 }
 
+/// A review list page. Files or a picture dragged onto it: Switchboard takes them and gives their
+/// paths to the card under the pointer, where they show as small pictures in the reply box. The
+/// page alone learns only the files' names, and WebKit put the path in the box as text.
+final class SBReviewWebView: WKWebView {
+    private func files(_ s: NSDraggingInfo) -> Bool { SessionsAttachments.hasFiles(s.draggingPasteboard) }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        files(sender) ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        files(sender) ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if let sender, files(sender) { return }
+        super.draggingExited(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        files(sender) ? true : super.prepareForDragOperation(sender)
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if let sender, files(sender) { return }
+        super.concludeDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard files(sender) else { return super.performDragOperation(sender) }
+        let paths = SessionsAttachments.fromPasteboard(sender.draggingPasteboard)
+        let p = convert(sender.draggingLocation, from: nil)
+        let y = isFlipped ? p.y : bounds.height - p.y
+        guard !paths.isEmpty, let d = try? JSONSerialization.data(withJSONObject: paths) else { return false }
+        evaluateJavaScript("window.SBR && SBR.dropFiles && SBR.dropFiles(\(String(decoding: d, as: UTF8.self)), \(Int(p.x)), \(Int(y)))")
+        return true
+    }
+}
+
 /// sbreview://shot/<file>: an item's screenshot, from review/ in Switchboard's data folder.
+/// sbreview://file/?p=<path>&w=N: a picture attached to a reply, at most N pixels on its longer side.
 final class SBReviewShots: NSObject, WKURLSchemeHandler {
     static let shared = SBReviewShots()
 
@@ -287,6 +334,7 @@ final class SBReviewShots: NSObject, WKURLSchemeHandler {
     /// 500 MB in the page and its GPU process; thumbnails take an eighth. They are kept in
     /// review/.thumbs/ and made again when the screenshot is newer.
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+        if let url = task.request.url, url.host == "file" { attached(url, task); return }
         guard let url = task.request.url, url.host == "shot" else {
             task.didFailWithError(URLError(.fileDoesNotExist)); return
         }
@@ -317,6 +365,40 @@ final class SBReviewShots: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
         stopped.insert(ObjectIdentifier(task))
+    }
+
+    /// An attached picture (pictures only), made small off the main thread.
+    private func attached(_ url: URL, _ task: any WKURLSchemeTask) {
+        let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let path = ((q.first { $0.name == "p" }?.value ?? "") as NSString).expandingTildeInPath
+        let width = q.first { $0.name == "w" }?.value.flatMap(Int.init).map { min(max($0, 64), 4096) } ?? 1600
+        let ext = (path as NSString).pathExtension.lowercased()
+        guard path.hasPrefix("/"), ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp"].contains(ext) else {
+            task.didFailWithError(URLError(.fileDoesNotExist)); return
+        }
+        let id = ObjectIdentifier(task)
+        work.async {
+            var data: Data?
+            if let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+               let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                       kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                       kCGImageSourceThumbnailMaxPixelSize: width] as CFDictionary) {
+                let out = NSMutableData()
+                if let dst = CGImageDestinationCreateWithData(out, "public.png" as CFString, 1, nil) {
+                    CGImageDestinationAddImage(dst, img, nil)
+                    if CGImageDestinationFinalize(dst) { data = out as Data }
+                }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard self.stopped.remove(id) == nil else { return }
+                    guard let data else { task.didFailWithError(URLError(.fileDoesNotExist)); return }
+                    task.didReceive(URLResponse(url: url, mimeType: "image/png", expectedContentLength: data.count, textEncodingName: nil))
+                    task.didReceive(data)
+                    task.didFinish()
+                }
+            }
+        }
     }
 
     /// The small copies of a screenshot that is gone.
