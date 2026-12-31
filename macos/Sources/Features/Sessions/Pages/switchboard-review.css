@@ -201,3 +201,8 @@ a.it__title:hover{text-decoration:underline;text-underline-offset:2px}
 
 /* Checked off: with the session (answered, shipped or replied to). */
 .it.is-sent .it__title{color:var(--muted)}
+/* Checked off or answered: the card folds to its title and one line of what happened; a click opens
+   it again (asked 2026-12-31: "collapse card once they're checked off/responded to"). */
+.it.is-done:not(.is-open) :is(.it__check,.opts,.it__acts,.it__body>.it__shot,.tile__pic),
+.it.is-sent:not(.is-open) :is(.it__check,.opts,.it__acts,.it__body>.it__shot,.tile__pic){display:none}
+.it.is-done:not(.is-open) .it__meta,.it.is-sent:not(.is-open) .it__meta{flex:1 1 auto;max-width:none}

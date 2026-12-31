@@ -251,6 +251,9 @@
       });
       nodes.set(it.id, n);
     }
+    // It was just checked off or answered: it folds (an open card closes, its reply box too).
+    if (n._st && n._st !== it.status && it.status !== 'open') { expanded.delete(it.id); replying.delete(it.id) }
+    n._st = it.status;
     n.className = `it it--${it.kind} v-${view}` + (it.status === 'done' ? ' is-done' : '') + (it.status === 'feedback' ? ' is-sent' : '') + (expanded.has(it.id) ? ' is-open' : '');
     n.setAttribute('aria-expanded', expanded.has(it.id));
     n.title = expanded.has(it.id) ? 'Click to show less' : 'Click to show all';
