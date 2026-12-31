@@ -204,11 +204,12 @@ final class SessionsAPI {
                         return
                     }
                     if req.method == "POST", req.path == "/sb/eval", req.headers["x-token"] == self.token {
-                        // For checks: run JavaScript in the sidebar or the panel page (or, with "pane":
+                        // For checks: run JavaScript in the sidebar, the panel page or the review list (or, with "pane":
                         // <terminal id>, the page next to that terminal's session) and return its result.
                         let pg = req.json["page"] as? String
                         let page = pg == "banner" ? SessionsWeb.banner : pg == "conv" ? SessionsWeb.conv : SessionsWeb.shared
-                        let web: WKWebView = page.webView
+                        // "review": the review list's page in the pane (made if it was not yet).
+                        let web: WKWebView = pg == "review" ? SBReviewPane.shared.dockPage.webView : page.webView
                         if let pid = req.json["pane"] as? String, let view = SessionsAPI.surface(id: pid),
                            let controller = BaseTerminalController.controller(owning: view) as? TerminalController,
                            let doc = SessionsDocPanes.shared.pages[controller.sessionsWorkspace] {
