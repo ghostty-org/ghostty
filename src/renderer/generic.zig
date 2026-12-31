@@ -1218,15 +1218,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         ///
         /// Must be called on the render thread.
         pub fn setVisible(self: *Self, visible: bool) void {
-            self.visible = visible;
-            self.syncDisplayLink(null, null);
-
-            // When we're hidden, release our GPU resources.
-            if (!visible) {
+            {
+                // Under the draw mutex: a synchronous draw from the main
+                // thread reads this flag to decide whether to draw.
                 self.draw_mutex.lockUncancelable(global.io());
                 defer self.draw_mutex.unlock(global.io());
-                self.releaseGpuResources();
+                self.visible = visible;
+
+                // When we're hidden, release our GPU resources.
+                if (!visible) self.releaseGpuResources();
             }
+            self.syncDisplayLink(null, null);
         }
 
         /// Release the GPU resources we hold while the surface is not
