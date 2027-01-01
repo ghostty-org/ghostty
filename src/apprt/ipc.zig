@@ -219,8 +219,57 @@ pub const Action = union(enum) {
             /// overridden.
             ///
             /// It is an error for this to be non-`null`, but zero length.
-            arguments: ?[*]?[*:0]const u8,
+            arguments: ?[*:null]?[*:0]const u8,
+
+            pub fn deinit(self: *NewSplit.C, alloc: Allocator) void {
+                if (self.arguments) |arguments| alloc.free(std.mem.span(arguments));
+            }
         };
+
+        /// Convert to ghostty_ipc_action_new_split_s. The strings are borrowed
+        /// from this value, only the list is allocated.
+        pub fn cval(self: *const NewSplit, alloc: Allocator) Allocator.Error!NewSplit.C {
+            const arguments: ?[*:null]?[*:0]const u8 = if (self.arguments) |arguments| arguments: {
+                const list = try alloc.allocSentinel(?[*:0]const u8, arguments.len, null);
+                for (arguments, list) |argument, *item| item.* = argument.ptr;
+                break :arguments list.ptr;
+            } else null;
+
+            return .{
+                .surface_id = self.surface_id,
+                .direction = self.direction,
+                .arguments = arguments,
+            };
+        }
+
+        test "NewSplit cval" {
+            const testing = std.testing;
+            const alloc = testing.allocator;
+
+            {
+                var arguments = [_][:0]const u8{ "--title=logs", "-e", "top" };
+                const value: NewSplit = .{
+                    .surface_id = 42,
+                    .direction = .down,
+                    .arguments = &arguments,
+                };
+                var c = try value.cval(alloc);
+                defer c.deinit(alloc);
+                try testing.expectEqual(@as(u64, 42), c.surface_id);
+                try testing.expectEqual(Direction.down, c.direction);
+                const list = std.mem.span(c.arguments.?);
+                try testing.expectEqual(arguments.len, list.len);
+                for (arguments, list) |expected, actual| {
+                    try testing.expectEqualStrings(expected, std.mem.span(actual.?));
+                }
+            }
+            {
+                const value: NewSplit = .{ .surface_id = 0, .direction = .auto, .arguments = null };
+                var c = try value.cval(alloc);
+                defer c.deinit(alloc);
+                try testing.expect(c.arguments == null);
+            }
+        }
     };
 
     /// Sync with: ghostty_ipc_action_tag_e
