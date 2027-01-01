@@ -1987,17 +1987,6 @@ pub const Application = extern struct {
 
         const request = parseNewSplitRequest(alloc, parameter_) orelse return;
         const target_ = findNewSplitTarget(core_app, request.surface_id);
-        const overrides = splitWorkingDirectory(
-            request.overrides,
-            if (target_) |target| target.pwd(alloc) catch |err| {
-                log.warn("new-split: unable to read the pane directory: {t}", .{err});
-                return;
-            } else null,
-            apprt.surface.shouldInheritWorkingDirectory(
-                .split,
-                self.private().config.get(),
-            ),
-        );
 
         if (target_) |target| {
             // Select the tab from the split tree. A zoom-hidden pane has no
@@ -2015,13 +2004,13 @@ pub const Application = extern struct {
                     target.core.size.screen.height,
                 ),
                 target.surface,
-                overrides,
+                request.overrides,
             ) catch |err| {
                 log.warn("new-split: unable to create split: {t}", .{err});
             };
         } else {
             // Direction is ignored when there is no pane to split.
-            Action.newWindow(self, null, overrides) catch |err| {
+            Action.newWindow(self, null, request.overrides) catch |err| {
                 log.warn("new-split: unable to create new window: {t}", .{err});
             };
         }
@@ -3454,29 +3443,6 @@ fn findActiveWindow(data: ?*const anyopaque, _: ?*const anyopaque) callconv(.c) 
     return if (window.isActive() != 0) 0 else -1;
 }
 
-/// Resolve the working directory of a `+new-split` request.
-///
-/// A requested path is kept. A requested `inherit` always becomes the target
-/// pane's directory. If nothing was requested, the target pane's directory
-/// replaces the fallback when `inherit_config` is true.
-///
-/// `target_pwd` is null if there is no target pane or its directory is unknown.
-/// `inherit` is then dropped, because it would be treated as a directory name.
-fn splitWorkingDirectory(
-    overrides: Overrides,
-    target_pwd: ?[:0]const u8,
-    inherit_config: bool,
-) Overrides {
-    var result = overrides;
-    if (overrides.working_directory) |wd| {
-        if (std.mem.eql(u8, wd, "inherit")) result.working_directory = target_pwd;
-    } else {
-        const inherited = if (inherit_config) target_pwd else null;
-        result.working_directory = inherited orelse overrides.working_directory_fallback;
-    }
-    return result;
-}
-
 const NewSplitRequest = struct {
     surface_id: ?u64,
     direction: apprt.ipc.Action.NewSplit.Direction,
@@ -3534,19 +3500,6 @@ const NewSplitTarget = struct {
     core: *CoreSurface,
     surface: *Surface,
     tree: *SplitTree,
-
-    /// The pane's directory, or null if it is unknown. The result is
-    /// allocated with `alloc`.
-    ///
-    /// The GTK surface only knows a directory that the shell reported or that
-    /// was inherited. The core surface also knows the directory that the pane
-    /// was started in.
-    fn pwd(self: NewSplitTarget, alloc: Allocator) Allocator.Error!?[:0]const u8 {
-        if (self.surface.getPwd()) |v| if (v.len > 0) return try alloc.dupeSentinel(u8, v, 0);
-        const v = try self.core.pwd(alloc) orelse return null;
-        if (v.len == 0) return null;
-        return try alloc.dupeSentinel(u8, v, 0);
-    }
 };
 
 /// Resolve the pane and split tree for `+new-split`.
@@ -3662,36 +3615,6 @@ fn splitDirection(
         .down => .down,
         .auto => if (width > height) .right else .down,
     };
-}
-
-test "gtk: new-split working directory" {
-    const testing = std.testing;
-    const pane = "/home/ghostty/pane-cwd";
-
-    var requested: Overrides = .none;
-    requested.working_directory = "/tmp";
-
-    var inherit: Overrides = .none;
-    inherit.working_directory = "inherit";
-
-    var fallback: Overrides = .none;
-    fallback.working_directory_fallback = "/srv";
-
-    for ([_]bool{ true, false }) |inherit_config| {
-        // A requested path wins, and `inherit` ignores the configuration.
-        try testing.expectEqualStrings("/tmp", splitWorkingDirectory(requested, pane, inherit_config).working_directory.?);
-        try testing.expectEqualStrings(pane, splitWorkingDirectory(inherit, pane, inherit_config).working_directory.?);
-
-        // The literal `inherit` must never be used as a directory name.
-        try testing.expect(splitWorkingDirectory(inherit, null, inherit_config).working_directory == null);
-
-        // The fallback is used if the pane's directory is unknown.
-        try testing.expectEqualStrings("/srv", splitWorkingDirectory(fallback, null, inherit_config).working_directory.?);
-    }
-
-    // If nothing was requested, the configuration decides.
-    try testing.expectEqualStrings(pane, splitWorkingDirectory(fallback, pane, true).working_directory.?);
-    try testing.expectEqualStrings("/srv", splitWorkingDirectory(fallback, pane, false).working_directory.?);
 }
 
 test "gtk: new-split request is parsed from its D-Bus parameter" {

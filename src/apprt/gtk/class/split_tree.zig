@@ -231,10 +231,6 @@ pub const SplitTree = extern struct {
         if (parent_) |p| {
             if (p.core()) |core| {
                 surface.setParent(core, .split);
-                // setParent copies the parent pwd onto the new surface, and
-                // init later prefers that pwd over the override. Write the
-                // override back so that it wins.
-                if (overrides.working_directory) |wd| surface.setPwd(wd);
             }
         }
 

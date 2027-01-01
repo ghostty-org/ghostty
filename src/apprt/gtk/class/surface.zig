@@ -3667,12 +3667,6 @@ pub const Surface = extern struct {
             priv.overrides.command,
             priv.overrides.shell_integration,
         );
-        if (priv.overrides.working_directory) |wd| {
-            const config_alloc = config.arenaAlloc();
-            var wd_val: configpkg.WorkingDirectory = .{ .path = try config_alloc.dupe(u8, wd) };
-            try wd_val.finalize(config_alloc);
-            config.@"working-directory" = wd_val;
-        }
 
         // Properties that can impact surface init
         if (priv.font_size_request) |size| config.@"font-size" = size.points;
@@ -3681,6 +3675,17 @@ pub const Surface = extern struct {
             var wd_val: configpkg.WorkingDirectory = .{ .path = try config_alloc.dupe(u8, pwd) };
             try wd_val.finalize(config_alloc);
             config.@"working-directory" = wd_val;
+        }
+
+        // This must come after the inherited pwd so that the override wins.
+        if (priv.overrides.working_directory) |wd| {
+            if (try resolveWorkingDirectoryOverride(config.arenaAlloc(), wd)) |path| {
+                config.@"working-directory" = .{ .path = path };
+
+                // Replace the inherited pwd, otherwise surfaces created from
+                // this one inherit it until the shell reports a directory.
+                self.setPwd(path);
+            }
         }
 
         const content_scale = self.getContentScale();
@@ -5031,6 +5036,42 @@ test "computeFraction" {
     try std.testing.expectEqual(1.0, computeFraction(255));
     try std.testing.expectEqual(0.0, computeFraction(0));
     try std.testing.expectEqual(0.5, computeFraction(50));
+}
+
+/// Resolve a working directory override received from the CLI. Returns null if
+/// the inherited working directory should be kept.
+fn resolveWorkingDirectoryOverride(
+    alloc: Allocator,
+    override: []const u8,
+) Allocator.Error!?[:0]const u8 {
+    if (std.mem.eql(u8, override, "inherit")) return null;
+
+    if (std.mem.eql(u8, override, "home")) {
+        var env = global.environMap() catch return null;
+        defer env.deinit();
+        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const home = (internal_os.home(global.io(), &env, &buf) catch null) orelse return null;
+        return try alloc.dupeSentinel(u8, home, 0);
+    }
+
+    var wd: configpkg.WorkingDirectory = .{ .path = override };
+    try wd.finalize(alloc);
+    return try alloc.dupeSentinel(u8, wd.value().?, 0);
+}
+
+test "working directory override" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    try testing.expectEqualStrings("/tmp", (try resolveWorkingDirectoryOverride(alloc, "/tmp")).?);
+    try testing.expect(try resolveWorkingDirectoryOverride(alloc, "inherit") == null);
+
+    // The keyword must never be used as a directory name.
+    if (try resolveWorkingDirectoryOverride(alloc, "home")) |home| {
+        try testing.expect(!std.mem.eql(u8, "home", home));
+    }
 }
 
 /// Apply command and shell integration overrides received from the CLI.

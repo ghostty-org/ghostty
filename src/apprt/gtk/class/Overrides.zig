@@ -16,11 +16,6 @@ shell_integration: ?configpkg.Config.ShellIntegration,
 working_directory: ?[:0]const u8,
 title: ?[:0]const u8,
 
-/// The directory the CLI was run from, sent if the user did not request one.
-/// An inherited directory should be preferred. Only `+new-split` sends and
-/// reads this.
-working_directory_fallback: ?[:0]const u8 = null,
-
 pub const none: Overrides = .{
     .command = null,
     .shell_integration = null,
@@ -32,7 +27,6 @@ pub fn parse(arena_alloc: Allocator, arguments_it: *glib.VariantIter) ParseError
     var args: std.ArrayList([:0]const u8) = .empty;
 
     var working_directory: ?[:0]const u8 = null;
-    var working_directory_fallback: ?[:0]const u8 = null;
     var title: ?[:0]const u8 = null;
     var command: ?configpkg.Command = null;
     var parsed_shell_integration: struct {
@@ -106,15 +100,6 @@ pub fn parse(arena_alloc: Allocator, arguments_it: *glib.VariantIter) ParseError
             continue;
         }
 
-        // Sent by the CLI when the user did not give a working directory.
-        if (std.mem.cutPrefix(u8, str, "--working-directory-fallback=")) |v| {
-            working_directory_fallback = arena_alloc.dupeSentinel(u8, v, 0) catch |err| {
-                log.warn("unable to duplicate working directory: {t}", .{err});
-                return err;
-            };
-            continue;
-        }
-
         if (std.mem.cutPrefix(u8, str, "--title=")) |v| {
             title = arena_alloc.dupeSentinel(u8, std.mem.trim(u8, v, &std.ascii.whitespace), 0) catch |err| {
                 log.warn("unable to duplicate title: {t}", .{err});
@@ -135,41 +120,5 @@ pub fn parse(arena_alloc: Allocator, arguments_it: *glib.VariantIter) ParseError
         .shell_integration = parsed_shell_integration.@"shell-integration",
         .working_directory = working_directory,
         .title = title,
-        .working_directory_fallback = working_directory_fallback,
     };
-}
-
-fn parseTestArguments(alloc: Allocator, arguments: []const [:0]const u8) !Overrides {
-    const as_variant_type = glib.VariantType.new("as");
-    defer as_variant_type.free();
-
-    var builder: glib.VariantBuilder = undefined;
-    builder.init(as_variant_type);
-    for (arguments) |argument| builder.addValue(glib.Variant.newString(argument));
-
-    const variant = builder.end().refSink();
-    defer variant.unref();
-
-    const it = variant.iterNew();
-    defer it.free();
-    return try parse(alloc, it);
-}
-
-test "gtk: overrides separate a requested directory from the fallback" {
-    const testing = std.testing;
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-
-    const overrides = try parseTestArguments(alloc, &.{
-        "--working-directory-fallback=/srv",
-        "--working-directory=/tmp",
-    });
-    try testing.expectEqualStrings("/tmp", overrides.working_directory.?);
-    try testing.expectEqualStrings("/srv", overrides.working_directory_fallback.?);
-
-    // `+new-tab` and `+new-window` do not read the fallback, so it must not
-    // be reported as a requested directory.
-    const fallback = try parseTestArguments(alloc, &.{"--working-directory-fallback=/srv"});
-    try testing.expect(fallback.working_directory == null);
 }

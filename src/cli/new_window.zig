@@ -2,10 +2,9 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Action = @import("../cli.zig").ghostty.Action;
-const apprt = @import("../apprt.zig");
 const args = @import("args.zig");
 const diagnostics = @import("diagnostics.zig");
-const homedir = @import("../os/homedir.zig");
+const new_surface = @import("new_surface.zig");
 const global = @import("../global.zig");
 
 pub const Options = struct {
@@ -29,76 +28,14 @@ pub const Options = struct {
     /// there is a "normal" config setting on the cli.
     _diagnostics: diagnostics.DiagnosticList = .{},
 
-    pub const ParseManuallyHookError = error{ InvalidValue, ActionHelpRequested } ||
-        homedir.ExpandError ||
-        std.Io.Dir.RealPathFileAllocError ||
-        Allocator.Error;
-
     /// Manual parse hook, collect all of the arguments after `+new-window`.
-    pub fn parseManuallyHook(
-        self: *Options,
-        alloc: Allocator,
-        arg: []const u8,
-        iter: anytype,
-    ) ParseManuallyHookError!bool {
-        var e_seen: bool = std.mem.eql(u8, arg, "-e");
-
-        // Include the argument that triggered the manual parse hook.
-        if (try self.checkArg(alloc, arg)) |a| try self._arguments.append(alloc, a);
-
-        // Gather up the rest of the arguments to use as the command.
-        while (iter.next()) |param| {
-            if (e_seen) {
-                try self._arguments.append(alloc, try alloc.dupeSentinel(u8, param, 0));
-                continue;
-            }
-            if (std.mem.eql(u8, param, "-e")) {
-                e_seen = true;
-                try self._arguments.append(alloc, try alloc.dupeSentinel(u8, param, 0));
-                continue;
-            }
-            if (try self.checkArg(alloc, param)) |a| try self._arguments.append(alloc, a);
-        }
-
+    pub fn parseManuallyHook(self: *Options, alloc: Allocator, arg: []const u8, iter: anytype) new_surface.CheckArgError!bool {
+        try new_surface.collectArguments(self, alloc, arg, iter);
         return false;
     }
 
-    const CheckArgError = error{ InvalidValue, ActionHelpRequested } ||
-        homedir.ExpandError ||
-        std.Io.Dir.RealPathFileAllocError ||
-        Allocator.Error;
-
-    fn checkArg(self: *Options, alloc: Allocator, arg: []const u8) CheckArgError!?[:0]const u8 {
-        // The generic parser only checks for help after this hook has run, and
-        // this hook consumes every argument, so check for it here. This is
-        // never reached for arguments after `-e`, which belong to the command.
-        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
-            return Action.help_error;
-        }
-
-        if (std.mem.cutPrefix(u8, arg, "--class=")) |rest| {
-            self.class = try alloc.dupeSentinel(u8, std.mem.trim(u8, rest, &std.ascii.whitespace), 0);
-            return null;
-        }
-
-        if (std.mem.cutPrefix(u8, arg, "--working-directory=")) |rest| {
-            const stripped = std.mem.trim(u8, rest, &std.ascii.whitespace);
-            if (std.mem.eql(u8, stripped, "home")) return try alloc.dupeSentinel(u8, arg, 0);
-            if (std.mem.eql(u8, stripped, "inherit")) return try alloc.dupeSentinel(u8, arg, 0);
-            const cwd: std.Io.Dir = .cwd();
-            var expandhome_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-            const expanded = expanded: {
-                var environ_map = try global.environMap();
-                defer environ_map.deinit();
-                break :expanded try homedir.expandHome(global.io(), &environ_map, stripped, &expandhome_buf);
-            };
-            var realpath_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-            const realpath = realpath_buf[0..try cwd.realPathFile(self._io, expanded, &realpath_buf)];
-            self._working_directory_seen = true;
-            return try alloc.printSentinel("--working-directory={s}", .{realpath}, 0);
-        }
-
-        return try alloc.dupeSentinel(u8, arg, 0);
+    pub fn checkArg(self: *Options, alloc: Allocator, arg: []const u8) new_surface.CheckArgError!?[:0]const u8 {
+        return try new_surface.checkArg(self, alloc, arg);
     }
 
     pub fn deinit(self: *Options) void {
@@ -209,70 +146,11 @@ fn runArgs(
         },
     };
 
-    // Print out any diagnostics, unless it's likely that the diagnostic was
-    // generated trying to parse a "normal" configuration setting. Exit with an
-    // error code if any diagnostics were printed.
-    if (!opts._diagnostics.empty()) {
-        var exit: bool = false;
-        outer: for (opts._diagnostics.items()) |diagnostic| {
-            if (diagnostic.location != .cli) continue :outer;
-            inner: inline for (@typeInfo(Options).@"struct".field_names) |field| {
-                if (field[0] == '_') continue :inner;
-                if (std.mem.eql(u8, field, diagnostic.key)) {
-                    try stderr.print("config error: {f}\n", .{diagnostic});
-                    exit = true;
-                }
-            }
-        }
-        if (exit) return 1;
-    }
+    if (!try new_surface.prepare(&opts, stderr)) return 1;
 
-    if (!opts._working_directory_seen) {
-        const alloc = opts._arena.?.allocator();
-        const cwd: std.Io.Dir = .cwd();
-        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-        const wd = buf[0..try cwd.realPathFile(global.io(), ".", &buf)];
-        // This should be inserted at the beginning of the list, just in case `-e` was used.
-        try opts._arguments.insert(alloc, 0, try alloc.printSentinel(
-            "--working-directory={s}",
-            .{wd},
-            0,
-        ));
-    }
-
-    var arena = ArenaAllocator.init(alloc_gpa);
-    defer arena.deinit();
-    const alloc = arena.allocator();
-
-    if (apprt.App.performIpc(
-        alloc,
-        if (opts.class) |class| .{ .class = class } else .detect,
-        .new_window,
-        .{
-            .arguments = if (opts._arguments.items.len == 0) null else opts._arguments.items,
-        },
-    ) catch |err| switch (err) {
-        error.IPCFailed => {
-            // The apprt should have printed a more specific error message
-            // already.
-            return 1;
-        },
-        else => {
-            try stderr.print("Sending the IPC failed: {}", .{err});
-            return 1;
-        },
-    }) return 0;
-
-    // If we get here, the platform is not supported.
-    try stderr.print("+new-window is not supported on this platform.\n", .{});
-    return 1;
-}
-
-fn parseTestArgs(opts: *Options, line: []const u8) !void {
-    const testing = std.testing;
-    var iter = try std.process.Args.IteratorGeneral(.{}).init(testing.allocator, line);
-    defer iter.deinit();
-    try args.parse(Options, testing.allocator, opts, &iter);
+    return try new_surface.send(alloc_gpa, opts.class, "+new-window", .new_window, .{
+        .arguments = new_surface.arguments(&opts),
+    }, stderr);
 }
 
 test "new-window: --help and -h request help" {
@@ -282,7 +160,7 @@ test "new-window: --help and -h request help" {
         defer opts.deinit();
         try testing.expectError(
             error.ActionHelpRequested,
-            parseTestArgs(&opts, line),
+            new_surface.parseTestArgs(&opts, line),
         );
     }
 }
@@ -291,7 +169,7 @@ test "new-window: --help after -e is part of the command" {
     const testing = std.testing;
     var opts: Options = .{ ._io = testing.io };
     defer opts.deinit();
-    try parseTestArgs(&opts, "--title=foo -e vim --help");
+    try new_surface.parseTestArgs(&opts, "--title=foo -e vim --help");
     try testing.expectEqual(@as(usize, 4), opts._arguments.items.len);
     try testing.expectEqualStrings("--title=foo", opts._arguments.items[0]);
     try testing.expectEqualStrings("-e", opts._arguments.items[1]);
