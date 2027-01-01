@@ -37,22 +37,21 @@ enum AppIcon: Equatable, Codable, Sendable {
             self = .retro
         case .xray:
             self = .xray
-        case .custom:
-            if let data = try? Data(contentsOf: URL(filePath: config.macosCustomIcon, relativeTo: nil)) {
-                self = .custom(data)
-            } else {
+        case let .custom(path):
+            guard let data = try? Data(contentsOf: URL(filePath: path, relativeTo: nil)) else {
                 return nil
             }
-        case .customStyle:
+            self = .custom(data)
+        case let .customStyle(style):
             // Discard saved icon name
             // if no valid colours were found
             guard
-                let ghostColor = config.macosIconGhostColor,
-                let screenColors = config.macosIconScreenColor
+                let ghostColor = style.ghostColor,
+                let screenColors = style.screenColors
             else {
                 return nil
             }
-            self = .customStyle(ColorizedGhosttyIcon(screenColors: screenColors, ghostColor: ghostColor, frame: config.macosIconFrame))
+            self = .customStyle(ColorizedGhosttyIcon(screenColors: screenColors, ghostColor: ghostColor, frame: style.frame))
         }
     }
 #endif
