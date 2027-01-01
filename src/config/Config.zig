@@ -3689,7 +3689,8 @@ keybind: Keybinds = .{},
 ///     use `custom=<path>`.
 ///   * The `macos-icon-frame`, `macos-icon-ghost-color` and
 ///     `macos-icon-screen-color` options have been deprecated in 1.5.0,
-///     please use `custom-style=<style>`.
+///     please use `custom-style=<style>`. If they are still set, they
+///     fill in any keys missing from `<style>`.
 @"macos-icon": MacAppIcon = .official,
 
 /// Whether macOS Shortcuts are allowed to control Ghostty.
