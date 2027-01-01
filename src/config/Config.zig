@@ -4862,14 +4862,17 @@ pub fn finalize(self: *Config) !void {
                 }
 
                 // Without both colors the icon can't be rendered and the
-                // official icon is shown instead, so tell the user why.
-                if (style.@"ghost-color" == null or
-                    style.@"screen-color" == null)
-                {
-                    try self._diagnostics.append(alloc, .{
-                        .key = "macos-icon",
-                        .message = "custom-style requires ghost-color and screen-color, using the official icon",
-                    });
+                // official icon is shown instead, so tell the user why
+                // on macOS.
+                if (comptime builtin.target.os.tag == .macos) {
+                    if (style.@"ghost-color" == null or
+                        style.@"screen-color" == null)
+                    {
+                        try self._diagnostics.append(alloc, .{
+                            .key = "macos-icon",
+                            .message = "custom-style requires ghost-color and screen-color, using the official icon",
+                        });
+                    }
                 }
             },
             else => {},
@@ -12253,6 +12256,13 @@ test "macos-icon: custom-style without colors is reported" {
     const testing = std.testing;
     const alloc = testing.allocator;
 
+    // The icon only exists on macOS so nothing is reported elsewhere.
+    const expected: []const struct { []const u8, []const u8 } =
+        if (comptime builtin.target.os.tag == .macos)
+            &.{.{ "macos-icon", "custom-style requires" }}
+        else
+            &.{};
+
     inline for (.{
         &.{"--macos-icon=custom-style"},
         &.{"--macos-icon=custom-style=frame:chrome"},
@@ -12263,7 +12273,7 @@ test "macos-icon: custom-style without colors is reported" {
         var it: TestIterator = .{ .data = args };
         try cfg.loadIter(alloc, &it);
         try cfg.finalize();
-        try testExpectDiagnostics(&cfg, &.{.{ "macos-icon", "custom-style requires" }});
+        try testExpectDiagnostics(&cfg, expected);
     }
 
     {
@@ -12275,7 +12285,7 @@ test "macos-icon: custom-style without colors is reported" {
         } };
         try cfg.loadIter(alloc, &it);
         try cfg.finalize();
-        try testExpectDiagnostics(&cfg, &.{.{ "macos-icon", "custom-style requires" }});
+        try testExpectDiagnostics(&cfg, expected);
     }
 }
 
