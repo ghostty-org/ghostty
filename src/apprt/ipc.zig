@@ -79,6 +79,9 @@ pub const Action = union(enum) {
     /// Toggle the quick terminal.
     toggle_quick_terminal: void,
 
+    /// Create a new split.
+    new_split: NewSplit,
+
     pub const NewWindow = struct {
         /// A list of configuration entries that will override the configuration
         /// of the first surface of the new window. If this is `null` there
@@ -172,11 +175,109 @@ pub const Action = union(enum) {
         }
     };
 
+    pub const NewSplit = struct {
+        /// The unique ID of a surface. If the ID is zero the currently focused
+        /// surface is assumed. This will be used to identify the pane to split.
+        surface_id: u64,
+
+        /// Direction of the new split. `auto` lets the runtime choose.
+        direction: Direction,
+
+        /// A list of configuration entries that will override the configuration
+        /// of the new split. If this is `null` there are no overrides. Note
+        /// that not all configuration entries may be overridden.
+        ///
+        /// It is an error for this to be non-`null`, but zero length.
+        arguments: ?[][:0]const u8,
+
+        /// Sync with: ghostty_ipc_new_split_direction_e
+        pub const Direction = enum(c_int) {
+            right,
+            down,
+            left,
+            up,
+            auto,
+
+            test "ghostty.h NewSplit.Direction" {
+                try lib.checkGhosttyHEnum(Direction, "GHOSTTY_IPC_NEW_SPLIT_DIRECTION_");
+            }
+        };
+
+        /// Sync with: ghostty_ipc_action_new_split_s
+        pub const C = extern struct {
+            /// The unique ID of a surface. If the ID is zero the currently
+            /// focused surface is assumed. This will be used to identify the
+            /// pane to split.
+            surface_id: u64,
+
+            /// Direction of the new split. `auto` lets the runtime choose.
+            direction: Direction,
+
+            /// A list of configuration entries that will override the
+            /// configuration of the new split. If this is `null` there are no
+            /// overrides. Note that not all configuration entries may be
+            /// overridden.
+            ///
+            /// It is an error for this to be non-`null`, but zero length.
+            arguments: ?[*:null]?[*:0]const u8,
+
+            pub fn deinit(self: *NewSplit.C, alloc: Allocator) void {
+                if (self.arguments) |arguments| alloc.free(std.mem.span(arguments));
+            }
+        };
+
+        /// Convert to ghostty_ipc_action_new_split_s. The strings are borrowed
+        /// from this value, only the list is allocated.
+        pub fn cval(self: *const NewSplit, alloc: Allocator) Allocator.Error!NewSplit.C {
+            const arguments: ?[*:null]?[*:0]const u8 = if (self.arguments) |arguments| arguments: {
+                const list = try alloc.allocSentinel(?[*:0]const u8, arguments.len, null);
+                for (arguments, list) |argument, *item| item.* = argument.ptr;
+                break :arguments list.ptr;
+            } else null;
+
+            return .{
+                .surface_id = self.surface_id,
+                .direction = self.direction,
+                .arguments = arguments,
+            };
+        }
+
+        test "NewSplit cval" {
+            const testing = std.testing;
+            const alloc = testing.allocator;
+
+            {
+                var arguments = [_][:0]const u8{ "--title=logs", "-e", "top" };
+                const value: NewSplit = .{
+                    .surface_id = 42,
+                    .direction = .down,
+                    .arguments = &arguments,
+                };
+                var c = try value.cval(alloc);
+                defer c.deinit(alloc);
+                try testing.expectEqual(@as(u64, 42), c.surface_id);
+                try testing.expectEqual(Direction.down, c.direction);
+                const list = std.mem.span(c.arguments.?);
+                try testing.expectEqual(arguments.len, list.len);
+                for (arguments, list) |expected, actual| {
+                    try testing.expectEqualStrings(expected, std.mem.span(actual.?));
+                }
+            }
+            {
+                const value: NewSplit = .{ .surface_id = 0, .direction = .auto, .arguments = null };
+                var c = try value.cval(alloc);
+                defer c.deinit(alloc);
+                try testing.expect(c.arguments == null);
+            }
+        }
+    };
+
     /// Sync with: ghostty_ipc_action_tag_e
     pub const Key = enum(c_int) {
         new_window,
         new_tab,
         toggle_quick_terminal,
+        new_split,
 
         test "ghostty.h Action.Key" {
             try lib.checkGhosttyHEnum(Key, "GHOSTTY_IPC_ACTION_");
@@ -218,8 +319,8 @@ pub const Action = union(enum) {
         // At the time of writing, we don't promise ABI compatibility
         // so we can change this but I want to be aware of it.
         assert(@sizeOf(CValue) == switch (@sizeOf(usize)) {
-            4 => 12,
-            8 => 16,
+            4 => 16,
+            8 => 24,
             else => unreachable,
         });
     }

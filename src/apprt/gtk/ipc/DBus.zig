@@ -100,16 +100,7 @@ pub fn init(alloc: Allocator, target: apprt.ipc.Target, action: [:0]const u8) In
     const payload_builder = glib.VariantBuilder.new(payload_variant_type);
 
     // Add the action name to the payload.
-    {
-        const s_variant_type = glib.VariantType.new("s");
-        defer s_variant_type.free();
-
-        const bytes = glib.Bytes.new(action.ptr, action.len + 1);
-        defer bytes.unref();
-        const value = glib.Variant.newFromBytes(s_variant_type, bytes, @intFromBool(true));
-
-        payload_builder.addValue(value);
-    }
+    payload_builder.addValue(newString(action));
 
     // Set up the parameter builder.
     const parameters_variant_type = glib.VariantType.new("av");
@@ -196,4 +187,27 @@ pub fn deinit(self: *Self, alloc: Allocator) void {
     self.parameters_builder.unref();
     self.payload_builder.unref();
     self.dbus.unref();
+}
+
+/// Build an array of strings from CLI arguments. The main Ghostty instance
+/// interprets them as CLI arguments. Null results in an empty array.
+pub fn newArguments(arguments_: ?[]const [:0]const u8) *glib.Variant {
+    const as_variant_type = glib.VariantType.new("as");
+    defer as_variant_type.free();
+
+    var builder: glib.VariantBuilder = undefined;
+    builder.init(as_variant_type);
+    if (arguments_) |arguments| {
+        for (arguments) |argument| builder.addValue(newString(argument));
+    }
+    return builder.end();
+}
+
+pub fn newString(value: [:0]const u8) *glib.Variant {
+    const s_variant_type = glib.VariantType.new("s");
+    defer s_variant_type.free();
+
+    const bytes = glib.Bytes.new(value.ptr, value.len + 1);
+    defer bytes.unref();
+    return glib.Variant.newFromBytes(s_variant_type, bytes, @intFromBool(true));
 }

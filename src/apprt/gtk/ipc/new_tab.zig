@@ -37,31 +37,9 @@ pub fn newTab(alloc: Allocator, target: apprt.ipc.Target, value: apprt.ipc.Actio
         parameter.addValue(t);
     }
 
-    {
-        // If any arguments were specified on the command line, this value is an
-        // array of strings that contain the arguments. They will be sent to the
-        // main Ghostty instance and interpreted as CLI arguments.
-        const as_variant_type = glib.VariantType.new("as");
-        defer as_variant_type.free();
-
-        const s_variant_type = glib.VariantType.new("s");
-        defer s_variant_type.free();
-
-        var command: glib.VariantBuilder = undefined;
-        command.init(as_variant_type);
-        errdefer command.clear();
-
-        if (value.arguments) |arguments| {
-            for (arguments) |argument| {
-                const bytes = glib.Bytes.new(argument.ptr, argument.len + 1);
-                defer bytes.unref();
-                const string = glib.Variant.newFromBytes(s_variant_type, bytes, @intFromBool(true));
-                command.addValue(string);
-            }
-        }
-
-        parameter.addValue(command.end());
-    }
+    // If any arguments were specified on the command line, they are sent as an
+    // array of strings.
+    parameter.addValue(DBus.newArguments(value.arguments));
 
     dbus.addParameter(parameter.end());
 

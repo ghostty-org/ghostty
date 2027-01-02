@@ -843,7 +843,15 @@ pub const Surface = extern struct {
         if (priv.config) |config_obj| {
             // Setup our cwd if configured to inherit
             if (apprt.surface.shouldInheritWorkingDirectory(context, config_obj.get())) {
+                const alloc = Application.default().allocator();
                 if (parent.rt_surface.surface.getPwd()) |pwd| {
+                    priv.pwd = glib.ext.dupeZ(u8, pwd);
+                    self.as(gobject.Object).notifyByPspec(properties.pwd.impl.param_spec);
+                } else if (parent.pwd(alloc) catch null) |pwd| {
+                    // The shell of the parent has not reported a directory, but
+                    // the terminal knows where it was started. Without this we
+                    // would inherit from the focused surface instead.
+                    defer alloc.free(pwd);
                     priv.pwd = glib.ext.dupeZ(u8, pwd);
                     self.as(gobject.Object).notifyByPspec(properties.pwd.impl.param_spec);
                 }
@@ -3667,20 +3675,19 @@ pub const Surface = extern struct {
             priv.overrides.command,
             priv.overrides.shell_integration,
         );
-        if (priv.overrides.working_directory) |wd| {
-            const config_alloc = config.arenaAlloc();
-            var wd_val: configpkg.WorkingDirectory = .{ .path = try config_alloc.dupe(u8, wd) };
-            try wd_val.finalize(config_alloc);
-            config.@"working-directory" = wd_val;
-        }
 
         // Properties that can impact surface init
         if (priv.font_size_request) |size| config.@"font-size" = size.points;
-        if (priv.pwd) |pwd| {
-            const config_alloc = config.arenaAlloc();
-            var wd_val: configpkg.WorkingDirectory = .{ .path = try config_alloc.dupe(u8, pwd) };
-            try wd_val.finalize(config_alloc);
-            config.@"working-directory" = wd_val;
+        if (try surfaceWorkingDirectory(
+            config.arenaAlloc(),
+            priv.pwd,
+            priv.overrides.working_directory,
+        )) |path| {
+            config.@"working-directory" = .{ .path = path };
+
+            // Surfaces created from this one inherit this directory until the
+            // shell reports one.
+            self.setPwd(path);
         }
 
         const content_scale = self.getContentScale();
@@ -5031,6 +5038,93 @@ test "computeFraction" {
     try std.testing.expectEqual(1.0, computeFraction(255));
     try std.testing.expectEqual(0.0, computeFraction(0));
     try std.testing.expectEqual(0.5, computeFraction(50));
+}
+
+/// The directory to start a surface in. An override received from the CLI wins
+/// over the directory inherited from the parent, unless Ghostty cannot use it.
+/// Returns null if neither is set, in which case the configuration decides.
+fn surfaceWorkingDirectory(
+    alloc: Allocator,
+    inherited: ?[]const u8,
+    override: ?[]const u8,
+) Allocator.Error!?[:0]const u8 {
+    if (override) |v| {
+        if (try overrideWorkingDirectory(alloc, v)) |path| return path;
+    }
+
+    return try expandWorkingDirectory(alloc, inherited orelse return null);
+}
+
+/// Resolve an override received from the CLI. Returns null if the directory
+/// should be inherited.
+fn overrideWorkingDirectory(alloc: Allocator, override: []const u8) Allocator.Error!?[:0]const u8 {
+    if (std.mem.eql(u8, override, "inherit")) return null;
+
+    if (std.mem.eql(u8, override, "home")) {
+        var env = global.environMap() catch return null;
+        defer env.deinit();
+        var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const home = (internal_os.home(global.io(), &env, &buf) catch null) orelse return null;
+        return try alloc.dupeSentinel(u8, home, 0);
+    }
+
+    const path = try expandWorkingDirectory(alloc, override);
+
+    // The CLI may have run in a container that has different directories. In
+    // Flatpak it is Ghostty that cannot see every directory of the host, so
+    // leave the check to the code that starts the command.
+    if (!internal_os.isFlatpak()) {
+        std.Io.Dir.cwd().access(global.io(), path, .{}) catch |err| {
+            log.warn("cannot access requested working directory, inheriting: {}", .{err});
+            return null;
+        };
+    }
+
+    return path;
+}
+
+fn expandWorkingDirectory(alloc: Allocator, path: []const u8) Allocator.Error![:0]const u8 {
+    var wd: configpkg.WorkingDirectory = .{ .path = path };
+    try wd.finalize(alloc);
+    return try alloc.dupeSentinel(u8, wd.value().?, 0);
+}
+
+test "surface working directory: inherit if the override cannot be used" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // For example, a directory that only exists in the container that the CLI
+    // was run from.
+    const missing = "/ghostty-does-not-exist";
+    try testing.expectEqualStrings("/inherited", (try surfaceWorkingDirectory(alloc, "/inherited", missing)).?);
+    try testing.expect(try surfaceWorkingDirectory(alloc, null, missing) == null);
+}
+
+test "surface working directory" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    // The override wins over the inherited directory.
+    try testing.expectEqualStrings("/", (try surfaceWorkingDirectory(alloc, "/inherited", "/")).?);
+    try testing.expectEqualStrings("/", (try surfaceWorkingDirectory(alloc, null, "/")).?);
+
+    // Otherwise the directory is inherited.
+    try testing.expectEqualStrings("/inherited", (try surfaceWorkingDirectory(alloc, "/inherited", null)).?);
+    try testing.expectEqualStrings("/inherited", (try surfaceWorkingDirectory(alloc, "/inherited", "inherit")).?);
+    try testing.expect(try surfaceWorkingDirectory(alloc, null, null) == null);
+
+    // The keywords must never be used as directory names.
+    try testing.expect(try surfaceWorkingDirectory(alloc, null, "inherit") == null);
+
+    var env = try global.environMap();
+    defer env.deinit();
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = (try internal_os.home(global.io(), &env, &buf)) orelse return error.SkipZigTest;
+    try testing.expectEqualStrings(home, (try surfaceWorkingDirectory(alloc, "/inherited", "home")).?);
 }
 
 /// Apply command and shell integration overrides received from the CLI.

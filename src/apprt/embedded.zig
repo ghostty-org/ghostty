@@ -374,6 +374,7 @@ pub const App = struct {
             .new_window => return false,
             .new_tab => return false,
             .toggle_quick_terminal => return false,
+            .new_split => return false,
         }
     }
 };
