@@ -93,7 +93,8 @@ pub fn parse(arena_alloc: Allocator, arguments_it: *glib.VariantIter) ParseError
         }
 
         if (std.mem.cutPrefix(u8, str, "--working-directory=")) |v| {
-            working_directory = arena_alloc.dupeSentinel(u8, std.mem.trim(u8, v, &std.ascii.whitespace), 0) catch |err| {
+            // Not trimmed, because whitespace can be part of a directory name.
+            working_directory = arena_alloc.dupeSentinel(u8, v, 0) catch |err| {
                 log.warn("unable to duplicate working directory: {t}", .{err});
                 return err;
             };
@@ -121,4 +122,23 @@ pub fn parse(arena_alloc: Allocator, arguments_it: *glib.VariantIter) ParseError
         .working_directory = working_directory,
         .title = title,
     };
+}
+
+test "overrides: the working directory is used exactly as sent" {
+    const testing = std.testing;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    const variant_type = glib.VariantType.new("as");
+    defer variant_type.free();
+    var builder: glib.VariantBuilder = undefined;
+    builder.init(variant_type);
+    builder.addValue(glib.Variant.newString("--working-directory=/tmp/trailing "));
+    const variant = builder.end().refSink();
+    defer variant.unref();
+
+    var it: glib.VariantIter = undefined;
+    _ = it.init(variant);
+    const overrides = try parse(arena.allocator(), &it);
+    try testing.expectEqualStrings("/tmp/trailing ", overrides.working_directory.?);
 }

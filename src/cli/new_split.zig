@@ -134,13 +134,15 @@ pub const Options = struct {
 ///     is not specified, the `GHOSTTY_SURFACE_ID` environment variable is used.
 ///     Ghostty sets it in every pane, so running `ghostty +new-split` in a pane
 ///     splits that pane. If the variable is not set, or the surface ID is `0`
-///     or does not exist, the currently focused surface will be used.
+///     or does not exist, the currently focused surface will be used. Inside a
+///     terminal multiplexer such as tmux the variable may name a different
+///     pane. Use `--surface-id=0` there to split the focused one.
 ///
 ///   * `--direction=<direction>`: Split direction. One of `left`, `right`,
 ///     `up`, `down`, or `auto`. The default is `auto`. `auto` splits right
 ///     when the target pane is wider than it is tall, otherwise down.
 ///
-///   * `--command`: The command to be executed in the new split.
+///   * `--command=<command>`: The command to be executed in the new split.
 ///
 ///   * `--shell-integration=<mode>`: Whether to enable shell integration and
 ///     which shell to use. See the main configuration documentation for
@@ -148,9 +150,11 @@ pub const Options = struct {
 ///
 ///   * `--working-directory=<directory>`: The working directory to pass to Ghostty.
 ///     `home` uses the home directory. `inherit` uses the same directory as a
-///     split created with a keybind.
+///     split created with a keybind. The default is the directory that the
+///     command is run from, which is usually the home directory if it is run
+///     from a window manager shortcut. `inherit` avoids that.
 ///
-///   * `--title`: A title that will override the title of the new split. The
+///   * `--title=<title>`: A title that will override the title of the new split. The
 ///     title override may be edited or removed later.
 ///
 ///   * `-e`: Any arguments after this will be interpreted as a command to

@@ -106,18 +106,23 @@ pub const Options = struct {
 ///
 ///   * `--surface-id=<surface id>`: If set, specifies a Ghostty surface ID.
 ///     This is used to identify the window that the new tab will be added to.
-///     If the surface ID is not specified or is `0` the currently focused
-///     surface will be used.
+///     If the surface ID is not specified, the `GHOSTTY_SURFACE_ID` environment
+///     variable is used. If the variable is not set, or the surface ID is `0`
+///     or does not exist, the currently focused surface will be used.
 ///
-///   * `--command`: The command to be executed in the first surface of the new tab.
+///   * `--command=<command>`: The command to be executed in the first surface of the new tab.
 ///
 ///   * `--shell-integration=<mode>`: Whether to enable shell integration and
 ///     which shell to use. See the main configuration documentation for
 ///     supported values.
 ///
 ///   * `--working-directory=<directory>`: The working directory to pass to Ghostty.
+///     `home` uses the home directory. `inherit` uses the same directory as a
+///     tab created with a keybind. The default is the directory that the
+///     command is run from, which is usually the home directory if it is run
+///     from a window manager shortcut. `inherit` avoids that.
 ///
-///   * `--title`: A title that will override the title of the first surface in
+///   * `--title=<title>`: A title that will override the title of the first surface in
 ///     the new tab. The title override may be edited or removed later.
 ///
 ///   * `-e`: Any arguments after this will be interpreted as a command to

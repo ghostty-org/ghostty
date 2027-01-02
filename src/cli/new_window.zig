@@ -101,7 +101,7 @@ pub const Options = struct {
 ///   * `--class=<class>`: If set, open up a new window in a custom instance of
 ///     Ghostty. The class must be a valid GTK application ID.
 ///
-///   * `--command`: The command to be executed in the first surface of the new window.
+///   * `--command=<command>`: The command to be executed in the first surface of the new window.
 ///
 ///   * `--shell-integration=<mode>`: Whether to enable shell integration and
 ///     which shell to use. See the main configuration documentation for
@@ -109,7 +109,7 @@ pub const Options = struct {
 ///
 ///   * `--working-directory=<directory>`: The working directory to pass to Ghostty.
 ///
-///   * `--title`: A title that will override the title of the first surface in
+///   * `--title=<title>`: A title that will override the title of the first surface in
 ///     the new window. The title override may be edited or removed later.
 ///
 ///   * `-e`: Any arguments after this will be interpreted as a command to

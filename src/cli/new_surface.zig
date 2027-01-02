@@ -11,6 +11,7 @@ const ArenaAllocator = std.heap.ArenaAllocator;
 const Action = @import("../cli.zig").ghostty.Action;
 const apprt = @import("../apprt.zig");
 const args = @import("args.zig");
+const configpkg = @import("../config.zig");
 const homedir = @import("../os/homedir.zig");
 const global = @import("../global.zig");
 
@@ -115,8 +116,28 @@ pub fn prepare(opts: anytype, stderr: *std.Io.Writer) !bool {
         }
     }
 
+    // Ghostty ignores the request if it cannot parse the command, and the CLI
+    // would not find out.
+    checkCommand(opts) catch |err| switch (err) {
+        error.ValueRequired => {
+            try stderr.print("--command requires a value\n", .{});
+            return false;
+        },
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+
     try addCurrentWorkingDirectory(opts, ".");
     return true;
+}
+
+/// Check every `--command` the way that Ghostty will parse it.
+fn checkCommand(opts: anytype) !void {
+    for (opts._arguments.items) |argument| {
+        if (std.mem.eql(u8, argument, "-e")) return;
+        const value = std.mem.cutPrefix(u8, argument, "--command=") orelse continue;
+        var command: configpkg.Command = undefined;
+        try command.parseCLI(opts._arena.?.allocator(), value);
+    }
 }
 
 /// If the user did not give a working directory, send the directory the CLI was
@@ -253,6 +274,30 @@ test "new-surface: an unusable CLI directory is not sent" {
     try parseTestArgs(&opts, "");
     try addCurrentWorkingDirectory(&opts, "ghostty-new-surface-does-not-exist");
     try testing.expectEqual(@as(usize, 0), opts._arguments.items.len);
+}
+
+test "new-surface: an empty command is an error" {
+    const testing = std.testing;
+    inline for (.{
+        .{ "--command=", false },
+        .{ "\"--command=  \"", false },
+        .{ "--command=direct:", false },
+        .{ "--command=shell:", false },
+        .{ "--command=top", true },
+        // This belongs to the command, so it is not ours to check.
+        .{ "-e foo --command=", true },
+    }) |case| {
+        var opts: TestOptions = .{ ._io = testing.io };
+        defer opts.deinit();
+        try parseTestArgs(&opts, case[0]);
+        var stderr: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer stderr.deinit();
+        try testing.expectEqual(case[1], try prepare(&opts, &stderr.writer));
+        try testing.expectEqualStrings(
+            if (case[1]) "" else "--command requires a value\n",
+            stderr.written(),
+        );
+    }
 }
 
 test "new-surface: --surface-id accepts decimal and hex" {
