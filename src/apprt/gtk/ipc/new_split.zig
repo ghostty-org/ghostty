@@ -29,7 +29,6 @@ pub fn newSplit(alloc: Allocator, target: apprt.ipc.Target, value: apprt.ipc.Act
 
     var parameter: glib.VariantBuilder = undefined;
     parameter.init(tsas_variant_type);
-    errdefer parameter.clear();
 
     {
         // Add the target surface ID to the parameter.

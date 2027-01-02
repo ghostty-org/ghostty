@@ -93,6 +93,10 @@ pub fn checkArg(opts: anytype, alloc: Allocator, arg: []const u8) CheckArgError!
 /// Prepare the parsed options for sending. Returns false if there was an error,
 /// which has then been printed to `stderr`.
 pub fn prepare(opts: anytype, stderr: *std.Io.Writer) !bool {
+    return try prepareFrom(opts, ".", stderr);
+}
+
+fn prepareFrom(opts: anytype, cwd: []const u8, stderr: *std.Io.Writer) !bool {
     // Print out any diagnostics, unless it's likely that the diagnostic was
     // generated trying to parse a "normal" configuration setting.
     var ok: bool = true;
@@ -118,7 +122,7 @@ pub fn prepare(opts: anytype, stderr: *std.Io.Writer) !bool {
 
     // Ghostty ignores the request if it cannot parse the command, and the CLI
     // would not find out.
-    checkCommand(opts) catch |err| switch (err) {
+    const has_command = checkCommand(opts) catch |err| switch (err) {
         error.ValueRequired => {
             try stderr.print("--command requires a value\n", .{});
             return false;
@@ -126,38 +130,48 @@ pub fn prepare(opts: anytype, stderr: *std.Io.Writer) !bool {
         error.OutOfMemory => return error.OutOfMemory,
     };
 
-    try addCurrentWorkingDirectory(opts, ".");
+    if (!try addCurrentWorkingDirectory(opts, cwd)) {
+        // The command may mean something else in another directory.
+        if (has_command) {
+            try stderr.print("Cannot use the current directory. Choose one with --working-directory.\n", .{});
+            return false;
+        }
+        try stderr.print("Cannot use the current directory. Ghostty will choose one.\n", .{});
+    }
     return true;
 }
 
-/// Check every `--command` the way that Ghostty will parse it.
-fn checkCommand(opts: anytype) !void {
+/// Check every `--command` the way that Ghostty will parse it. Returns whether
+/// the user gave a command.
+fn checkCommand(opts: anytype) !bool {
+    var found = false;
     for (opts._arguments.items) |argument| {
-        if (std.mem.eql(u8, argument, "-e")) return;
+        if (std.mem.eql(u8, argument, "-e")) return true;
         const value = std.mem.cutPrefix(u8, argument, "--command=") orelse continue;
         var command: configpkg.Command = undefined;
         try command.parseCLI(opts._arena.?.allocator(), value);
+        found = true;
     }
+    return found;
 }
 
 /// If the user did not give a working directory, send the directory the CLI was
-/// run from.
-///
-/// This is best effort. If the directory was deleted, or cannot be sent over
-/// D-Bus because its name is not UTF-8, Ghostty picks the directory instead.
-fn addCurrentWorkingDirectory(opts: anytype, path: []const u8) Allocator.Error!void {
-    if (opts._working_directory_seen) return;
+/// run from. Returns false if that directory was deleted, or cannot be sent
+/// over D-Bus because its name is not UTF-8.
+fn addCurrentWorkingDirectory(opts: anytype, path: []const u8) Allocator.Error!bool {
+    if (opts._working_directory_seen) return true;
 
     const alloc = opts._arena.?.allocator();
     var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const wd = realPath(path, &buf) catch return;
-    if (!std.unicode.utf8ValidateSlice(wd)) return;
+    const wd = realPath(path, &buf) catch return false;
+    if (!std.unicode.utf8ValidateSlice(wd)) return false;
     // This should be inserted at the beginning of the list, just in case `-e` was used.
     try opts._arguments.insert(alloc, 0, try alloc.printSentinel(
         "--working-directory={s}",
         .{wd},
         0,
     ));
+    return true;
 }
 
 /// The surface to target: `--surface-id`, then `GHOSTTY_SURFACE_ID`, then zero
@@ -230,7 +244,7 @@ test "new-surface: home and inherit are forwarded" {
         var opts: TestOptions = .{ ._io = testing.io };
         defer opts.deinit();
         try parseTestArgs(&opts, line);
-        try addCurrentWorkingDirectory(&opts, ".");
+        try testing.expect(try addCurrentWorkingDirectory(&opts, "."));
         try testing.expectEqual(@as(usize, 1), opts._arguments.items.len);
         try testing.expectEqualStrings(line, opts._arguments.items[0]);
     }
@@ -241,7 +255,7 @@ test "new-surface: a relative working directory is resolved by the CLI" {
     var opts: TestOptions = .{ ._io = testing.io };
     defer opts.deinit();
     try parseTestArgs(&opts, "--working-directory=.");
-    try addCurrentWorkingDirectory(&opts, "/");
+    try testing.expect(try addCurrentWorkingDirectory(&opts, "/"));
 
     var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectEqual(@as(usize, 1), opts._arguments.items.len);
@@ -256,7 +270,7 @@ test "new-surface: the CLI directory is sent before -e if none was requested" {
     var opts: TestOptions = .{ ._io = testing.io };
     defer opts.deinit();
     try parseTestArgs(&opts, "-e foo");
-    try addCurrentWorkingDirectory(&opts, ".");
+    try testing.expect(try addCurrentWorkingDirectory(&opts, "."));
 
     var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
     try testing.expectEqual(@as(usize, 3), opts._arguments.items.len);
@@ -267,37 +281,35 @@ test "new-surface: the CLI directory is sent before -e if none was requested" {
     try testing.expectEqualStrings("-e", opts._arguments.items[1]);
 }
 
-test "new-surface: an unusable CLI directory is not sent" {
+fn expectPrepare(line: []const u8, cwd: []const u8, ok: bool, message: []const u8) !void {
     const testing = std.testing;
     var opts: TestOptions = .{ ._io = testing.io };
     defer opts.deinit();
-    try parseTestArgs(&opts, "");
-    try addCurrentWorkingDirectory(&opts, "ghostty-new-surface-does-not-exist");
-    try testing.expectEqual(@as(usize, 0), opts._arguments.items.len);
+    try parseTestArgs(&opts, line);
+    var stderr: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer stderr.deinit();
+    try testing.expectEqual(ok, try prepareFrom(&opts, cwd, &stderr.writer));
+    try testing.expectEqualStrings(message, stderr.written());
 }
 
 test "new-surface: an empty command is an error" {
-    const testing = std.testing;
-    inline for (.{
-        .{ "--command=", false },
-        .{ "\"--command=  \"", false },
-        .{ "--command=direct:", false },
-        .{ "--command=shell:", false },
-        .{ "--command=top", true },
-        // This belongs to the command, so it is not ours to check.
-        .{ "-e foo --command=", true },
-    }) |case| {
-        var opts: TestOptions = .{ ._io = testing.io };
-        defer opts.deinit();
-        try parseTestArgs(&opts, case[0]);
-        var stderr: std.Io.Writer.Allocating = .init(testing.allocator);
-        defer stderr.deinit();
-        try testing.expectEqual(case[1], try prepare(&opts, &stderr.writer));
-        try testing.expectEqualStrings(
-            if (case[1]) "" else "--command requires a value\n",
-            stderr.written(),
-        );
-    }
+    const message = "--command requires a value\n";
+    try expectPrepare("--command=", ".", false, message);
+    try expectPrepare("\"--command=  \"", ".", false, message);
+    try expectPrepare("--command=direct:", ".", false, message);
+    try expectPrepare("--command=shell:", ".", false, message);
+    try expectPrepare("--command=top", ".", true, "");
+    // This belongs to the command, so it is not ours to check.
+    try expectPrepare("-e foo --command=", ".", true, "");
+}
+
+test "new-surface: a command needs a usable directory" {
+    const missing = "ghostty-new-surface-does-not-exist";
+    const message = "Cannot use the current directory. Choose one with --working-directory.\n";
+    try expectPrepare("-e make", missing, false, message);
+    try expectPrepare("--command=make", missing, false, message);
+    try expectPrepare("--working-directory=inherit -e make", missing, true, "");
+    try expectPrepare("", missing, true, "Cannot use the current directory. Ghostty will choose one.\n");
 }
 
 test "new-surface: --surface-id accepts decimal and hex" {

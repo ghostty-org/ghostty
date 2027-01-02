@@ -3482,7 +3482,7 @@ fn parseNewSplitRequest(alloc: Allocator, parameter_: ?*glib.Variant) ?NewSplitR
         apprt.ipc.Action.NewSplit.Direction,
         direction_name,
     ) orelse {
-        log.warn("new-split: invalid direction: {s}", .{direction_name});
+        log.warn("new-split: invalid direction", .{});
         return null;
     };
 

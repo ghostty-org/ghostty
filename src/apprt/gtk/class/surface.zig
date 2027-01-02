@@ -5111,9 +5111,12 @@ test "surface working directory" {
 
     // The keywords must never be used as directory names.
     try testing.expect(try surfaceWorkingDirectory(alloc, null, "inherit") == null);
-    if (try surfaceWorkingDirectory(alloc, null, "home")) |home| {
-        try testing.expect(!std.mem.eql(u8, "home", home));
-    }
+
+    var env = try global.environMap();
+    defer env.deinit();
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const home = (try internal_os.home(global.io(), &env, &buf)) orelse return error.SkipZigTest;
+    try testing.expectEqualStrings(home, (try surfaceWorkingDirectory(alloc, "/inherited", "home")).?);
 }
 
 /// Apply command and shell integration overrides received from the CLI.

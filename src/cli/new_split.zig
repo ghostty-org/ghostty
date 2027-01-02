@@ -196,7 +196,7 @@ fn runArgs(
             return 1;
         },
         error.UnexpectedArgument => {
-            try stderr.print("+new-split does not accept positional arguments. Use --direction=<direction> to choose a direction.\n", .{});
+            try stderr.print("+new-split does not accept positional arguments. Flags take values as --flag=value, for example --direction=down.\n", .{});
             return 1;
         },
         else => {
@@ -300,7 +300,8 @@ test "new-split: errors name the problem" {
     try expectRunError("--direction=DOWN", "--direction");
     try expectRunError("--surface-id=nope", "Error parsing args");
     try expectRunError("--working-directory=ghostty-new-split-does-not-exist", "Error parsing args");
-    try expectRunError("down", "--direction=<direction>");
+    try expectRunError("down", "--direction=down");
+    try expectRunError("--command htop", "--flag=value");
     try expectRunError("--title=\xff", "UTF-8");
     try expectRunError("-e echo \xff", "UTF-8");
 }
