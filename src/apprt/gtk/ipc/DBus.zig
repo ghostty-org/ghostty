@@ -100,16 +100,7 @@ pub fn init(alloc: Allocator, target: apprt.ipc.Target, action: [:0]const u8) In
     const payload_builder = glib.VariantBuilder.new(payload_variant_type);
 
     // Add the action name to the payload.
-    {
-        const s_variant_type = glib.VariantType.new("s");
-        defer s_variant_type.free();
-
-        const bytes = glib.Bytes.new(action.ptr, action.len + 1);
-        defer bytes.unref();
-        const value = glib.Variant.newFromBytes(s_variant_type, bytes, @intFromBool(true));
-
-        payload_builder.addValue(value);
-    }
+    payload_builder.addValue(newString(action));
 
     // Set up the parameter builder.
     const parameters_variant_type = glib.VariantType.new("av");
