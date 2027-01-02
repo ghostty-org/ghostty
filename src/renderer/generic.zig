@@ -142,6 +142,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// True if the window is visible.
         visible: bool,
 
+        /// True if the most recent frame had active IME preedit text.
+        /// Used on the render thread to determine whether cursor blinking
+        /// affects the rendered cursor.
+        has_preedit: bool = false,
+
         /// Flag to indicate that our focus state changed for custom
         /// shaders to update their state.
         custom_shader_focused_changed: bool = false,
@@ -1174,6 +1179,17 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             return null;
         }
 
+        /// Returns true if cursor blinking would visually change the rendered
+        /// cursor given the most recent frame state.
+        ///
+        /// Must be called on the render thread.
+        pub fn cursorBlinking(self: *const Self) bool {
+            return renderer.cursorBlinking(&self.terminal_state, .{
+                .preedit = self.has_preedit,
+                .focused = self.focused,
+            });
+        }
+
         /// Returns true if the display link is running, meaning frames
         /// are paced by display refresh. In that case the render thread
         /// must only draw when the display link wakes it through
@@ -1565,6 +1581,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // within it. This must be done before anything reads the
             // render state (e.g. rebuildCells).
             self.terminal_state.endUpdate();
+            self.has_preedit = critical.preedit != null;
 
             // Outside the critical area we can update our links to contain
             // our regex results.

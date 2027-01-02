@@ -86,7 +86,20 @@ flags: packed struct {
     /// This is true when a blinking cursor should be visible and false
     /// when it should not be visible. This is toggled on a timer by the
     /// thread automatically.
-    cursor_blink_visible: bool = false,
+    cursor_blink_visible: bool = true,
+
+    /// True when a `.reset_cursor_blink` message is pending for the next
+    /// `renderCallback` pass to reset the blink deadline if blinking is active.
+    cursor_blink_reset: bool = false,
+
+    /// True while `cursor_c` has an in-flight `cursorTimerCallback` (until the
+    /// callback runs). Needed because libxev kqueue can mark a canceled `.adding`
+    /// completion `.dead` before its `error.Canceled` callback is delivered.
+    cursor_timer_pending: bool = false,
+
+    /// True while `cursor_c_cancel` has an in-flight `cursorCancelCallback`
+    /// (until the callback runs).
+    cursor_cancel_pending: bool = false,
 
     /// This is true when the inspector is active.
     has_inspector: bool = false,
@@ -234,17 +247,8 @@ fn threadMain_(self: *Thread) !void {
     self.draw_now.wait(&self.loop, &self.draw_now_c, Thread, self, drawNowCallback);
 
     // Send an initial wakeup message so that we render right away.
+    // The initial render arms the cursor blink timer if blinking is active.
     try self.wakeup.notify();
-
-    // Start blinking the cursor.
-    self.cursor_h.run(
-        &self.loop,
-        &self.cursor_c,
-        cursorBlinkInterval(),
-        Thread,
-        self,
-        cursorTimerCallback,
-    );
 
     // Arm the animation timer in case the renderer already needs
     // animation wakes (e.g. custom shaders loaded at startup).
@@ -322,13 +326,6 @@ fn drainMailbox(self: *Thread) !void {
 
                 // Notify the renderer so it can update any state.
                 self.renderer.setVisible(v);
-
-                // Note that we're explicitly today not stopping any
-                // cursor timers, draw timers, etc. These things have very
-                // little resource cost and properly maintaining their active
-                // state across different transitions is going to be bug-prone,
-                // so its easier to just let them keep firing and have them
-                // check the visible state themselves to control their behavior.
             },
 
             .focus => |v| focus: {
@@ -348,50 +345,16 @@ fn drainMailbox(self: *Thread) !void {
                 // the animation timer for the new state.
                 self.armAnimationTimer();
 
-                if (!v) {
-                    // If we're not focused, then we stop the cursor blink
-                    if (self.cursor_c.state() == .active and
-                        self.cursor_c_cancel.state() == .dead)
-                    {
-                        self.cursor_h.cancel(
-                            &self.loop,
-                            &self.cursor_c,
-                            &self.cursor_c_cancel,
-                            void,
-                            null,
-                            cursorCancelCallback,
-                        );
-                    }
-                } else {
-                    // If we're focused, we immediately show the cursor again
-                    // and then restart the timer.
-                    if (self.cursor_c.state() != .active) {
-                        self.flags.cursor_blink_visible = true;
-                        self.cursor_h.run(
-                            &self.loop,
-                            &self.cursor_c,
-                            cursorBlinkInterval(),
-                            Thread,
-                            self,
-                            cursorTimerCallback,
-                        );
-                    }
+                if (v) {
+                    // Immediately show the cursor on focus gain; renderCallback
+                    // will arm the blink timer only if blinking is active.
+                    self.flags.cursor_blink_visible = true;
                 }
             },
 
             .reset_cursor_blink => {
                 self.flags.cursor_blink_visible = true;
-                if (self.cursor_c.state() == .active) {
-                    self.cursor_h.reset(
-                        &self.loop,
-                        &self.cursor_c,
-                        &self.cursor_c_cancel,
-                        cursorBlinkInterval(),
-                        Thread,
-                        self,
-                        cursorTimerCallback,
-                    );
-                }
+                self.flags.cursor_blink_reset = true;
             },
 
             .font_grid => |grid| {
@@ -557,17 +520,25 @@ fn renderCallback(
     // we're on the render thread, and do not try to update and draw
     // this frame.
     if (!t.renderer.display_realized) {
-        t.renderer.draw_mutex.lockUncancelable(global.io());
-        defer t.renderer.draw_mutex.unlock(global.io());
+        {
+            t.renderer.draw_mutex.lockUncancelable(global.io());
+            defer t.renderer.draw_mutex.unlock(global.io());
 
-        t.renderer.releaseGpuResources();
+            t.renderer.releaseGpuResources();
+        }
+        t.flags.cursor_blink_reset = false;
+        t.syncCursorTimer(false);
         return .disarm;
     }
 
     // If we're not visible there's no point spending CPU rebuilding cells —
     // we'll catch up when the .visible mailbox message flips us back on.
     // Kitty graphics animations pause with us and resume on visibility.
-    if (!t.flags.visible) return .disarm;
+    if (!t.flags.visible) {
+        t.flags.cursor_blink_reset = false;
+        t.syncCursorTimer(false);
+        return .disarm;
+    }
 
     // Update our frame data
     t.renderer.updateFrame(
@@ -581,6 +552,12 @@ fn renderCallback(
 
     // Schedule the next animation wake, if the renderer needs one.
     t.armAnimationTimer();
+
+    // Sync the cursor blink timer with the latest render state so idle
+    // ticks do not wake the thread or redraw when the cursor cannot change.
+    const reset_cursor_blink = t.flags.cursor_blink_reset;
+    t.flags.cursor_blink_reset = false;
+    t.syncCursorTimer(reset_cursor_blink);
 
     return .disarm;
 }
@@ -651,15 +628,110 @@ fn animationTimerCallback(
     }
 }
 
+const CursorTimerAction = enum {
+    none,
+    start,
+    reset,
+    cancel,
+};
+
+fn cursorTimerAction(
+    should_blink: bool,
+    timer_active: bool,
+    cancel_active: bool,
+    force_reset: bool,
+) CursorTimerAction {
+    // Never touch the timer completions while a cancel/reset is in flight;
+    // completion callbacks re-sync once idle.
+    if (cancel_active) return .none;
+
+    if (!should_blink) {
+        return if (timer_active) .cancel else .none;
+    }
+
+    if (!timer_active) return .start;
+    return if (force_reset) .reset else .none;
+}
+
+fn shouldBlinkCursor(self: *const Thread) bool {
+    return self.flags.visible and
+        self.flags.focused and
+        self.renderer.display_realized and
+        self.renderer.cursorBlinking();
+}
+
+fn syncCursorTimer(self: *Thread, force_reset: bool) void {
+    const should_blink = self.shouldBlinkCursor();
+    if (!should_blink) {
+        // Keep blink_visible true while not blinking so the cursor is
+        // immediately visible when blinking becomes active again.
+        self.flags.cursor_blink_visible = true;
+    }
+
+    const timer_active = self.flags.cursor_timer_pending or self.cursor_c.state() == .active;
+    const cancel_active = self.flags.cursor_cancel_pending or self.cursor_c_cancel.state() == .active;
+
+    switch (cursorTimerAction(
+        should_blink,
+        timer_active,
+        cancel_active,
+        force_reset,
+    )) {
+        .none => {},
+        .start => {
+            self.flags.cursor_timer_pending = true;
+            self.cursor_h.run(
+                &self.loop,
+                &self.cursor_c,
+                cursorBlinkInterval(),
+                Thread,
+                self,
+                cursorTimerCallback,
+            );
+        },
+        .reset => self.cursor_h.reset(
+            &self.loop,
+            &self.cursor_c,
+            &self.cursor_c_cancel,
+            cursorBlinkInterval(),
+            Thread,
+            self,
+            cursorTimerCallback,
+        ),
+        .cancel => {
+            self.flags.cursor_cancel_pending = true;
+            self.cursor_h.cancel(
+                &self.loop,
+                &self.cursor_c,
+                &self.cursor_c_cancel,
+                Thread,
+                self,
+                cursorCancelCallback,
+            );
+        },
+    }
+}
+
 fn cursorTimerCallback(
     self_: ?*Thread,
     _: *xev.Loop,
     _: *xev.Completion,
     r: xev.Timer.RunError!void,
 ) xev.CallbackAction {
+    const t: *Thread = self_ orelse {
+        // This shouldn't happen so we log it.
+        log.warn("render callback fired without data set", .{});
+        return .disarm;
+    };
+    t.flags.cursor_timer_pending = false;
+
     _ = r catch |err| switch (err) {
-        // This is sent when our timer is canceled. That's fine.
-        error.Canceled => return .disarm,
+        // This is sent when our timer is canceled. Re-sync in case blinking
+        // became active again while the cancel was in flight.
+        error.Canceled => {
+            t.syncCursorTimer(false);
+            return .disarm;
+        },
 
         else => {
             log.warn("error in cursor timer callback err={}", .{err});
@@ -667,28 +739,17 @@ fn cursorTimerCallback(
         },
     };
 
-    const t: *Thread = self_ orelse {
-        // This shouldn't happen so we log it.
-        log.warn("render callback fired without data set", .{});
+    if (!t.shouldBlinkCursor()) {
+        t.flags.cursor_blink_visible = true;
         return .disarm;
-    };
+    }
 
     t.flags.cursor_blink_visible = !t.flags.cursor_blink_visible;
-    t.wakeup.notify() catch {};
-
-    t.cursor_h.run(
-        &t.loop,
-        &t.cursor_c,
-        cursorBlinkInterval(),
-        Thread,
-        t,
-        cursorTimerCallback,
-    );
-    return .disarm;
+    return renderCallback(t, undefined, undefined, {});
 }
 
 fn cursorCancelCallback(
-    _: ?*void,
+    self_: ?*Thread,
     _: *xev.Loop,
     _: *xev.Completion,
     r: xev.Timer.CancelError!void,
@@ -709,6 +770,14 @@ fn cursorCancelCallback(
             unreachable;
         },
     };
+
+    if (self_) |t| {
+        t.flags.cursor_cancel_pending = false;
+        // Only re-arm if blinking became active while this cancel was in
+        // flight; avoid issuing a duplicate cancel if cursor_c has not yet
+        // delivered its own error.Canceled callback.
+        if (t.shouldBlinkCursor()) t.syncCursorTimer(false);
+    }
 
     return .disarm;
 }
@@ -733,13 +802,9 @@ fn stopCallback(
 /// Returns the interval for the blinking cursor in milliseconds.
 fn cursorBlinkInterval() u64 {
     if (std.valgrind.runningOnValgrind() > 0) {
-        // If we're running under Valgrind, the cursor blink adds enough
+        // If we're running under Valgrind, active cursor blinking adds enough
         // churn that it makes some stalls annoying unless you're on a
-        // super powerful computer, so we delay it.
-        //
-        // This is a hack, we should change some of our cursor timer
-        // logic to be more efficient:
-        // https://github.com/ghostty-org/ghostty/issues/8003
+        // super powerful computer, so we slow it down.
         return CURSOR_BLINK_INTERVAL * 5;
     }
 
@@ -855,3 +920,203 @@ const Compression = struct {
         };
     }
 };
+
+test "cursorTimerAction: exhaustive state transitions" {
+    const testing = std.testing;
+
+    const Case = struct {
+        should_blink: bool,
+        timer_active: bool,
+        cancel_active: bool,
+        force_reset: bool,
+        expected: CursorTimerAction,
+    };
+
+    const cases = [_]Case{
+        // should_blink = false
+        .{ .should_blink = false, .timer_active = false, .cancel_active = false, .force_reset = false, .expected = .none },
+        .{ .should_blink = false, .timer_active = false, .cancel_active = false, .force_reset = true, .expected = .none },
+        .{ .should_blink = false, .timer_active = false, .cancel_active = true, .force_reset = false, .expected = .none },
+        .{ .should_blink = false, .timer_active = false, .cancel_active = true, .force_reset = true, .expected = .none },
+        .{ .should_blink = false, .timer_active = true, .cancel_active = false, .force_reset = false, .expected = .cancel },
+        .{ .should_blink = false, .timer_active = true, .cancel_active = false, .force_reset = true, .expected = .cancel },
+        .{ .should_blink = false, .timer_active = true, .cancel_active = true, .force_reset = false, .expected = .none },
+        .{ .should_blink = false, .timer_active = true, .cancel_active = true, .force_reset = true, .expected = .none },
+        // should_blink = true
+        .{ .should_blink = true, .timer_active = false, .cancel_active = false, .force_reset = false, .expected = .start },
+        .{ .should_blink = true, .timer_active = false, .cancel_active = false, .force_reset = true, .expected = .start },
+        .{ .should_blink = true, .timer_active = false, .cancel_active = true, .force_reset = false, .expected = .none },
+        .{ .should_blink = true, .timer_active = false, .cancel_active = true, .force_reset = true, .expected = .none },
+        .{ .should_blink = true, .timer_active = true, .cancel_active = false, .force_reset = false, .expected = .none },
+        .{ .should_blink = true, .timer_active = true, .cancel_active = false, .force_reset = true, .expected = .reset },
+        .{ .should_blink = true, .timer_active = true, .cancel_active = true, .force_reset = false, .expected = .none },
+        .{ .should_blink = true, .timer_active = true, .cancel_active = true, .force_reset = true, .expected = .none },
+    };
+
+    for (cases) |c| {
+        try testing.expectEqual(
+            c.expected,
+            cursorTimerAction(c.should_blink, c.timer_active, c.cancel_active, c.force_reset),
+        );
+    }
+}
+
+test "cursorTimerAction: xev.Timer cancel and re-arm" {
+    const testing = std.testing;
+
+    const Harness = struct {
+        loop: xev.Loop,
+        timer: xev.Timer,
+        c: xev.Completion = .{},
+        c_cancel: xev.Completion = .{},
+        timer_pending: bool = false,
+        cancel_pending: bool = false,
+        should_blink: bool = false,
+        next_ms: u64 = 1,
+        canceled: bool = false,
+        cancel_confirmed: bool = false,
+        fired: usize = 0,
+
+        fn sync(self: *@This()) void {
+            const timer_active = self.timer_pending or self.c.state() == .active;
+            const cancel_active = self.cancel_pending or self.c_cancel.state() == .active;
+            switch (cursorTimerAction(
+                self.should_blink,
+                timer_active,
+                cancel_active,
+                false,
+            )) {
+                .none => {},
+                .start => {
+                    self.timer_pending = true;
+                    self.timer.run(
+                        &self.loop,
+                        &self.c,
+                        self.next_ms,
+                        @This(),
+                        self,
+                        timerCb,
+                    );
+                },
+                .reset => unreachable,
+                .cancel => {
+                    self.cancel_pending = true;
+                    self.timer.cancel(
+                        &self.loop,
+                        &self.c,
+                        &self.c_cancel,
+                        @This(),
+                        self,
+                        cancelCb,
+                    );
+                },
+            }
+        }
+
+        fn timerCb(
+            ud: ?*@This(),
+            _: *xev.Loop,
+            _: *xev.Completion,
+            r: xev.Timer.RunError!void,
+        ) xev.CallbackAction {
+            const self = ud.?;
+            self.timer_pending = false;
+            _ = r catch |err| switch (err) {
+                error.Canceled => {
+                    self.canceled = true;
+                    self.sync();
+                    return .disarm;
+                },
+                else => unreachable,
+            };
+
+            self.fired += 1;
+            return .disarm;
+        }
+
+        fn cancelCb(
+            ud: ?*@This(),
+            _: *xev.Loop,
+            _: *xev.Completion,
+            r: xev.Timer.CancelError!void,
+        ) xev.CallbackAction {
+            const self = ud.?;
+            const CancelError = xev.Timer.CancelError || error{
+                Canceled,
+                NotFound,
+                Unexpected,
+            };
+            _ = r catch |err| switch (@as(CancelError, @errorCast(err))) {
+                error.Canceled, error.NotFound => {},
+                else => unreachable,
+            };
+            self.cancel_pending = false;
+            self.cancel_confirmed = true;
+            if (self.should_blink) self.sync();
+            return .disarm;
+        }
+    };
+
+    // Case 1: cancel before first tick (while `c` is still in `.adding`).
+    {
+        var h: Harness = .{
+            .loop = try xev.Loop.init(.{}),
+            .timer = try xev.Timer.init(),
+        };
+        defer h.timer.deinit();
+        defer h.loop.deinit();
+
+        h.should_blink = true;
+        h.sync();
+        try testing.expect(h.c.state() == .active);
+
+        h.should_blink = false;
+        h.sync();
+        try testing.expect(h.c_cancel.state() == .active);
+
+        h.should_blink = true;
+        h.sync();
+
+        try h.loop.run(.until_done);
+        try testing.expect(h.canceled);
+        try testing.expect(h.cancel_confirmed);
+        try testing.expectEqual(@as(usize, 1), h.fired);
+        try testing.expect(h.c.state() == .dead);
+        try testing.expect(h.c_cancel.state() == .dead);
+        try testing.expect(!h.timer_pending);
+        try testing.expect(!h.cancel_pending);
+    }
+
+    // Case 2: cancel after timer is active in the loop heap.
+    {
+        var h: Harness = .{
+            .loop = try xev.Loop.init(.{}),
+            .timer = try xev.Timer.init(),
+            .next_ms = 10_000,
+        };
+        defer h.timer.deinit();
+        defer h.loop.deinit();
+
+        h.should_blink = true;
+        h.sync();
+        try h.loop.run(.no_wait);
+        try testing.expect(h.c.state() == .active);
+
+        h.next_ms = 1;
+        h.should_blink = false;
+        h.sync();
+        try testing.expect(h.c_cancel.state() == .active);
+
+        h.should_blink = true;
+        h.sync();
+
+        try h.loop.run(.until_done);
+        try testing.expect(h.canceled);
+        try testing.expect(h.cancel_confirmed);
+        try testing.expectEqual(@as(usize, 1), h.fired);
+        try testing.expect(h.c.state() == .dead);
+        try testing.expect(h.c_cancel.state() == .dead);
+        try testing.expect(!h.timer_pending);
+        try testing.expect(!h.cancel_pending);
+    }
+}
