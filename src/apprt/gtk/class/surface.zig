@@ -843,7 +843,15 @@ pub const Surface = extern struct {
         if (priv.config) |config_obj| {
             // Setup our cwd if configured to inherit
             if (apprt.surface.shouldInheritWorkingDirectory(context, config_obj.get())) {
+                const alloc = Application.default().allocator();
                 if (parent.rt_surface.surface.getPwd()) |pwd| {
+                    priv.pwd = glib.ext.dupeZ(u8, pwd);
+                    self.as(gobject.Object).notifyByPspec(properties.pwd.impl.param_spec);
+                } else if (parent.pwd(alloc) catch null) |pwd| {
+                    // The shell of the parent has not reported a directory, but
+                    // the terminal knows where it was started. Without this we
+                    // would inherit from the focused surface instead.
+                    defer alloc.free(pwd);
                     priv.pwd = glib.ext.dupeZ(u8, pwd);
                     self.as(gobject.Object).notifyByPspec(properties.pwd.impl.param_spec);
                 }
